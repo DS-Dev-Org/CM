@@ -36,15 +36,24 @@ PE_MAXIMUM = 256 * 1024 ** 2
 SCCACHE_SHA = "205d613fa74a9a0525e41a5ace77b1c71907d5bd4a5e668bad79111776829290"
 
 
-def recipes():
+def host_test_targets(value):
+    targets = value.split(",") if value else []
+    if len(targets) != len(set(targets)) or any(not re.fullmatch(r"[a-z][a-z0-9_-]*", name) for name in targets):
+        raise RuntimeError("Host test targets must be unique comma-separated Cargo integration test names")
+    return targets
+
+
+def recipes(test_targets=()):
     common = ["--locked", "--target", TARGET, "--profile", "dev-small", "-j", "2"]
     packages = [arg for name in sorted(PACKAGES) for arg in ("-p", name)]
     extra = [arg for name in ("codex-app-server", "codex-core", "codex-tui") for arg in ("-p", name)]
     runner = f'target.{TARGET}.runner=["python", "-P", "-B", "-m", "windows_host_preflight", "--host-test-runner"]'
+    test_packages = (["-p", "codex-cli", *(arg for name in test_targets for arg in ("--test", name))]
+        if test_targets else packages)
     return {
         "host-fmt": ["cargo", "fmt", *packages, *extra, "-p", "codex-windows-sandbox", "--", "--check"],
         "host-clippy": ["cargo", "clippy", *common, *packages, *extra, "--all-targets", "--", "-D", "warnings"],
-        "host-test": ["cargo", "test", "--no-fail-fast", "--config", runner, *common, *packages,
+        "host-test": ["cargo", "test", "--no-fail-fast", "--config", runner, *common, *test_packages,
             "--", "--test-threads=1"],
         "host-build": ["cargo", "build", *common, *packages],
         "helper-clippy": ["cargo", "clippy", *common, "-p", "codex-windows-sandbox", "--bins", "--", "-D", "warnings"],
@@ -353,9 +362,12 @@ def main():
     host.reject_native_overrides()
     origin = read_origin(os.environ.get("CM_PREFLIGHT_HOST_ORIGIN", ""))
     native_origin = read_origin(os.environ.get("CM_PREFLIGHT_NATIVE_ORIGIN", ""))
+    test_targets = host_test_targets(os.environ.get("CM_PREFLIGHT_HOST_TESTS", ""))
     if ((stage == "native-components" and origin) or (origin and native_origin)
             or (stage == "native-host" and not (origin or native_origin))):
         raise RuntimeError("Host requires exactly one qualified Host or native-component origin; native stage forbids Host origins")
+    if test_targets and (stage != "native-host" or origin):
+        raise RuntimeError("Selected Host tests require the native-host stage with a native component origin")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     if not logs.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()):
         raise RuntimeError("Host evidence must remain in runner temporary storage")
@@ -371,6 +383,8 @@ def main():
         "native_origin": native_origin, "native_quality": []}
     report.update(native_protoc_builds=0, native_protoc_build_attempts=0,
         schema_generation="not_run", host_compilation="not_run")
+    if test_targets:
+        report["host_test_targets"] = test_targets
     tools, started = {}, False
 
     def run(label, args, timeout=60, *, cwd=root):
@@ -442,6 +456,8 @@ def main():
                     host.prepare(root, logs)
                 provenance = host.verify_sources(root, logs)
                 tree = root / host.HOST
+                if any(not (tree / "codex-rs/cli/tests" / (name + ".rs")).is_file() for name in test_targets):
+                    raise RuntimeError("Unknown codex-cli integration test target")
                 sdk_roots = {name: os.environ[name].split(";") for name in ("INCLUDE", "LIB")}
                 sdk_roots.update({"LLVM": [str(llvm_root)], "MSVC": [str(cl.parent)],
                     "CMAKE": [str(Path(os.environ["VSINSTALLDIR"]) / "Common7/IDE/CommonExtensions/Microsoft/CMake")],
@@ -595,12 +611,22 @@ def main():
                     report["quality"] = receipt["quality"]
                     report["host_compilation"] = "reused_original"
                 else:
-                    for name in ("host-fmt", "helper-clippy", "helper-build", "host-clippy", "host-test", "host-build"):
-                        command = recipes()[name]
+                    checks = ("host-fmt", "helper-build", "host-test") if test_targets else (
+                        "host-fmt", "helper-clippy", "helper-build", "host-clippy", "host-test", "host-build")
+                    commands = recipes(test_targets)
+                    for name in checks:
+                        command = commands[name]
                         if name == "host-test":
                             report["cli_builds"] = 1
-                        run(name, command, 5400, cwd=tree / "codex-rs")
+                        output_text = run(name, command, 5400, cwd=tree / "codex-rs")
                         report["quality"][name] = {"command": command, "return_code": 0, "log_sha256": host.sha(logs / (name + ".log"))}
+                    if test_targets:
+                        passed_counts = re.findall(r"^test result: ok\. ([1-9][0-9]*) passed; 0 failed;", output_text, re.M)
+                        if len(passed_counts) != len(test_targets):
+                            raise RuntimeError("Each selected Host test target must execute a nonempty suite")
+                        host.verify_sources(root, logs)
+                        report.update(status="pass", source_inputs_unchanged=True, selected_tests_passed=sum(map(int, passed_counts)))
+                        return
                     report["cli_builds"] = 1
                     report["host_compilation"] = "executed_current"
                     run("host-sccache-stats", [tools["sccache"]["path"], "--show-stats", "--stats-format=json"])
@@ -659,11 +685,22 @@ def self_check():
 
     root = Path(__file__).resolve().parents[2]
     assert host.slot_descriptor(root, TARGET)["target"] == TARGET
-    test_patch = host.ADAPTER + "/windows-arm64-cli-tests.patch"
+    selected = host_test_targets("exec_server,mcp_list")
+    assert recipes(selected)["host-test"][-8:] == [
+        "-p", "codex-cli", "--test", "exec_server", "--test", "mcp_list", "--", "--test-threads=1"]
+    assert "--test" not in recipes()["host-test"] and "host-build" in recipes()
+    for invalid in ("--lib", "exec_server,exec_server", "exec_server,", "../exec_server"):
+        try:
+            host_test_targets(invalid)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Invalid Host test target list accepted")
+    windows_patches = {host.ADAPTER + "/" + name for name in ("windows-arm64-cli-tests.patch", "windows-arm64-cli.patch")}
     for target in (TARGET, "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
         with patch.object(host, "TARGET", target):
             paths = {entry["path"] for entry in host.product_manifest(root)}
-            assert (test_patch in paths) == (target == TARGET)
+            assert (windows_patches & paths) == (windows_patches if target == TARGET else set())
     for unsupported in ("x86_64-pc-windows-msvc", "aarch64-apple-darwin"):
         try:
             host.slot_descriptor(root, unsupported)

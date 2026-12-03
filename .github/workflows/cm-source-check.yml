@@ -186,6 +186,8 @@ jobs:
           assert "ci/scripts/windows_host_preflight.py" in paths
           assert "CM_PREFLIGHT_HOST_ORIGIN: $" + "{{ inputs.host_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_NATIVE_ORIGIN: $" + "{{ inputs.native_build_origin }}" in win_arm_recipe
+          assert "CM_PREFLIGHT_HOST_TESTS: $" + "{{ inputs.host_tests }}" in win_arm_recipe
+          assert "env.CM_PREFLIGHT_HOST_TESTS == '' && steps.native-host.outcome" in win_arm_recipe
           assert "Host requires exactly one qualified origin" in win_arm_recipe
           assert "steps.native-host.outputs.native_reused != 'true'" in win_arm_recipe
           assert "path: $" + "{{ runner.temp }}/cm-windows-arm64-native-inputs" in win_arm_recipe

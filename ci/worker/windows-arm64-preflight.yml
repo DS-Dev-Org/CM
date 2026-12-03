@@ -40,6 +40,11 @@ on:
         required: false
         default: ""
         type: string
+      host_tests:
+        description: Comma-separated codex-cli integration test targets for a focused native-host run
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -73,6 +78,7 @@ jobs:
       CM_PREFLIGHT_STAGE: ${{ inputs.stage }}
       CM_PREFLIGHT_HOST_ORIGIN: ${{ inputs.host_build_origin }}
       CM_PREFLIGHT_NATIVE_ORIGIN: ${{ inputs.native_build_origin }}
+      CM_PREFLIGHT_HOST_TESTS: ${{ inputs.host_tests }}
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUTF8: "1"
     steps:
@@ -94,6 +100,7 @@ jobs:
           if ($env:CM_PREFLIGHT_STAGE -ne 'native-host' -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Host origin is only valid for native-host' }
           if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-components') -and $env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Native origin is only valid for native stages' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-host' -and [bool]$env:CM_PREFLIGHT_HOST_ORIGIN -eq [bool]$env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Host requires exactly one qualified origin' }
+          if ($env:CM_PREFLIGHT_HOST_TESTS -and ($env:CM_PREFLIGHT_STAGE -ne 'native-host' -or $env:CM_PREFLIGHT_HOST_ORIGIN)) { throw 'Selected Host tests require a native-host run with native components' }
           python -B .github/scripts/worker_policy.py native-preflight-self-check
           if ($LASTEXITCODE -ne 0) { throw 'Native authority self-check failed' }
           python -B .github/scripts/worker_policy.py native-preflight
@@ -206,7 +213,7 @@ jobs:
           retention-days: 14
 
       - name: Retain successful sealed Host build once
-        if: env.CM_PREFLIGHT_STAGE == 'native-host' && steps.native-host.outcome == 'success' && steps.native-host.outputs.host_reused != 'true'
+        if: env.CM_PREFLIGHT_STAGE == 'native-host' && env.CM_PREFLIGHT_HOST_TESTS == '' && steps.native-host.outcome == 'success' && steps.native-host.outputs.host_reused != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cm-windows-arm64-host-build-${{ github.run_id }}-${{ github.run_attempt }}

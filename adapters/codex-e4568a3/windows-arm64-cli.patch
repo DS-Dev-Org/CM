@@ -1,0 +1,23 @@
+diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
+--- a/codex-rs/cli/src/main.rs
++++ b/codex-rs/cli/src/main.rs
+@@ -1153,6 +1153,18 @@
+ fn main() -> anyhow::Result<()> {
+     #[cfg(windows)]
+-    cm_runtime::launcher::supervise_windows()?;
++    {
++        let uses_snapshot = match MultitoolCli::try_parse() {
++            Ok(cli) => !matches!(
++                cli.subcommand,
++                Some(Subcommand::Mcp(_) | Subcommand::ExecServer(_))
++            ),
++            Err(error) => error.kind() != clap::error::ErrorKind::DisplayVersion,
++        };
++        // Use the guarded snapshot path for CM Mod loading and unclassified invocations.
++        if uses_snapshot {
++            cm_runtime::launcher::supervise_windows()?;
++        }
++    }
+     codex_build_info::initialize!();
+     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
+     // Management must not create arg0 aliases or load .env from an inherited official home.
