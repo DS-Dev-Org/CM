@@ -89,8 +89,16 @@ def cm_manifest(root):
     return manifest(root, [source_file(root, path) for path in paths])
 
 
-def product_manifest(root):
+def target_pin(root):
     pin = read(root / ADAPTER / "source.json")
+    if TARGET == "aarch64-pc-windows-msvc":
+        pin["patches"].append("windows-arm64-daemon-startup.patch")
+        pin["patched_paths"].append("codex-rs/cli/tests/daemon_startup.rs")
+    return pin
+
+
+def product_manifest(root):
+    pin = target_pin(root)
     overlay = {**pin["overlay"], **pin.get("target_overlay", {}).get(TARGET, {})}
     paths = {ADAPTER + "/source.json", *(ADAPTER + "/" + name for name in pin["patches"]), *overlay}
     if "runtime_slots" in pin:
@@ -109,7 +117,7 @@ def product_manifest(root):
 
 def prepare(root, logs):
     clean(root)
-    pin = read(root / ADAPTER / "source.json")
+    pin = target_pin(root)
     pristine = Path(os.environ["RUNNER_TEMP"]) / "cm-upstream-pristine"
     host = root / HOST
     if pristine.exists() or host.exists():

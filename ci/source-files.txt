@@ -12,6 +12,7 @@ adapters/codex-e4568a3/native.patch
 adapters/codex-e4568a3/runtime.patch
 adapters/codex-e4568a3/sampling-budget.patch
 adapters/codex-e4568a3/source.json
+adapters/codex-e4568a3/windows-arm64-daemon-startup.patch
 ci/README.md
 ci/scripts/acceptance_cache.py
 ci/scripts/ci_progress.py

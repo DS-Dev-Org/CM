@@ -658,6 +658,11 @@ def self_check():
 
     root = Path(__file__).resolve().parents[2]
     assert host.slot_descriptor(root, TARGET)["target"] == TARGET
+    test_patch = host.ADAPTER + "/windows-arm64-daemon-startup.patch"
+    for target in (TARGET, "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+        with patch.object(host, "TARGET", target):
+            paths = {entry["path"] for entry in host.product_manifest(root)}
+            assert (test_patch in paths) == (target == TARGET)
     for unsupported in ("x86_64-pc-windows-msvc", "aarch64-apple-darwin"):
         try:
             host.slot_descriptor(root, unsupported)

@@ -1,0 +1,14 @@
+diff --git a/codex-rs/cli/tests/daemon_startup.rs b/codex-rs/cli/tests/daemon_startup.rs
+--- a/codex-rs/cli/tests/daemon_startup.rs
++++ b/codex-rs/cli/tests/daemon_startup.rs
+@@ -252,8 +252,8 @@
+         #[cfg(unix)]
+         std::os::unix::fs::symlink(&codex, &managed)?;
+         #[cfg(not(unix))]
+-        fs::hard_link(&codex, &managed)
+-            .or_else(|_| codex_utils_cargo_bin::copy_executable(&codex, &managed))?;
++        // CM verifies the original Windows CLI with a single link.
++        codex_utils_cargo_bin::copy_executable(&codex, &managed)?;
+         if command != "restrictive-job" {
+             fs::create_dir(home.path().join("app-server-daemon"))?;
+             fs::write(
