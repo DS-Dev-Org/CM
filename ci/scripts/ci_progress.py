@@ -49,7 +49,7 @@ def case(argument=None):
     return decorate
 
 
-def run(logs, label, command, timeout):
+def run(logs, label, command, timeout, *, env=None):
     logfile = logs / (label + ".log")
     stopped = threading.Event()
     started = time.monotonic()
@@ -82,7 +82,7 @@ def run(logs, label, command, timeout):
         thread = threading.Thread(target=relay, daemon=True)
         thread.start()
         try:
-            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, close_fds=True, timeout=timeout)
+            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, close_fds=True, timeout=timeout, env=env)
         finally:
             stopped.set()
             thread.join()

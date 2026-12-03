@@ -7,6 +7,8 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 
 import ci_progress
@@ -38,15 +40,44 @@ def recipes():
     common = ["--locked", "--target", TARGET, "--profile", "dev-small", "-j", "2"]
     packages = [arg for name in sorted(PACKAGES) for arg in ("-p", name)]
     extra = [arg for name in ("codex-app-server", "codex-core", "codex-tui") for arg in ("-p", name)]
+    runner = f'target.{TARGET}.runner=["python", "-P", "-B", "-m", "windows_host_preflight", "--host-test-runner"]'
     return {
         "host-fmt": ["cargo", "fmt", *packages, *extra, "-p", "codex-windows-sandbox", "--", "--check"],
         "host-clippy": ["cargo", "clippy", *common, *packages, *extra, "--all-targets", "--", "-D", "warnings"],
-        "host-test": ["cargo", "test", *common, *packages, "--", "--test-threads=1"],
+        "host-test": ["cargo", "test", "--config", runner, *common, *packages, "--", "--test-threads=1"],
         "host-build": ["cargo", "build", *common, *packages],
         "helper-clippy": ["cargo", "clippy", *common, "-p", "codex-windows-sandbox", "--bins", "--", "-D", "warnings"],
         "helper-build": ["cargo", "build", *common, "-p", "codex-windows-sandbox",
             "--bin", "codex-command-runner", "--bin", "codex-windows-sandbox-setup"],
     }
+
+
+def materialize_host_cli(executable):
+    # Cargo hard-links its outputs; the Windows package preflight requires a single link.
+    info = executable.lstat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+        raise RuntimeError("Host CLI output must be a regular non-reparse file")
+    if info.st_nlink == 1:
+        return None
+    digest = host.sha(executable)
+    with tempfile.TemporaryDirectory(dir=executable.parent) as directory:
+        copy = Path(directory) / executable.name
+        shutil.copyfile(executable, copy)
+        if copy.stat().st_nlink != 1 or host.sha(copy) != digest:
+            raise RuntimeError("Independent Host CLI output differs from Cargo output")
+        copy.replace(executable)
+    return {"links_before": info.st_nlink, "links_after": 1, "sha256": digest}
+
+
+def host_test_runner(command):
+    entry = record_run.require_hosted_worker(enabled=False)
+    if entry["key"] != KEY or os.environ.get("CM_PREFLIGHT_STAGE") != "native-host" or not command:
+        raise RuntimeError("Host test runner requires a Windows ARM64 Host test command")
+    cli = Path(os.environ["CARGO_TARGET_DIR"]) / TARGET / "dev-small" / BINS[0]
+    materialized = materialize_host_cli(cli)
+    if materialized is not None:
+        print(json.dumps({"host_test_cli_materialized": materialized}), flush=True)
+    return subprocess.run(command, check=False).returncode
 
 
 def files(directory):
@@ -348,7 +379,8 @@ def main():
             os.chdir(cwd)
             with (logs / "commands.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"stage": label, "command": values, "cwd": str(cwd)}) + "\n")
-            result = ci_progress.run(logs, label, values, timeout)
+            env = {**os.environ, "PYTHONPATH": str(root / "ci/scripts")} if label == "host-test" else None
+            result = ci_progress.run(logs, label, values, timeout, env=env)
         finally:
             os.chdir(previous)
         if result.returncode:
@@ -573,8 +605,10 @@ def main():
                     run("host-sccache-stats", [tools["sccache"]["path"], "--show-stats", "--stats-format=json"])
                 report["binaries"] = {name: pe_fixture((binaries / name).read_bytes(), False,
                     expected_machine=0xAA64, maximum_bytes=PE_MAXIMUM) for name in BINS}
-                host.verify_binary(binaries / "codex.exe", identity)
-                run("host-cli-version", [binaries / "codex.exe", "--version"])
+                cli = binaries / BINS[0]
+                report["host_cli_materialized"] = materialize_host_cli(cli)
+                host.verify_binary(cli, identity)
+                run("host-cli-version", [cli, "--version"])
                 host.verify_sources(root, logs)
                 if any(host.sha(Path(row["path"])) != row["sha256"] for row in tools.values()):
                     raise RuntimeError("Native Host tools changed during construction")
@@ -668,6 +702,13 @@ def self_check():
 
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         temp = Path(directory)
+        cli, linked = temp / BINS[0], temp / "cargo-output.exe"
+        cli.write_bytes(b"host CLI fixture")
+        os.link(cli, linked)
+        assert materialize_host_cli(cli) == {"links_before": 2, "links_after": 1, "sha256": host.sha(linked)}
+        assert cli.read_bytes() == linked.read_bytes() == b"host CLI fixture"
+        assert not cli.samefile(linked)
+        assert materialize_host_cli(cli) is None
         sdk, llvm = temp / "sdk", temp / "llvm"
         sdk.mkdir()
         llvm.mkdir()
@@ -855,4 +896,6 @@ def self_check():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--host-test-runner"]:
+        sys.exit(host_test_runner(sys.argv[2:]))
     main()
