@@ -44,7 +44,8 @@ def recipes():
     return {
         "host-fmt": ["cargo", "fmt", *packages, *extra, "-p", "codex-windows-sandbox", "--", "--check"],
         "host-clippy": ["cargo", "clippy", *common, *packages, *extra, "--all-targets", "--", "-D", "warnings"],
-        "host-test": ["cargo", "test", "--config", runner, *common, *packages, "--", "--test-threads=1"],
+        "host-test": ["cargo", "test", "--no-fail-fast", "--config", runner, *common, *packages,
+            "--", "--test-threads=1"],
         "host-build": ["cargo", "build", *common, *packages],
         "helper-clippy": ["cargo", "clippy", *common, "-p", "codex-windows-sandbox", "--bins", "--", "-D", "warnings"],
         "helper-build": ["cargo", "build", *common, "-p", "codex-windows-sandbox",
@@ -658,7 +659,7 @@ def self_check():
 
     root = Path(__file__).resolve().parents[2]
     assert host.slot_descriptor(root, TARGET)["target"] == TARGET
-    test_patch = host.ADAPTER + "/windows-arm64-daemon-startup.patch"
+    test_patch = host.ADAPTER + "/windows-arm64-cli-tests.patch"
     for target in (TARGET, "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
         with patch.object(host, "TARGET", target):
             paths = {entry["path"] for entry in host.product_manifest(root)}

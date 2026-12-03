@@ -92,8 +92,9 @@ def cm_manifest(root):
 def target_pin(root):
     pin = read(root / ADAPTER / "source.json")
     if TARGET == "aarch64-pc-windows-msvc":
-        pin["patches"].append("windows-arm64-daemon-startup.patch")
-        pin["patched_paths"].append("codex-rs/cli/tests/daemon_startup.rs")
+        pin["patches"].append("windows-arm64-cli-tests.patch")
+        pin["patched_paths"].extend((
+            "codex-rs/cli/tests/daemon_startup.rs", "codex-rs/cli/tests/doctor_path_safety.rs"))
     return pin
 
 
