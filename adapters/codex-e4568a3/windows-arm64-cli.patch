@@ -1,7 +1,7 @@
 diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
 --- a/codex-rs/cli/src/main.rs
 +++ b/codex-rs/cli/src/main.rs
-@@ -1153,6 +1153,32 @@
+@@ -1153,18 +1153,54 @@
  fn main() -> anyhow::Result<()> {
      #[cfg(windows)]
 -    cm_runtime::launcher::supervise_windows()?;
@@ -35,3 +35,32 @@ diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
      codex_build_info::initialize!();
      let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
      // Management must not create arg0 aliases or load .env from an inherited official home.
+     if cm_commands::try_parse().is_ok_and(|cli| matches!(cli.subcommand, Some(Subcommand::Cm(_)))) {
+-        return tokio::runtime::Builder::new_current_thread()
+-            .enable_all()
+-            .build()?
+-            .block_on(Box::pin(cli_main(
+-                Arg0DispatchPaths::default(),
+-                remote_control_disabled,
+-            )));
++        // Match the upstream arg0 dispatcher stack budget for the same CLI future.
++        let management = std::thread::Builder::new()
++            .name("codex-main".to_string())
++            .stack_size(16 * 1024 * 1024)
++            .spawn(move || {
++                tokio::runtime::Builder::new_current_thread()
++                    .enable_all()
++                    .build()?
++                    .block_on(Box::pin(cli_main(
++                        Arg0DispatchPaths::default(),
++                        remote_control_disabled,
++                    )))
++            })?;
++        return match management.join() {
++            Ok(result) => result,
++            Err(payload) => std::panic::resume_unwind(payload),
++        };
+     }
+     if cm_commands::try_parse().is_ok_and(|cli| {
+         matches!(
+             cli.subcommand,
