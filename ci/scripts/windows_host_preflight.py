@@ -64,6 +64,42 @@ def recipes(test_targets=()):
     }
 
 
+def locked_file_users(path):
+    import ctypes
+    from ctypes import wintypes as win
+
+    class ProcessIdentity(ctypes.Structure):
+        _fields_ = [("pid", win.DWORD), ("created", win.FILETIME)]
+
+    class ProcessInfo(ctypes.Structure):
+        _fields_ = [("process", ProcessIdentity), ("name", win.WCHAR * 256),
+            ("service", win.WCHAR * 64), ("app_type", ctypes.c_int), ("app_status", win.DWORD),
+            ("session_id", win.DWORD), ("restartable", win.BOOL)]
+
+    try:
+        manager = ctypes.WinDLL("Rstrtmgr.dll", winmode=0x800)
+        session = win.DWORD()
+        code = manager.RmStartSession(ctypes.byref(session), 0, ctypes.create_unicode_buffer(33))
+        if code:
+            return {"operation": "RmStartSession", "winerror": code}
+        try:
+            paths = (win.LPCWSTR * 1)(str(path))
+            code = manager.RmRegisterResources(session, 1, paths, 0, None, 0, None)
+            if code:
+                return {"operation": "RmRegisterResources", "winerror": code}
+            holders = (ProcessInfo * 32)()
+            needed, count, reboot = win.UINT(), win.UINT(len(holders)), win.DWORD()
+            code = manager.RmGetList(session, ctypes.byref(needed), ctypes.byref(count), holders, ctypes.byref(reboot))
+            if code:
+                return {"operation": "RmGetList", "winerror": code, "processes_needed": needed.value}
+            return {"processes": [{"pid": holder.process.pid, "name": holder.name}
+                for holder in holders[:count.value]]}
+        finally:
+            manager.RmEndSession(session)
+    except (OSError, AttributeError, ctypes.ArgumentError) as error:
+        return {"error": repr(error)}
+
+
 @contextmanager
 def host_workspace(report):
     directory = tempfile.TemporaryDirectory(prefix="cm-host-", dir=os.environ["RUNNER_TEMP"])
@@ -86,6 +122,9 @@ def host_workspace(report):
                         time.sleep(delay)
                         continue
                 cleanup.update(status="failed", winerror=winerror, error=repr(error))
+                if (winerror == 32 and os.name == "nt" and error.filename
+                        and Path(error.filename).is_relative_to(directory.name)):
+                    cleanup["file_users"] = locked_file_users(error.filename)
                 if work_error is None:
                     raise
                 work_error.add_note("Host workspace cleanup failed: " + repr(error))
@@ -101,11 +140,16 @@ def check_native_workspace_cleanup():
     with ExitStack() as files, patch.object(time, "sleep") as pause:
         with host_workspace(probe) as temp:
             file = files.enter_context((temp / "held.tmp").open("xb"))
-            pause.side_effect = lambda _delay: file.close()
+
+            def release(_delay):
+                probe["file_users"] = locked_file_users(file.name)
+                file.close()
+
+            pause.side_effect = release
     cleanup = probe["workspace_cleanup"]
     if cleanup["attempts"] != 2 or cleanup["sharing_violations"] != 1 or temp.exists():
         raise RuntimeError("Host cleanup control did not observe and recover from a native sharing violation")
-    return cleanup
+    return {**cleanup, "file_users": probe["file_users"], "holding_pid": os.getpid()}
 
 
 def materialize_host_cli(executable):
@@ -479,7 +523,7 @@ def main():
         if "Target: " + TARGET not in tools["clang-cl"]["version"].splitlines():
             raise RuntimeError("Host requires native ARM64 clang-cl targeting the MSVC ABI")
 
-        if stage == "native-components" and native_origin:
+        if test_targets or (stage == "native-components" and native_origin):
             report["workspace_cleanup_control"] = check_native_workspace_cleanup()
         with host_workspace(report) as temp:
             try:

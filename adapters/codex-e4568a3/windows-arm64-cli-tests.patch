@@ -47,3 +47,20 @@ diff --git a/codex-rs/cli/tests/doctor_path_safety.rs b/codex-rs/cli/tests/docto
          }
          let workspace = root.path().join("workspace");
          let bin = workspace.join("node_modules/.bin");
+diff --git a/codex-rs/cli/tests/worktree.rs b/codex-rs/cli/tests/worktree.rs
+--- a/codex-rs/cli/tests/worktree.rs
++++ b/codex-rs/cli/tests/worktree.rs
+@@ -583,7 +583,12 @@ async fn worktree_start_and_fork(backend: &str) -> anyhow::Result<()> {
+                                 if found { return Ok::<_, anyhow::Error>(()); }
+                             }
+                             bytes = stdout.recv() => {
+-                                let bytes = bytes.context("TUI exited before size observation")?;
++                                let bytes = bytes.with_context(|| {
++                                    format!(
++                                        "TUI exited before {reason} size observation. Output: {:?}",
++                                        output.chars().take(/*n*/ 4000).collect::<String>()
++                                    )
++                                })?;
+                                 output.push_str(&String::from_utf8_lossy(&bytes));
+                                 let replies = queries.feed(&bytes);
+                                 if !replies.is_empty() { session.writer_sender().send(replies).await?; }
