@@ -177,7 +177,11 @@ def host_test_runner(command):
     materialized = materialize_host_cli(cli)
     if materialized is not None:
         print(json.dumps({"host_test_cli_materialized": materialized}), flush=True)
-    return subprocess.run(command, check=False).returncode
+    # The Host driver removes the directories after Cargo exits and records any remaining locks.
+    temp = Path(tempfile.mkdtemp(dir=os.environ["TEMP"], prefix="t-"))
+    print(json.dumps({"host_test_workspace": {"executable": Path(command[0]).name, "name": temp.name}}), flush=True)
+    env = {**os.environ, "TEMP": str(temp), "TMP": str(temp)}
+    return subprocess.run(command, check=False, env=env).returncode
 
 
 def files(directory):
@@ -684,7 +688,8 @@ def main():
                     "cargo_configuration": {".cargo/config.toml": host.sha(tree / "codex-rs/.cargo/config.toml")},
                     "native_tools": compile_tools, "native": native_identity,
                     "helper": {"package": "codex-windows-sandbox", "binaries": list(BINS[2:]), "build": "same sealed source/target",
-                        "commands": recipes()}}
+                        "commands": recipes(), "test_runner_sha256": host.digest(
+                            inspect.getsource(host_test_runner) + inspect.getsource(materialize_host_cli))}}
                 inputs["runtime_hooks"] = host.hook_map(root, inputs)
                 protocol = host.manifest_digest(host.manifest(tree / pin["protocol_source"]))
                 identity = host.build_identity(pin, inputs, protocol)
@@ -863,6 +868,15 @@ def self_check():
         assert cli.read_bytes() == linked.read_bytes() == b"host CLI fixture"
         assert not cli.samefile(linked)
         assert materialize_host_cli(cli) is None
+        with patch.dict(os.environ, {"TEMP": directory, "CARGO_TARGET_DIR": directory, "CM_PREFLIGHT_STAGE": "native-host"}), \
+                patch.object(record_run, "require_hosted_worker", return_value={"key": KEY}), \
+                patch(f"{__name__}.materialize_host_cli", return_value=None), patch.object(subprocess, "run") as run:
+            run.return_value.returncode = 101
+            assert host_test_runner(["test-a.exe"]) == host_test_runner(["test-b.exe"]) == 101
+            first, second = (call.kwargs["env"] for call in run.call_args_list)
+            assert first["TEMP"] != second["TEMP"] and os.environ["TEMP"] == directory
+            for env in (first, second):
+                assert env["TEMP"] == env["TMP"] and Path(env["TEMP"]).parent == temp
         sdk, llvm = temp / "sdk", temp / "llvm"
         sdk.mkdir()
         llvm.mkdir()

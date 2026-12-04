@@ -1,17 +1,31 @@
 diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
 --- a/codex-rs/cli/src/main.rs
 +++ b/codex-rs/cli/src/main.rs
-@@ -1153,6 +1153,18 @@
+@@ -1153,6 +1153,32 @@
  fn main() -> anyhow::Result<()> {
      #[cfg(windows)]
 -    cm_runtime::launcher::supervise_windows()?;
 +    {
++        use clap::error::ErrorKind;
++
++        let mut args = std::env::args_os();
++        let program = args.next().unwrap_or_default();
++        let user_subcommand = args
++            .next()
++            .is_some_and(|arg| !arg.as_encoded_bytes().starts_with(b"-"));
++        let user_command = std::path::Path::new(&program)
++            .file_stem()
++            .is_some_and(|name| name.eq_ignore_ascii_case("codex"))
++            && user_subcommand;
 +        let uses_snapshot = match MultitoolCli::try_parse() {
 +            Ok(cli) => !matches!(
 +                cli.subcommand,
 +                Some(Subcommand::Mcp(_) | Subcommand::ExecServer(_))
 +            ),
-+            Err(error) => error.kind() != clap::error::ErrorKind::DisplayVersion,
++            Err(error) if user_command && error.kind() == ErrorKind::InvalidSubcommand => {
++                error.exit();
++            }
++            Err(error) => error.kind() != ErrorKind::DisplayVersion,
 +        };
 +        // Use the guarded snapshot path for CM Mod loading and unclassified invocations.
 +        if uses_snapshot {
