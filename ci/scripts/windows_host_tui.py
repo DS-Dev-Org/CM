@@ -1,0 +1,292 @@
+"""Exercise the sealed Windows ARM64 Host through its managed terminal entry."""
+import hashlib
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+
+import ci_progress
+import host
+import record_run
+import windows_host_preflight as windows
+from windows_x64_preflight import authority
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "fixtures/native-loader"))
+import core_acceptance as core
+
+STAGE = "native-host-tui"
+PROMPT = "CM Windows ARM64 中文输入"
+REPLY = "CM Windows ARM64 terminal reply"
+MAX_OUTPUT = 8 * 1024 * 1024
+
+
+def configuration(directory, endpoint):
+    arguments = core.cli_arguments("codex", directory, endpoint, sandboxed=True)
+    flags = arguments[:arguments.index("exec")]
+    settings = [flags[index + 1] for index, flag in enumerate(flags) if flag == "-c"]
+    settings += ['model="gpt-5.4"', 'sandbox_mode="read-only"', "check_for_update_on_startup=false",
+                 'projects.' + json.dumps(str(directory)) + '.trust_level="trusted"']
+    text = "\n".join(settings) + "\n"
+    tomllib.loads(text)
+    return text
+
+
+def child_environment(work, profile):
+    env = {key: value for key, value in os.environ.items() if key.upper() in {
+        "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATH", "PATHEXT", "COMSPEC", "PROGRAMDATA",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "OS", "PROCESSOR_ARCHITECTURE"}}
+    user = work / "user"
+    local, roaming, temp = user / "Local", user / "Roaming", work / "temp"
+    for path in (local, roaming, temp):
+        path.mkdir(parents=True)
+    return env | {"HOME": str(user), "USERPROFILE": str(user), "LOCALAPPDATA": str(local),
+        "APPDATA": str(roaming), "CODEX_HOME": str(profile), "CODEX_SQLITE_HOME": str(profile),
+        "TEMP": str(temp), "TMP": str(temp), "TERM": "xterm-256color", "NO_PROXY": "127.0.0.1,localhost"}
+
+
+def provider(requests, errors):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            try:
+                self.connection.settimeout(10)
+                if self.path != "/v1/responses" or not 0 < int(self.headers["Content-Length"]) <= 2 ** 21:
+                    raise RuntimeError("Unexpected local TUI provider request")
+                data = core.decode_request(self)
+                inputs = [part.get("text") for item in data.get("input", []) if item.get("role") == "user"
+                    for part in item.get("content", []) if part.get("type") == "input_text"]
+                requests.append({"path": self.path, "input_matches": PROMPT in inputs, "model": data.get("model")})
+                if len(requests) != 1 or not requests[0]["input_matches"] or data.get("model") != "gpt-5.4":
+                    raise RuntimeError("Unexpected model or text furnished by the terminal")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                item = {"type": "message", "id": "wa-tui-message", "role": "assistant", "content": []}
+                response = {"id": "wa-tui-response"}
+                for event in (
+                    {"type": "response.created", "response": response},
+                    {"type": "response.output_item.added", "output_index": 0, "item": item},
+                    {"type": "response.output_text.delta", "item_id": item["id"], "output_index": 0,
+                        "content_index": 0, "delta": REPLY},
+                    {"type": "response.output_item.done", "output_index": 0,
+                        "item": item | {"content": [{"type": "output_text", "text": REPLY}]}},
+                    {"type": "response.completed", "response": response |
+                        {"usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}},
+                ):
+                    self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+                    self.wfile.flush()
+            except Exception as error:
+                errors.append(repr(error))
+            finally:
+                self.close_connection = True
+
+    return http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+
+
+def visible(output, expected):
+    text = re.sub(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b"", bytes(output))
+    text = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", text)
+    return re.sub(rb"\s+", b"", expected.encode()) in re.sub(rb"\s+", b"", text)
+
+
+def terminal(bridge, cli, profile, directory, env, logs):
+    output, diagnostics = bytearray(), bytearray()
+    overflow = threading.Event()
+
+    def drain(pipe, destination, bound):
+        while block := pipe.read1(8192):
+            if len(destination) + len(block) > bound:
+                overflow.set()
+            else:
+                destination.extend(block)
+
+    with subprocess.Popen([bridge, cli, profile], cwd=directory, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        threads = [threading.Thread(target=drain, args=(pipe, data, bound), daemon=True) for pipe, data, bound in
+            ((process.stdout, output, MAX_OUTPUT), (process.stderr, diagnostics, 16384))]
+        for thread in threads:
+            thread.start()
+        cursor_replies = 0
+
+        def send(data):
+            process.stdin.write(b"W" + data.hex().encode() + b"\n")
+            process.stdin.flush()
+
+        def wait_for(predicate, phase):
+            nonlocal cursor_replies
+            deadline = time.monotonic() + 45
+            while process.poll() is None and not overflow.is_set() and time.monotonic() < deadline:
+                cursor_requests = output.count(b"\x1b[6n")
+                while cursor_replies < cursor_requests:
+                    send(b"\x1b[1;1R")
+                    cursor_replies += 1
+                if predicate():
+                    return
+                time.sleep(0.05)
+            raise RuntimeError(f"Host TUI did not reach {phase}")
+
+        ok = False
+        try:
+            wait_for(lambda: b"\x1b[?2004h" in output, "bracketed paste")
+            process.stdin.write(b"R\n")
+            process.stdin.flush()
+            wait_for(lambda: b"CM_RESIZED\n" in diagnostics.replace(b"\r\n", b"\n"), "ConPTY resize")
+            offset = len(output)
+            send(b"\x1b[200~" + PROMPT.encode() + b"\x1b[201~")
+            wait_for(lambda: visible(output[offset:], PROMPT), "complete rendered input")
+            time.sleep(0.2)
+            send(b"\r")
+            wait_for(lambda: visible(output[offset:], REPLY), "rendered model reply")
+            send(b"/quit")
+            wait_for(lambda: visible(output[offset:], "/quit"), "rendered quit command")
+            time.sleep(0.2)
+            send(b"\r")
+            process.stdin.close()
+            code = process.wait(timeout=55)
+            for thread in threads:
+                thread.join(timeout=5)
+            lines = diagnostics.decode("utf-8", errors="strict").splitlines()
+            result = json.loads(lines[-1]) if lines else {}
+            if (code or overflow.is_set() or any(thread.is_alive() for thread in threads)
+                    or result.get("status") != "pass" or result.get("native_machine") != 0xAA64
+                    or result.get("resize_applied") is not True or result.get("child_exit_code") != 0
+                    or result.get("active_processes") != 0 or result.get("total_processes", 0) < 2
+                    or result.get("drain_error") != 109 or result.get("output_bytes") != len(output)):
+                raise RuntimeError("Host TUI did not exit normally and drain its process tree and terminal")
+            ok = True
+            return {**result, "bracketed_paste": True, "input_rendered_after_resize": PROMPT,
+                "reply_rendered": REPLY, "output_sha256": hashlib.sha256(output).hexdigest()}
+        finally:
+            if not process.stdin.closed:
+                try:
+                    process.stdin.close()
+                except BrokenPipeError:
+                    pass
+            if process.poll() is None:
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+            for thread in threads:
+                thread.join(timeout=2)
+            if not ok:
+                host.write(logs / "host-tui-terminal-tail.json", {
+                    "terminal": bytes(output[-16384:]).decode("utf-8", errors="replace"),
+                    "bridge": bytes(diagnostics[-4096:]).decode("utf-8", errors="replace")})
+
+
+def main():
+    entry = record_run.require_hosted_worker(enabled=False)
+    runner = Path(os.environ["RUNNER_TEMP"]).resolve()
+    authority(host.read(runner / "cm-worker-preflight.json"), entry, os.environ, key=windows.KEY)
+    logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
+    origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_HOST_ORIGIN", ""))
+    if (os.environ.get("CM_PREFLIGHT_STAGE") != STAGE or Path(os.environ["CM_SOURCE_DIR"]).resolve() != ROOT
+            or not logs.is_relative_to(runner) or not origin or os.environ.get("CM_PREFLIGHT_NATIVE_ORIGIN")
+            or os.environ.get("CM_PREFLIGHT_HOST_TESTS")):
+        raise RuntimeError("The actual Host TUI stage requires its exact reviewed source and one sealed Host origin")
+    report = {"schema_version": 1, "status": "running", "stage": STAGE, "host_origin": origin,
+        "source_sha": os.environ["CM_SOURCE_SHA"], "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"],
+        "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        "host_builds": 0, "cargo_tests": 0, "cache_writes": 0, "product_consumer": "not_run", "platform_enabled": False}
+
+    def run(label, args, timeout, *, cwd, env=None):
+        previous = Path.cwd()
+        try:
+            os.chdir(cwd)
+            result = ci_progress.run(logs, label, [str(arg) for arg in args], timeout, env=env)
+        finally:
+            os.chdir(previous)
+        if result.returncode:
+            raise RuntimeError(label + " failed; see " + label + ".log")
+        return (logs / (label + ".log")).read_text(encoding="utf-8")
+
+    try:
+        with windows.host_workspace(report) as work:
+            bundle, receipt, job = windows.restore(origin, work)
+            os.environ.pop("CM_POLICY_TOKEN", None)
+            identity = receipt["identity"]
+            if identity.get("inputs", {}).get("target") != windows.TARGET:
+                raise RuntimeError("Restored Host identity has the wrong target")
+            cli = bundle / "bin" / windows.BINS[0]
+            binaries = {name: windows.host_binary_pe(bundle / "bin" / name) for name in windows.BINS}
+            report.update(original_job=job, host_id=identity["host_build_id"], arm64_binaries=binaries)
+            profile, directory = work / "profile", work / "project"
+            directory.mkdir()
+            env = child_environment(work, profile)
+            if json.loads(run("host-tui-identity", [cli, "cm-host-identity"], 25, cwd=directory, env=env)) != identity:
+                raise RuntimeError("Embedded TUI Host identity differs from the sealed receipt")
+            launch = [str(cli), "cm", "--home", str(profile), "launch", "--"]
+            report.update(command=launch, forwarded_arguments=[])
+            run("host-tui-profile-init", [*launch, "--version"], 60, cwd=directory, env=env)
+            bridge = work / "windows-host-tui.exe"
+            source = ROOT / "fixtures/native-loader/windows-host-tui.c"
+            compiler = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64/cl.exe"
+            report["fixture_sha256"] = host.sha(source)
+            report["compiler"] = windows.host_binary_pe(compiler)
+            run("host-tui-bridge-build", [compiler, "/nologo", "/std:c17", "/O2", "/W4", "/WX", "/utf-8",
+                f"/Fe:{bridge}", source], 60, cwd=work)
+            report["bridge"] = windows.host_binary_pe(bridge)
+            requests, errors = [], []
+            trace = logs / "host-tui-native.jsonl"
+            with provider(requests, errors) as server:
+                (profile / "config.toml").write_text(
+                    configuration(directory, f"http://127.0.0.1:{server.server_port}"), encoding="utf-8")
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with ci_progress.stage("actual-host-tui"):
+                        report["terminal"] = terminal(bridge, cli, profile, directory,
+                            env | {"CM_NATIVE_TRACE": str(trace)}, logs)
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5)
+                    report.update(provider_requests=requests, provider_errors=errors)
+            events = core.trace_rows(trace)
+            ready = [event["detail"] for event in events if event["event"] == "ready"]
+            if (len(requests) != 1 or not requests[0]["input_matches"] or errors or len(ready) != 1
+                    or ready[0]["plan"]["host"]["executable_sha256"] != binaries[windows.BINS[0]]["sha256"]
+                    or ready[0]["mod_count"] != 0 or ready[0]["plan"]["mods"]
+                    or not any(event["event"] == "backend-selected" and event["detail"]["transport"] == "InProcess"
+                        for event in events) or not any(event["event"] == "stopped" for event in events)):
+                raise RuntimeError("Actual zero-Mod managed TUI and provider trace evidence is incomplete")
+            snapshots = Path(env["TEMP"]) / "cm-snapshots"
+            if not snapshots.is_dir() or any(snapshots.iterdir()):
+                raise RuntimeError("Managed TUI supervisor did not release its snapshots")
+            if any(host.sha(bundle / "bin" / name) != binary["sha256"] for name, binary in binaries.items()):
+                raise RuntimeError("Sealed Host file contents changed during the terminal case")
+            report.update(native_stopped=True, owned_snapshots_released=True, host_content_unchanged=True)
+        report.update(status="pass", actual_host_tui="passed", loaded_mods=0)
+    except BaseException as error:
+        report.update(status="failed", error=repr(error))
+        raise
+    finally:
+        host.write(logs / "windows-host-tui.json", report)
+
+
+def self_check():
+    record_run.require_hosted_linux()
+    directory = Path("C:/tui test")
+    cfg = tomllib.loads(configuration(directory, "http://127.0.0.1:3210"))
+    assert cfg["model_providers"]["cm_fixture"]["base_url"] == "http://127.0.0.1:3210/v1"
+    assert cfg["projects"][str(directory)]["trust_level"] == "trusted"
+    assert cfg["sandbox_mode"] == "read-only" and cfg["check_for_update_on_startup"] is False
+    assert visible(b"\x1b[1mCM Windows\x1b[0m ARM64 " + "中文输入".encode(), PROMPT)
+    assert not visible(b"\x1b]0;" + PROMPT.encode() + b"\x07", PROMPT)
+
+
+if __name__ == "__main__":
+    main()

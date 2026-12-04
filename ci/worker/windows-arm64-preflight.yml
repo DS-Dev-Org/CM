@@ -29,9 +29,10 @@ on:
           - native-pe
           - runtime-library
           - native-host
+          - native-host-tui
           - native-components
       host_build_origin:
-        description: Exact sealed successful Host origin JSON; exclusive with native origin
+        description: Exact sealed successful Host origin JSON for reuse or actual TUI; exclusive with native origin
         required: false
         default: ""
         type: string
@@ -96,10 +97,11 @@ jobs:
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: |
-          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-components')) { throw 'Unknown mechanism stage' }
-          if ($env:CM_PREFLIGHT_STAGE -ne 'native-host' -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Host origin is only valid for native-host' }
+          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components')) { throw 'Unknown mechanism stage' }
+          if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-host-tui') -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Host origin is only valid for native-host or native-host-tui' }
           if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-components') -and $env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Native origin is only valid for native stages' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-host' -and [bool]$env:CM_PREFLIGHT_HOST_ORIGIN -eq [bool]$env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Host requires exactly one qualified origin' }
+          if ($env:CM_PREFLIGHT_STAGE -eq 'native-host-tui' -and -not $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Actual Host TUI requires a sealed Host origin' }
           if ($env:CM_PREFLIGHT_HOST_TESTS -and ($env:CM_PREFLIGHT_STAGE -ne 'native-host' -or $env:CM_PREFLIGHT_HOST_ORIGIN)) { throw 'Selected Host tests require a native-host run with native components' }
           python -B .github/scripts/worker_policy.py native-preflight-self-check
           if ($LASTEXITCODE -ne 0) { throw 'Native authority self-check failed' }
@@ -202,6 +204,12 @@ jobs:
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B cm-source/ci/scripts/windows_host_preflight.py
+
+      - name: Exercise the sealed Host in an actual ARM64 terminal
+        if: env.CM_PREFLIGHT_STAGE == 'native-host-tui'
+        env:
+          CM_POLICY_TOKEN: ${{ github.token }}
+        run: python -B cm-source/ci/scripts/windows_host_tui.py
 
       - name: Retain independently qualified native inputs once
         if: env.CM_PREFLIGHT_STAGE == 'native-components' && steps.native-host.outcome == 'success' && steps.native-host.outputs.native_reused != 'true'

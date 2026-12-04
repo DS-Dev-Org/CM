@@ -279,6 +279,7 @@ ci/scripts/windows_x64_preflight.py
 ci/worker-files-windows-x64.json
 ci/worker/windows-x64-preflight.yml
 fixtures/native-loader/windows-preflight.c
+fixtures/native-loader/windows-host-tui.c
 ci/scripts/windows_isolation_preflight.py
 fixtures/native-loader/windows-isolation-probe.rs
 fixtures/native-loader/windows-psec-child.rs
@@ -304,3 +305,4 @@ crates/cm/src/loader/windows.rs
 crates/cm/src/loader/input.rs
 crates/cm/src/loader/input/windows.rs
 ci/scripts/windows_host_preflight.py
+ci/scripts/windows_host_tui.py
