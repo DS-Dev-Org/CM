@@ -227,8 +227,12 @@ def main():
             profile, directory = work / "profile", work / "project"
             directory.mkdir()
             env = child_environment(work, profile)
-            if json.loads(run("host-tui-identity", [cli, "cm-host-identity"], 25, cwd=directory, env=env)) != identity:
-                raise RuntimeError("Embedded TUI Host identity differs from the sealed receipt")
+            identity_env = env | {"CODEX_HOME": env["USERPROFILE"], "CODEX_SQLITE_HOME": env["USERPROFILE"]}
+            with ci_progress.stage("host-tui-identity"):
+                verified_sha = host.verify_binary(cli, identity, env=identity_env)
+            if verified_sha != binaries[windows.BINS[0]]["sha256"]:
+                raise RuntimeError("Verified TUI Host content differs from its PE inventory")
+            report["embedded_host_sha256"] = verified_sha
             launch = [str(cli), "cm", "--home", str(profile), "launch", "--"]
             report.update(command=launch, forwarded_arguments=[])
             run("host-tui-profile-init", [*launch, "--version"], 60, cwd=directory, env=env)
