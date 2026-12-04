@@ -60,7 +60,8 @@ def package_host(work, bundle, identity, binaries, logs, run):
     prebuilt = [value for flag, name in zip(flags, windows.BINS, strict=True) for value in (flag, bundle / "bin" / name)]
     run("host-tui-package", [sys.executable, "-B", upstream / "scripts/build_codex_package.py",
         "--target", windows.TARGET, "--package-dir", package, "--package-version", "0.3.0-p04",
-        "--strip", "none", "--rg-bin", rg_exe, *prebuilt], 90, cwd=work)
+        "--strip", "none", "--rg-bin", rg_exe, *prebuilt], 90, cwd=work,
+        env={**os.environ, "CODEX_REPO_ROOT": str(upstream)})
     for path, name in zip(PACKAGE_PATHS, windows.BINS, strict=True):
         if host.sha(package / path) != binaries[name]["sha256"]:
             raise RuntimeError("Packaged Host material differs from its sealed input: " + path)
