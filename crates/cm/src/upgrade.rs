@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::config::Options;
-use crate::profile::{Directory, Transaction, UpgradeSource};
+use crate::profile::{Directory, Transaction, UpgradeSource, object_path};
 use crate::{LoadError, loader, mod_install, mod_lock, package, runtime_plan, state};
 
 fn failure(code: &str, message: &str) -> LoadError {
@@ -261,7 +261,7 @@ pub fn run(
                 "variant ID is not installed",
             ));
         };
-        let previous = loader::read_manifest(&home.join("store/objects").join(old))?.0;
+        let previous = loader::read_manifest(&object_path(home, old))?.0;
         let next = crate::manifest::parse(&snapshot.files["mod.toml"])?;
         if previous.version != next.version || replacements.contains_key(&snapshot.id) {
             return Err(LoadError::input(
@@ -285,7 +285,7 @@ pub fn run(
             if source.snapshot.generation.installed.get(&id) == Some(&digest) {
                 continue;
             }
-            let path = home.join("store/objects").join(&digest);
+            let path = object_path(home, &digest);
             let snapshot = loader::installation_snapshot(&path)?;
             if snapshot.id != id || snapshot.sha256 != digest {
                 return Err(LoadError::input(

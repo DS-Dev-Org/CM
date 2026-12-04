@@ -508,8 +508,8 @@ pub(crate) fn verify_generation(
         if generation.installed.get(id) != Some(&proof.object_sha256) {
             return Err(failure("provenance association is stale"));
         }
-        let snapshot =
-            loader::installation_snapshot(&home.join("store/objects").join(&proof.object_sha256))?;
+        let path = crate::profile::object_path(home, &proof.object_sha256);
+        let snapshot = loader::installation_snapshot(&path)?;
         pins.push(proof.verify(&snapshot)?);
         pins.extend(snapshot.pins);
     }

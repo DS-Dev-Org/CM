@@ -59,6 +59,10 @@ pub(crate) fn canonical<T: Serialize>(value: &T) -> Vec<u8> {
     crate::config::json_bytes(&serde_json::to_value(value).expect("profile DTO serializes"))
 }
 
+pub(crate) fn object_path(home: &Path, sha256: &str) -> PathBuf {
+    home.join("store").join("objects").join(sha256)
+}
+
 pub(crate) fn validate_environment(home: &Path) -> Result<(), LoadError> {
     for name in ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"] {
         if std::env::var_os(name).is_some() {
@@ -170,13 +174,7 @@ impl Snapshot {
         self.generation
             .installed
             .iter()
-            .map(|(id, sha)| {
-                (
-                    id.clone(),
-                    self.home.join("store/objects").join(sha),
-                    sha.clone(),
-                )
-            })
+            .map(|(id, sha)| (id.clone(), object_path(&self.home, sha), sha.clone()))
             .collect()
     }
 
@@ -296,9 +294,8 @@ fn snapshot_record(
         }
         None => active.generation,
     };
-    let (bytes, generation_pin) =
-        loader::read_input(&home.join("store/generations").join(&generation_id), LIMIT)
-            .map_err(|e| failure(&e))?;
+    let path = home.join("store").join("generations").join(&generation_id);
+    let (bytes, generation_pin) = loader::read_input(&path, LIMIT).map_err(|e| failure(&e))?;
     if loader::hash(&bytes) != generation_id {
         return Err(failure("generation digest mismatch"));
     }
@@ -779,12 +776,10 @@ mod tests {
                 assert_ne!(error.code, "committed_durability");
             } else {
                 assert_eq!(error.code, "committed_durability");
-                let active: Active = serde_json::from_slice(&bytes).unwrap();
-                let generation =
-                    std::fs::read(home.join("store/generations").join(&active.generation)).unwrap();
-                assert_eq!(loader::hash(&generation), active.generation);
-                let generation: Generation = serde_json::from_slice(&generation).unwrap();
-                assert!(!generation.lock_sha256.is_empty());
+                let (active, pin) = read_active(&home).unwrap();
+                let snapshot = snapshot_record(&home, false, active, pin).unwrap();
+                assert!(!snapshot.generation.lock_sha256.is_empty());
+                snapshot.revalidate().unwrap();
             }
             assert!(
                 std::fs::read_dir(&home).unwrap().all(|e| !e

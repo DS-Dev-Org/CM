@@ -309,20 +309,12 @@ def main():
             if verified_sha != binaries[windows.BINS[0]]["sha256"]:
                 raise RuntimeError("Verified TUI Host content differs from its PE inventory")
             report["embedded_host_sha256"] = verified_sha
-            launch = [str(cli), "cm", "--home", str(profile), "launch", "--"]
+            cm = [str(cli), "cm", "--home", str(profile)]
+            launch = [*cm, "launch", "--"]
             report.update(command=launch, forwarded_arguments=[])
             diagnostics = (("host-tui-version", ["--version"]), ("host-tui-management-help", ["cm", "--help"]))
             report["prelaunch_controls"] = {label: run(label, [cli, *args], 25, cwd=directory, env=identity_env,
                 check=False) for label, args in diagnostics}
-            bridge = work / "windows-host-tui.exe"
-            source = ROOT / "fixtures/native-loader/windows-host-tui.c"
-            compiler = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64/cl.exe"
-            report["fixture_sha256"] = host.sha(source)
-            report["compiler"] = windows.host_binary_pe(compiler)
-            bridge_exit = run("host-tui-bridge-build", [compiler, "/nologo", "/std:c17", "/O2", "/W4", "/WX",
-                "/utf-8", f"/Fe:{bridge}", source], 60, cwd=work, check=False)
-            if bridge_exit == 0:
-                report["bridge"] = windows.host_binary_pe(bridge)
             profile_exit = run("host-tui-profile-init", [*launch, "--version"], 60, cwd=directory, env=env,
                 check=False)
             if profile_exit:
@@ -334,9 +326,20 @@ def main():
                 report["profile_init_paths"] = {label: path.exists() for label, path in paths.items()}
                 report["profile_init_paths"]["generation_published"] = any(
                     re.fullmatch(r"[0-9a-f]{64}", path.name) for path in paths["generations"].glob("*"))
+                if paths["descriptor"].is_file():
+                    report["profile_readback"] = {
+                        name: run("host-tui-profile-" + name, [*cm, name], 45, cwd=directory, env=env,
+                            check=False)
+                        for name in ("list", "doctor")}
                 raise RuntimeError("host-tui-profile-init failed; see host-tui-profile-init.log")
-            if bridge_exit:
-                raise RuntimeError("host-tui-bridge-build failed; see host-tui-bridge-build.log")
+            bridge = work / "windows-host-tui.exe"
+            source = ROOT / "fixtures/native-loader/windows-host-tui.c"
+            compiler = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64/cl.exe"
+            report["fixture_sha256"] = host.sha(source)
+            report["compiler"] = windows.host_binary_pe(compiler)
+            run("host-tui-bridge-build", [compiler, "/nologo", "/std:c17", "/O2", "/W4", "/WX", "/utf-8",
+                f"/Fe:{bridge}", source], 60, cwd=work)
+            report["bridge"] = windows.host_binary_pe(bridge)
             requests, errors = [], []
             trace = logs / "host-tui-native.jsonl"
             with provider(requests, errors) as server:
