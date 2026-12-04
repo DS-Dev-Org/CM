@@ -44,10 +44,13 @@ def authority(policy, entry, env, *, key=KEY):
         raise RuntimeError("Windows probe differs from its exact cache-none native preflight authority")
 
 
+HOST_PE_MAXIMUM = 512 * 1024 ** 2
+
+
 def pe_fixture(data, dll, *, expected_machine=0x8664, maximum_bytes=32 * 1024 * 1024):
     if type(expected_machine) is not int or expected_machine not in (0x8664, 0xAA64):
         raise RuntimeError("Unreviewed native PE machine")
-    if type(maximum_bytes) is not int or maximum_bytes not in (32 * 1024 * 1024, 256 * 1024 * 1024):
+    if type(maximum_bytes) is not int or maximum_bytes not in (32 * 1024 * 1024, 256 * 1024 * 1024, HOST_PE_MAXIMUM):
         raise RuntimeError("Unreviewed native PE size limit")
     if not 128 <= len(data) <= maximum_bytes or data[:2] != b"MZ":
         raise RuntimeError("Expected bounded native PE fixture")

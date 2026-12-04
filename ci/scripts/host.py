@@ -94,8 +94,8 @@ def target_pin(root):
     if TARGET == "aarch64-pc-windows-msvc":
         pin["patches"].extend(("windows-arm64-cli-tests.patch", "windows-arm64-cli.patch"))
         pin["patched_paths"].extend((
-            "codex-rs/cli/tests/daemon_startup.rs", "codex-rs/cli/tests/doctor_path_safety.rs",
-            "codex-rs/cli/tests/worktree.rs"))
+            "codex-rs/cli/tests/cloud_config.rs", "codex-rs/cli/tests/daemon_startup.rs",
+            "codex-rs/cli/tests/doctor_path_safety.rs", "codex-rs/cli/tests/worktree.rs"))
     return pin
 
 

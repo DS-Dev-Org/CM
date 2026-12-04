@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 import inspect
 import json
+import mmap
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -19,7 +20,7 @@ import record_run
 import windows_native_inputs as native
 import worker_policy
 from windows_runtime_preflight import GIT_CONFIG
-from windows_x64_preflight import authority, pe_fixture
+from windows_x64_preflight import HOST_PE_MAXIMUM, authority, pe_fixture
 
 KEY, TARGET = native.KEY, native.TARGET
 BINS = ("codex.exe", "codex-code-mode-host.exe", "codex-command-runner.exe", "codex-windows-sandbox-setup.exe")
@@ -184,6 +185,18 @@ def host_test_runner(command):
     return subprocess.run(command, check=False, env=env).returncode
 
 
+def host_binary_pe(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+            or not 128 <= info.st_size <= HOST_PE_MAXIMUM):
+        raise RuntimeError(f"Expected a regular bounded Host executable: {path.name} ({info.st_size} bytes)")
+    try:
+        with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return pe_fixture(data, False, expected_machine=0xAA64, maximum_bytes=HOST_PE_MAXIMUM)
+    except RuntimeError as error:
+        raise RuntimeError(f"Host executable {path.name} ({info.st_size} bytes): {error}") from error
+
+
 def files(directory):
     result = []
     for path in sorted(directory.rglob("*")):
@@ -227,7 +240,7 @@ def extract(archive, destination):
             raise RuntimeError("Duplicate, aliased or special Host archive member")
         seen.add(key)
         total += row.file_size
-        limit = 512 * 1024 ** 2 if name.startswith(("bin/", "native/")) else 16 * 1024 ** 2
+        limit = HOST_PE_MAXIMUM if name.startswith(("bin/", "native/")) else 16 * 1024 ** 2
         if not 0 <= row.file_size <= limit or total > MAXIMUM:
             raise RuntimeError("Host archive bytes exceed their bound")
     destination.mkdir()
@@ -726,8 +739,10 @@ def main():
                     report["cli_builds"] = 1
                     report["host_compilation"] = "executed_current"
                     run("host-sccache-stats", [tools["sccache"]["path"], "--show-stats", "--stats-format=json"])
-                report["binaries"] = {name: pe_fixture((binaries / name).read_bytes(), False,
-                    expected_machine=0xAA64, maximum_bytes=PE_MAXIMUM) for name in BINS}
+                report["binary_sizes"] = {name: (binaries / name).stat().st_size for name in BINS}
+                report["binaries"] = {}
+                for name in BINS:
+                    report["binaries"][name] = host_binary_pe(binaries / name)
                 cli = binaries / BINS[0]
                 report["host_cli_materialized"] = materialize_host_cli(cli)
                 host.verify_binary(cli, identity)
@@ -868,6 +883,12 @@ def self_check():
         assert cli.read_bytes() == linked.read_bytes() == b"host CLI fixture"
         assert not cli.samefile(linked)
         assert materialize_host_cli(cli) is None
+        try:
+            host_binary_pe(cli)
+        except RuntimeError as error:
+            assert f"{BINS[0]} ({cli.stat().st_size} bytes)" in str(error)
+        else:
+            raise AssertionError("Malformed Host binary accepted")
         with patch.dict(os.environ, {"TEMP": directory, "CARGO_TARGET_DIR": directory, "CM_PREFLIGHT_STAGE": "native-host"}), \
                 patch.object(record_run, "require_hosted_worker", return_value={"key": KEY}), \
                 patch(f"{__name__}.materialize_host_cli", return_value=None), patch.object(subprocess, "run") as run:
