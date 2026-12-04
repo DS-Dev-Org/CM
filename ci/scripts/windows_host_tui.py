@@ -314,15 +314,29 @@ def main():
             diagnostics = (("host-tui-version", ["--version"]), ("host-tui-management-help", ["cm", "--help"]))
             report["prelaunch_controls"] = {label: run(label, [cli, *args], 25, cwd=directory, env=identity_env,
                 check=False) for label, args in diagnostics}
-            run("host-tui-profile-init", [*launch, "--version"], 60, cwd=directory, env=env)
             bridge = work / "windows-host-tui.exe"
             source = ROOT / "fixtures/native-loader/windows-host-tui.c"
             compiler = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64/cl.exe"
             report["fixture_sha256"] = host.sha(source)
             report["compiler"] = windows.host_binary_pe(compiler)
-            run("host-tui-bridge-build", [compiler, "/nologo", "/std:c17", "/O2", "/W4", "/WX", "/utf-8",
-                f"/Fe:{bridge}", source], 60, cwd=work)
-            report["bridge"] = windows.host_binary_pe(bridge)
+            bridge_exit = run("host-tui-bridge-build", [compiler, "/nologo", "/std:c17", "/O2", "/W4", "/WX",
+                "/utf-8", f"/Fe:{bridge}", source], 60, cwd=work, check=False)
+            if bridge_exit == 0:
+                report["bridge"] = windows.host_binary_pe(bridge)
+            profile_exit = run("host-tui-profile-init", [*launch, "--version"], 60, cwd=directory, env=env,
+                check=False)
+            if profile_exit:
+                # Capture progress before workspace cleanup without reading profile contents.
+                paths = {"profile": profile, "marker": profile / ".cm-owner",
+                         "writer_lock": profile / ".cm-write.lock", "inbox": profile / "mods",
+                         "objects": profile / "store/objects", "generations": profile / "store/generations",
+                         "descriptor": profile / "cm-profile.json", "snapshot_root": Path(env["TEMP"]) / "cm-snapshots"}
+                report["profile_init_paths"] = {label: path.exists() for label, path in paths.items()}
+                report["profile_init_paths"]["generation_published"] = any(
+                    re.fullmatch(r"[0-9a-f]{64}", path.name) for path in paths["generations"].glob("*"))
+                raise RuntimeError("host-tui-profile-init failed; see host-tui-profile-init.log")
+            if bridge_exit:
+                raise RuntimeError("host-tui-bridge-build failed; see host-tui-bridge-build.log")
             requests, errors = [], []
             trace = logs / "host-tui-native.jsonl"
             with provider(requests, errors) as server:
