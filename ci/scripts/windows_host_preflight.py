@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Sealed native Windows Host build candidate; product qualification stays separate."""
+from contextlib import ExitStack, contextmanager
 import inspect
 import json
 import os
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 import ci_progress
 import host
@@ -60,6 +62,50 @@ def recipes(test_targets=()):
         "helper-build": ["cargo", "build", *common, "-p", "codex-windows-sandbox",
             "--bin", "codex-command-runner", "--bin", "codex-windows-sandbox-setup"],
     }
+
+
+@contextmanager
+def host_workspace(report):
+    directory = tempfile.TemporaryDirectory(prefix="cm-host-", dir=os.environ["RUNNER_TEMP"])
+    try:
+        yield Path(directory.name).resolve()
+    finally:
+        work_error = sys.exception()
+        cleanup = report["workspace_cleanup"] = {"attempts": 0, "sharing_violations": 0}
+        # Windows can deny deletion until the final handle is closed.
+        for delay in (1, 2, 4, 8, 15, 30, None):
+            cleanup["attempts"] += 1
+            try:
+                directory.cleanup()
+            except OSError as error:
+                winerror = getattr(error, "winerror", None)
+                if winerror == 32:
+                    cleanup["sharing_violations"] += 1
+                    cleanup["locked_path"] = error.filename
+                    if delay is not None:
+                        time.sleep(delay)
+                        continue
+                cleanup.update(status="failed", winerror=winerror, error=repr(error))
+                if work_error is None:
+                    raise
+                work_error.add_note("Host workspace cleanup failed: " + repr(error))
+            else:
+                cleanup["status"] = "pass"
+            break
+
+
+def check_native_workspace_cleanup():
+    from unittest.mock import patch
+
+    probe = {}
+    with ExitStack() as files, patch.object(time, "sleep") as pause:
+        with host_workspace(probe) as temp:
+            file = files.enter_context((temp / "held.tmp").open("xb"))
+            pause.side_effect = lambda _delay: file.close()
+    cleanup = probe["workspace_cleanup"]
+    if cleanup["attempts"] != 2 or cleanup["sharing_violations"] != 1 or temp.exists():
+        raise RuntimeError("Host cleanup control did not observe and recover from a native sharing violation")
+    return cleanup
 
 
 def materialize_host_cli(executable):
@@ -433,8 +479,9 @@ def main():
         if "Target: " + TARGET not in tools["clang-cl"]["version"].splitlines():
             raise RuntimeError("Host requires native ARM64 clang-cl targeting the MSVC ABI")
 
-        with tempfile.TemporaryDirectory(prefix="cm-host-", dir=os.environ["RUNNER_TEMP"]) as directory:
-            temp = Path(directory).resolve()
+        if stage == "native-components" and native_origin:
+            report["workspace_cleanup_control"] = check_native_workspace_cleanup()
+        with host_workspace(report) as temp:
             try:
                 toolchain = cfg["rust_toolchain"] + "-" + TARGET
                 run("host-native-toolchain", ["rustup", "toolchain", "install", toolchain, "--profile", "minimal"], 180)
@@ -682,6 +729,26 @@ def self_check():
     import io
     import zipfile
     from unittest.mock import patch
+
+    for winerror, attempts, work_error in ((32, 7, None), (5, 1, None), (32, 7, ValueError("Host work failed"))):
+        report = {}
+        cleanup_error = PermissionError(13, "Fixture cleanup failure", "held.tmp")
+        cleanup_error.winerror = winerror
+        with patch.object(tempfile, "TemporaryDirectory") as factory, patch.object(time, "sleep") as pause:
+            workspace = factory.return_value
+            workspace.name = os.environ["RUNNER_TEMP"]
+            workspace.cleanup.side_effect = cleanup_error
+            try:
+                with host_workspace(report):
+                    if work_error is not None:
+                        raise work_error
+            except (PermissionError, ValueError) as error:
+                assert error is (work_error or cleanup_error)
+            else:
+                raise AssertionError("Host workspace cleanup failure was ignored")
+            assert report["workspace_cleanup"]["status"] == "failed"
+            assert workspace.cleanup.call_count == attempts and pause.call_count == attempts - 1
+            assert sum(call.args[0] for call in pause.call_args_list) <= 60
 
     root = Path(__file__).resolve().parents[2]
     assert host.slot_descriptor(root, TARGET)["target"] == TARGET
