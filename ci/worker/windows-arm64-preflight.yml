@@ -115,7 +115,7 @@ jobs:
           "CM_CI_LOG_DIR=$logs" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           "CM_SOURCE_DIR=$(Join-Path $env:GITHUB_WORKSPACE 'cm-source')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'cm-worker-preflight.json') -Destination (Join-Path $logs 'worker-preflight.json')
-          if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'native-host', 'native-components')) {
+          if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'native-host', 'native-host-tui', 'native-components')) {
             @('GIT_CONFIG_COUNT=3', 'GIT_CONFIG_KEY_0=core.autocrlf', 'GIT_CONFIG_VALUE_0=false',
               'GIT_CONFIG_KEY_1=core.longpaths', 'GIT_CONFIG_VALUE_1=true',
               'GIT_CONFIG_KEY_2=core.hooksPath', 'GIT_CONFIG_VALUE_2=NUL') |

@@ -5,16 +5,19 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
 import tomllib
+import zipfile
 
 import ci_progress
 import host
 import record_run
 import windows_host_preflight as windows
+from windows_runtime_preflight import GIT_CONFIG
 from windows_x64_preflight import authority
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +28,74 @@ STAGE = "native-host-tui"
 PROMPT = "CM Windows ARM64 中文输入"
 REPLY = "CM Windows ARM64 terminal reply"
 MAX_OUTPUT = 8 * 1024 * 1024
+PACKAGE_PATHS = ("bin/codex.exe", "bin/codex-code-mode-host.exe", "codex-resources/codex-command-runner.exe",
+    "codex-resources/codex-windows-sandbox-setup.exe")
+
+
+def package_host(work, bundle, identity, binaries, logs, run):
+    if any(os.environ.get(name) != value for name, value in GIT_CONFIG.items()):
+        raise RuntimeError("Host packaging requires the fixed per-process Git configuration")
+    host.prepare(ROOT, logs)
+    upstream = ROOT / host.HOST
+    rg_pin = json.loads((upstream / "scripts/codex_package/rg").read_text(encoding="utf-8").split("\n", 1)[1])
+    rg = rg_pin["platforms"]["windows-aarch64"]
+    url = rg["providers"][0]["url"]
+    archive = work / "ripgrep.zip"
+    download = windows.native.download(url, archive, rg["digest"], rg["size"])
+    if download["bytes"] != rg["size"] or rg["format"] != "zip" or rg["hash"] != "sha256":
+        raise RuntimeError("Ripgrep archive differs from the pinned package input")
+    rg_exe = work / "rg.exe"
+    rg_names = ("LICENSE-MIT", "UNLICENSE")
+    with zipfile.ZipFile(archive) as zipped:
+        directory = rg["path"].rsplit("/", 1)[0]
+        for name, limit in (("rg.exe", 8 * 1024 * 1024), *((item, 65536) for item in rg_names)):
+            entries = [entry for entry in zipped.infolist() if entry.filename == directory + "/" + name]
+            if len(entries) != 1 or not 0 < entries[0].file_size <= limit:
+                raise RuntimeError("Missing, duplicate or oversized pinned ripgrep file: " + name)
+            (work / name).write_bytes(zipped.read(entries[0]))
+    rg_binary = windows.host_binary_pe(rg_exe)
+    package = work / "package"
+    flags = ("--entrypoint-bin", "--code-mode-host-bin", "--codex-command-runner-bin",
+        "--codex-windows-sandbox-setup-bin")
+    prebuilt = [value for flag, name in zip(flags, windows.BINS, strict=True) for value in (flag, bundle / "bin" / name)]
+    run("host-tui-package", [sys.executable, "-B", upstream / "scripts/build_codex_package.py",
+        "--target", windows.TARGET, "--package-dir", package, "--package-version", "0.3.0-p04",
+        "--strip", "none", "--rg-bin", rg_exe, *prebuilt], 90, cwd=work)
+    for path, name in zip(PACKAGE_PATHS, windows.BINS, strict=True):
+        if host.sha(package / path) != binaries[name]["sha256"]:
+            raise RuntimeError("Packaged Host material differs from its sealed input: " + path)
+    if host.sha(package / "codex-path/rg.exe") != rg_binary["sha256"]:
+        raise RuntimeError("Packaged rg.exe differs from its pinned archive")
+    licenses = package / "licenses"
+    licenses.mkdir()
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copyfile(upstream / name, licenses / ("codex-" + name))
+    for name in rg_names:
+        shutil.copyfile(work / name, licenses / ("ripgrep-" + name))
+    host.write(package / "cm-host.json", identity)
+    dumpbin = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64/dumpbin.exe"
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    system_files, imports = set(), {}
+    for name in (*PACKAGE_PATHS, "codex-path/rg.exe"):
+        output = run("host-tui-imports-" + Path(name).stem, [dumpbin, "/nologo", "/dependents", package / name],
+            30, cwd=work)
+        names = sorted(set(re.findall(r"(?mi)^ {4}([a-z0-9_.-]+\.dll)\s*$", output)))
+        if not names:
+            raise RuntimeError("Missing direct PE imports for " + name)
+        for dll in names:
+            path = system / dll
+            if path.is_file():
+                system_files.add(str(path))
+            elif not dll.lower().startswith(("api-ms-win-", "ext-ms-win-")):
+                raise RuntimeError("Unresolved direct Windows dependency: " + dll)
+        imports[name] = names
+    materials = {"format": "cm-windows-direct-runtime-inputs-v1", "target": windows.TARGET,
+        "host_build_id": identity["host_build_id"], "lock_sha256": identity["inputs"]["lock"],
+        "ripgrep": download, "direct_imports": imports, "present_system_files": sorted(system_files)}
+    host.write(package / "dependency-inventory.json", materials)
+    inventory = package / "cm-runtime-files.json"
+    host.write(inventory, {"schema_version": 1, "files": host.manifest(package), "system_files": sorted(system_files)})
+    return package, {"runtime_inventory_sha256": host.sha(inventory), "materials": materials}
 
 
 def configuration(directory, endpoint):
@@ -203,13 +274,15 @@ def main():
         "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
         "host_builds": 0, "cargo_tests": 0, "cache_writes": 0, "product_consumer": "not_run", "platform_enabled": False}
 
-    def run(label, args, timeout, *, cwd, env=None):
+    def run(label, args, timeout, *, cwd, env=None, check=True):
         previous = Path.cwd()
         try:
             os.chdir(cwd)
             result = ci_progress.run(logs, label, [str(arg) for arg in args], timeout, env=env)
         finally:
             os.chdir(previous)
+        if not check:
+            return result.returncode
         if result.returncode:
             raise RuntimeError(label + " failed; see " + label + ".log")
         return (logs / (label + ".log")).read_text(encoding="utf-8")
@@ -221,9 +294,11 @@ def main():
             identity = receipt["identity"]
             if identity.get("inputs", {}).get("target") != windows.TARGET:
                 raise RuntimeError("Restored Host identity has the wrong target")
-            cli = bundle / "bin" / windows.BINS[0]
             binaries = {name: windows.host_binary_pe(bundle / "bin" / name) for name in windows.BINS}
             report.update(original_job=job, host_id=identity["host_build_id"], arm64_binaries=binaries)
+            package, package_evidence = package_host(work, bundle, identity, binaries, logs, run)
+            report["runtime_package"] = package_evidence
+            cli = package / "bin" / windows.BINS[0]
             profile, directory = work / "profile", work / "project"
             directory.mkdir()
             env = child_environment(work, profile)
@@ -235,6 +310,9 @@ def main():
             report["embedded_host_sha256"] = verified_sha
             launch = [str(cli), "cm", "--home", str(profile), "launch", "--"]
             report.update(command=launch, forwarded_arguments=[])
+            diagnostics = (("host-tui-version", ["--version"]), ("host-tui-management-help", ["cm", "--help"]))
+            report["prelaunch_controls"] = {label: run(label, [cli, *args], 25, cwd=directory, env=identity_env,
+                check=False) for label, args in diagnostics}
             run("host-tui-profile-init", [*launch, "--version"], 60, cwd=directory, env=env)
             bridge = work / "windows-host-tui.exe"
             source = ROOT / "fixtures/native-loader/windows-host-tui.c"
@@ -270,7 +348,8 @@ def main():
             snapshots = Path(env["TEMP"]) / "cm-snapshots"
             if not snapshots.is_dir() or any(snapshots.iterdir()):
                 raise RuntimeError("Managed TUI supervisor did not release its snapshots")
-            if any(host.sha(bundle / "bin" / name) != binary["sha256"] for name, binary in binaries.items()):
+            if any(host.sha(package / path) != binaries[name]["sha256"]
+                    for path, name in zip(PACKAGE_PATHS, windows.BINS, strict=True)):
                 raise RuntimeError("Sealed Host file contents changed during the terminal case")
             report.update(native_stopped=True, owned_snapshots_released=True, host_content_unchanged=True)
         report.update(status="pass", actual_host_tui="passed", loaded_mods=0)
