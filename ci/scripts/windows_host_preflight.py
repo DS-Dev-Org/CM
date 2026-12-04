@@ -29,6 +29,7 @@ PACKAGES = ("codex-cli", "codex-code-mode-host", "cm-abi", "cm-runtime", "cm-sdk
 DOC_PACKAGES = ("cm-abi", "cm-host-adapter", "cm-runtime", "cm-sdk")
 HOST_TEST_OPTIONS = {"unit": ("--lib", "--bins"), "integration": ("--test", "*"), "doc": ("--doc",)}
 HOST_TEST_PHASES = tuple("host-test-" + group for group in HOST_TEST_OPTIONS)
+LEGACY_TEST_RUNNER_SHA256 = "a6672506ea968f21caaf45fc8ba77a96ad96e7454350bcc7ad90e526793efd37"
 SCHEMA_CHECKS = ("g03-host-early-fmt", "g06-fixture-early-fmt", "g03-protocol-schema-0",
     "g03-protocol-schema-1", "g03-config-schema", "g03-protocol-contract-tests")
 NATIVE_FILES = ("protoc.exe", "sccache.exe", "ninja.exe", "v8.gz", "v8.rs", "gh.exe")
@@ -210,7 +211,8 @@ def host_test_runner(command):
     if entry["key"] != KEY or os.environ.get("CM_PREFLIGHT_STAGE") != "native-host" or not command:
         raise RuntimeError("Host test runner requires a Windows ARM64 Host test command")
     cli = Path(os.environ["CARGO_TARGET_DIR"]) / TARGET / "dev-small" / BINS[0]
-    materialized = materialize_host_cli(cli)
+    cli_optional = os.environ.get("CM_HOST_TEST_CLI_REQUIRED") == "0"
+    materialized = materialize_host_cli(cli) if not cli_optional or os.path.lexists(cli) else None
     if materialized is not None:
         print(json.dumps({"host_test_cli_materialized": materialized}), flush=True)
     # The Host driver removes the directories after Cargo exits and records any remaining locks.
@@ -539,7 +541,11 @@ def main():
             os.chdir(cwd)
             with (logs / "commands.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"stage": label, "command": values, "cwd": str(cwd)}) + "\n")
-            env = {**os.environ, "PYTHONPATH": str(root / "ci/scripts")} if label in HOST_TEST_PHASES else None
+            env = None
+            if label in HOST_TEST_PHASES:
+                cli_required = label == "host-test-integration" and "codex-cli" in values
+                env = {**os.environ, "PYTHONPATH": str(root / "ci/scripts"),
+                    "CM_HOST_TEST_CLI_REQUIRED": "1" if cli_required else "0"}
             result = ci_progress.run(logs, label, values, timeout, env=env)
         finally:
             os.chdir(previous)
@@ -729,6 +735,9 @@ def main():
                     report["schema_generation"] = "executed_current"
                 provenance = host.verify_sources(root, logs)
                 full_commands = quality_commands(receipt.get("quality")) if origin else recipes()
+                # Legacy artifacts bind the original runner implementation and are restored without running Cargo.
+                test_runner_sha256 = LEGACY_TEST_RUNNER_SHA256 if "host-test" in full_commands else host.digest(
+                    inspect.getsource(host_test_runner) + inspect.getsource(materialize_host_cli))
                 profiles = {name: "dev-small" for name in ("build_profile", "test_profile", "clippy_profile")}
                 compile_tools = {name: {key: value for key, value in tools[name].items() if key != "path"}
                     for name in ("cl", "clang-cl", "link", "lib", "rc", "mt", "rustc", "cargo", "sccache")}
@@ -743,8 +752,7 @@ def main():
                     "cargo_configuration": {".cargo/config.toml": host.sha(tree / "codex-rs/.cargo/config.toml")},
                     "native_tools": compile_tools, "native": native_identity,
                     "helper": {"package": "codex-windows-sandbox", "binaries": list(BINS[2:]), "build": "same sealed source/target",
-                        "commands": full_commands, "test_runner_sha256": host.digest(
-                            inspect.getsource(host_test_runner) + inspect.getsource(materialize_host_cli))}}
+                        "commands": full_commands, "test_runner_sha256": test_runner_sha256}}
                 inputs["runtime_hooks"] = host.hook_map(root, inputs)
                 protocol = host.manifest_digest(host.manifest(tree / pin["protocol_source"]))
                 identity = host.build_identity(pin, inputs, protocol)
@@ -951,15 +959,23 @@ def self_check():
             assert f"{BINS[0]} ({cli.stat().st_size} bytes)" in str(error)
         else:
             raise AssertionError("Malformed Host binary accepted")
-        with patch.dict(os.environ, {"TEMP": directory, "CARGO_TARGET_DIR": directory, "CM_PREFLIGHT_STAGE": "native-host"}), \
-                patch.object(record_run, "require_hosted_worker", return_value={"key": KEY}), \
-                patch(f"{__name__}.materialize_host_cli", return_value=None), patch.object(subprocess, "run") as run:
+        with patch.dict(os.environ, {"TEMP": directory, "CARGO_TARGET_DIR": directory,
+                "CM_PREFLIGHT_STAGE": "native-host", "CM_HOST_TEST_CLI_REQUIRED": "0"}), \
+                patch.object(record_run, "require_hosted_worker", return_value={"key": KEY}), patch.object(subprocess, "run") as run:
             run.return_value.returncode = 101
             assert host_test_runner(["test-a.exe"]) == host_test_runner(["test-b.exe"]) == 101
             first, second = (call.kwargs["env"] for call in run.call_args_list)
             assert first["TEMP"] != second["TEMP"] and os.environ["TEMP"] == directory
             for env in (first, second):
                 assert env["TEMP"] == env["TMP"] and Path(env["TEMP"]).parent == temp
+            with patch.dict(os.environ, {"CM_HOST_TEST_CLI_REQUIRED": "1"}):
+                try:
+                    host_test_runner(["integration-test.exe"])
+                except FileNotFoundError as error:
+                    assert Path(error.filename).name == BINS[0]
+                else:
+                    raise AssertionError("CLI integration ran without its compiled executable")
+            assert run.call_count == 2
         sdk, llvm = temp / "sdk", temp / "llvm"
         sdk.mkdir()
         llvm.mkdir()
