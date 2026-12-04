@@ -41,7 +41,7 @@ on:
         default: ""
         type: string
       host_tests:
-        description: Comma-separated codex-cli integration test targets for a focused native-host run
+        description: "Focused Host tests: unit, integration, doc, group:package, or comma-separated codex-cli integration targets"
         required: false
         default: ""
         type: string

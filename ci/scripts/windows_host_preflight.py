@@ -25,6 +25,10 @@ from windows_x64_preflight import HOST_PE_MAXIMUM, authority, pe_fixture
 KEY, TARGET = native.KEY, native.TARGET
 BINS = ("codex.exe", "codex-code-mode-host.exe", "codex-command-runner.exe", "codex-windows-sandbox-setup.exe")
 PACKAGES = ("codex-cli", "codex-code-mode-host", "cm-abi", "cm-runtime", "cm-sdk", "cm-host-adapter")
+# Cargo's explicit --doc ignores the two upstream libraries' doctest = false.
+DOC_PACKAGES = ("cm-abi", "cm-host-adapter", "cm-runtime", "cm-sdk")
+HOST_TEST_OPTIONS = {"unit": ("--lib", "--bins"), "integration": ("--test", "*"), "doc": ("--doc",)}
+HOST_TEST_PHASES = tuple("host-test-" + group for group in HOST_TEST_OPTIONS)
 SCHEMA_CHECKS = ("g03-host-early-fmt", "g06-fixture-early-fmt", "g03-protocol-schema-0",
     "g03-protocol-schema-1", "g03-config-schema", "g03-protocol-contract-tests")
 NATIVE_FILES = ("protoc.exe", "sccache.exe", "ninja.exe", "v8.gz", "v8.rs", "gh.exe")
@@ -39,30 +43,61 @@ PE_MAXIMUM = 256 * 1024 ** 2
 SCCACHE_SHA = "205d613fa74a9a0525e41a5ace77b1c71907d5bd4a5e668bad79111776829290"
 
 
-def host_test_targets(value):
-    targets = value.split(",") if value else []
+def host_test_selection(value):
+    if not value:
+        return None
+    group, separator, package = value.partition(":")
+    if group in HOST_TEST_OPTIONS:
+        eligible = DOC_PACKAGES if group == "doc" else PACKAGES
+        if separator and package not in eligible:
+            raise RuntimeError(f"Unknown package for Host {group} tests: {package}")
+        return group, (package,) if separator else eligible, ()
+    targets = value.split(",")
     if len(targets) != len(set(targets)) or any(not re.fullmatch(r"[a-z][a-z0-9_-]*", name) for name in targets):
-        raise RuntimeError("Host test targets must be unique comma-separated Cargo integration test names")
-    return targets
+        raise RuntimeError("Select a Host test group, optionally with its package, or unique codex-cli integration targets")
+    return "integration", ("codex-cli",), targets
 
 
-def recipes(test_targets=()):
+def recipes(selection=None, *, legacy=False):
     common = ["--locked", "--target", TARGET, "--profile", "dev-small", "-j", "2"]
-    packages = [arg for name in sorted(PACKAGES) for arg in ("-p", name)]
+
+    def cargo_packages(names):
+        return [arg for name in sorted(names) for arg in ("-p", name)]
+
+    packages = cargo_packages(PACKAGES)
     extra = [arg for name in ("codex-app-server", "codex-core", "codex-tui") for arg in ("-p", name)]
     runner = f'target.{TARGET}.runner=["python", "-P", "-B", "-m", "windows_host_preflight", "--host-test-runner"]'
-    test_packages = (["-p", "codex-cli", *(arg for name in test_targets for arg in ("--test", name))]
-        if test_targets else packages)
+
+    def test(names, options):
+        return ["cargo", "test", "--no-fail-fast", "--config", runner, *common, *cargo_packages(names),
+            *options, "--", "--test-threads=1"]
+
+    formatting = ["cargo", "fmt", *packages, *extra, "-p", "codex-windows-sandbox", "--", "--check"]
+    helpers = ["cargo", "build", *common, "-p", "codex-windows-sandbox",
+        "--bin", "codex-command-runner", "--bin", "codex-windows-sandbox-setup"]
+    if selection:
+        group, names, targets = selection
+        options = [arg for name in targets for arg in ("--test", name)] if targets else HOST_TEST_OPTIONS[group]
+        return {"host-fmt": formatting, "helper-build": helpers, "host-test-" + group: test(names, options)}
+    if legacy:
+        tests = {"host-test": test(PACKAGES, ())}
+    else:
+        tests = {"host-test-" + group: test(DOC_PACKAGES if group == "doc" else PACKAGES, options)
+            for group, options in HOST_TEST_OPTIONS.items()}
+        # The original cargo test compiled examples in addition to its executable suites.
+        tests["host-build-examples"] = ["cargo", "build", *common, *packages, "--examples"]
     return {
-        "host-fmt": ["cargo", "fmt", *packages, *extra, "-p", "codex-windows-sandbox", "--", "--check"],
-        "host-clippy": ["cargo", "clippy", *common, *packages, *extra, "--all-targets", "--", "-D", "warnings"],
-        "host-test": ["cargo", "test", "--no-fail-fast", "--config", runner, *common, *test_packages,
-            "--", "--test-threads=1"],
-        "host-build": ["cargo", "build", *common, *packages],
+        "host-fmt": formatting,
         "helper-clippy": ["cargo", "clippy", *common, "-p", "codex-windows-sandbox", "--bins", "--", "-D", "warnings"],
-        "helper-build": ["cargo", "build", *common, "-p", "codex-windows-sandbox",
-            "--bin", "codex-command-runner", "--bin", "codex-windows-sandbox-setup"],
+        "helper-build": helpers,
+        "host-clippy": ["cargo", "clippy", *common, *packages, *extra, "--all-targets", "--", "-D", "warnings"],
+        **tests,
+        "host-build": ["cargo", "build", *common, *packages],
     }
+
+
+def quality_commands(quality):
+    return recipes(legacy=isinstance(quality, dict) and "host-test" in quality)
 
 
 def locked_file_users(path):
@@ -302,9 +337,11 @@ def restore(origin, temp, kind="host-build"):
             or receipt.get("domain") != ("cm.windows-host-build.v2" if kind == "host-build" else "cm.windows-native-inputs.v1")
             or receipt.get("origin") != expected or receipt.get("files") != [row for row in files(destination) if row["path"] != "build.json"]):
         raise RuntimeError("Host producer receipt or complete file inventory differs")
-    required = ({"bin/" + name for name in BINS}
-        | {"quality/" + name + ".log" for name in (*recipes(), *SCHEMA_CHECKS)}) if kind == "host-build" else (
-            {"native/" + name for name in NATIVE_FILES} | {"native/inputs.json", "native/verifier.json"}
+    if kind == "host-build":
+        checks = (*quality_commands(receipt.get("quality")), *SCHEMA_CHECKS)
+        required = {"bin/" + name for name in BINS} | {"quality/" + name + ".log" for name in checks}
+    else:
+        required = ({"native/" + name for name in NATIVE_FILES} | {"native/inputs.json", "native/verifier.json"}
             | {"quality/" + name + ".log" for name in PROTOC_CHECKS})
     actual = {row["path"] for row in receipt["files"]}
     extra = "generated/" if kind == "host-build" else "materials/"
@@ -383,8 +420,8 @@ def schema_recipe():
 
 
 def checked_quality(receipt, directory):
-    commands = recipes()
     quality = receipt.get("quality")
+    commands = quality_commands(quality)
     if not isinstance(quality, dict) or set(quality) != set(commands):
         raise RuntimeError("Host lacks its complete original successful quality checks")
     for name, command in commands.items():
@@ -469,11 +506,11 @@ def main():
     host.reject_native_overrides()
     origin = read_origin(os.environ.get("CM_PREFLIGHT_HOST_ORIGIN", ""))
     native_origin = read_origin(os.environ.get("CM_PREFLIGHT_NATIVE_ORIGIN", ""))
-    test_targets = host_test_targets(os.environ.get("CM_PREFLIGHT_HOST_TESTS", ""))
+    selection = host_test_selection(os.environ.get("CM_PREFLIGHT_HOST_TESTS", ""))
     if ((stage == "native-components" and origin) or (origin and native_origin)
             or (stage == "native-host" and not (origin or native_origin))):
         raise RuntimeError("Host requires exactly one qualified Host or native-component origin; native stage forbids Host origins")
-    if test_targets and (stage != "native-host" or origin):
+    if selection and (stage != "native-host" or origin):
         raise RuntimeError("Selected Host tests require the native-host stage with a native component origin")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     if not logs.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()):
@@ -490,27 +527,31 @@ def main():
         "native_origin": native_origin, "native_quality": []}
     report.update(native_protoc_builds=0, native_protoc_build_attempts=0,
         schema_generation="not_run", host_compilation="not_run")
-    if test_targets:
-        report["host_test_targets"] = test_targets
+    if selection:
+        group, packages, targets = selection
+        report.update(host_test_group=group, host_test_packages=packages, host_test_targets=targets)
     tools, started = {}, False
 
-    def run(label, args, timeout=60, *, cwd=root):
+    def run(label, args, timeout=60, *, cwd=root, quality=False):
         previous = Path.cwd()
         values = [str(value) for value in args]
         try:
             os.chdir(cwd)
             with (logs / "commands.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"stage": label, "command": values, "cwd": str(cwd)}) + "\n")
-            env = {**os.environ, "PYTHONPATH": str(root / "ci/scripts")} if label == "host-test" else None
+            env = {**os.environ, "PYTHONPATH": str(root / "ci/scripts")} if label in HOST_TEST_PHASES else None
             result = ci_progress.run(logs, label, values, timeout, env=env)
         finally:
             os.chdir(previous)
-        if result.returncode:
+        log = logs / (label + ".log")
+        if quality:
+            report["quality"][label] = {"command": values, "return_code": result.returncode, "log_sha256": host.sha(log)}
+        if result.returncode and (not quality or label not in HOST_TEST_PHASES):
             raise RuntimeError(label + " failed; see " + label + ".log")
         if label in PROTOC_CHECKS:
             report["native_quality"].append({"phase": label, "command": values, "return_code": 0,
                 "log": label + ".log", "log_sha256": host.sha(logs / (label + ".log"))})
-        return (logs / (label + ".log")).read_text(encoding="utf-8", errors="strict").strip()
+        return log.read_text(encoding="utf-8", errors="strict").strip()
 
     try:
         cfg = host.read(root / ".github/cm-ci.json")
@@ -540,7 +581,7 @@ def main():
         if "Target: " + TARGET not in tools["clang-cl"]["version"].splitlines():
             raise RuntimeError("Host requires native ARM64 clang-cl targeting the MSVC ABI")
 
-        if test_targets or (stage == "native-components" and native_origin):
+        if selection or (stage == "native-components" and native_origin):
             report["workspace_cleanup_control"] = check_native_workspace_cleanup()
         with host_workspace(report) as temp:
             try:
@@ -564,7 +605,7 @@ def main():
                     host.prepare(root, logs)
                 provenance = host.verify_sources(root, logs)
                 tree = root / host.HOST
-                if any(not (tree / "codex-rs/cli/tests" / (name + ".rs")).is_file() for name in test_targets):
+                if selection and any(not (tree / "codex-rs/cli/tests" / (name + ".rs")).is_file() for name in selection[2]):
                     raise RuntimeError("Unknown codex-cli integration test target")
                 sdk_roots = {name: os.environ[name].split(";") for name in ("INCLUDE", "LIB")}
                 sdk_roots.update({"LLVM": [str(llvm_root)], "MSVC": [str(cl.parent)],
@@ -687,6 +728,7 @@ def main():
                     schema = {"recipe": schema_recipe(), "checks": checks, "files": changed}
                     report["schema_generation"] = "executed_current"
                 provenance = host.verify_sources(root, logs)
+                full_commands = quality_commands(receipt.get("quality")) if origin else recipes()
                 profiles = {name: "dev-small" for name in ("build_profile", "test_profile", "clippy_profile")}
                 compile_tools = {name: {key: value for key, value in tools[name].items() if key != "path"}
                     for name in ("cl", "clang-cl", "link", "lib", "rc", "mt", "rustc", "cargo", "sccache")}
@@ -701,7 +743,7 @@ def main():
                     "cargo_configuration": {".cargo/config.toml": host.sha(tree / "codex-rs/.cargo/config.toml")},
                     "native_tools": compile_tools, "native": native_identity,
                     "helper": {"package": "codex-windows-sandbox", "binaries": list(BINS[2:]), "build": "same sealed source/target",
-                        "commands": recipes(), "test_runner_sha256": host.digest(
+                        "commands": full_commands, "test_runner_sha256": host.digest(
                             inspect.getsource(host_test_runner) + inspect.getsource(materialize_host_cli))}}
                 inputs["runtime_hooks"] = host.hook_map(root, inputs)
                 protocol = host.manifest_digest(host.manifest(tree / pin["protocol_source"]))
@@ -720,23 +762,28 @@ def main():
                     report["quality"] = receipt["quality"]
                     report["host_compilation"] = "reused_original"
                 else:
-                    checks = ("host-fmt", "helper-build", "host-test") if test_targets else (
-                        "host-fmt", "helper-clippy", "helper-build", "host-clippy", "host-test", "host-build")
-                    commands = recipes(test_targets)
-                    for name in checks:
-                        command = commands[name]
-                        if name == "host-test":
+                    commands = recipes(selection) if selection else full_commands
+                    for name, command in commands.items():
+                        if name == "host-build":
+                            continue
+                        if name in HOST_TEST_PHASES and (not selection or "codex-cli" in selection[1]):
                             report["cli_builds"] = 1
-                        output_text = run(name, command, 5400, cwd=tree / "codex-rs")
-                        report["quality"][name] = {"command": command, "return_code": 0, "log_sha256": host.sha(logs / (name + ".log"))}
-                    if test_targets:
-                        passed_counts = re.findall(r"^test result: ok\. ([1-9][0-9]*) passed; 0 failed;", output_text, re.M)
-                        if len(passed_counts) != len(test_targets):
+                        output_text = run(name, command, 5400, cwd=tree / "codex-rs", quality=True)
+                    failed = [name for name in HOST_TEST_PHASES if report["quality"].get(name, {}).get("return_code")]
+                    if failed:
+                        raise RuntimeError("Host test groups failed: " + ", ".join(failed))
+                    if selection:
+                        passed_counts = [int(count) for count in re.findall(
+                            r"^test result: ok\. ([0-9]+) passed; 0 failed;", output_text, re.M)]
+                        if targets and (len(passed_counts) != len(targets) or not all(passed_counts)):
                             raise RuntimeError("Each selected Host test target must execute a nonempty suite")
+                        if not passed_counts or (group != "doc" and not sum(passed_counts)):
+                            raise RuntimeError("The selected Host test group did not execute its tests")
                         host.verify_sources(root, logs)
-                        report.update(status="pass", source_inputs_unchanged=True, selected_tests_passed=sum(map(int, passed_counts)))
+                        report.update(status="pass", source_inputs_unchanged=True, selected_tests_passed=sum(passed_counts))
                         return
                     report["cli_builds"] = 1
+                    run("host-build", full_commands["host-build"], 5400, cwd=tree / "codex-rs", quality=True)
                     report["host_compilation"] = "executed_current"
                     run("host-sccache-stats", [tools["sccache"]["path"], "--show-stats", "--stats-format=json"])
                 report["binary_sizes"] = {name: (binaries / name).stat().st_size for name in BINS}
@@ -757,7 +804,7 @@ def main():
                         (output / name).mkdir(parents=True)
                     for name in BINS:
                         shutil.copyfile(binaries / name, output / "bin" / name)
-                    for name in (*recipes(), *SCHEMA_CHECKS):
+                    for name in (*full_commands, *SCHEMA_CHECKS):
                         shutil.copyfile(logs / (name + ".log"), output / "quality" / (name + ".log"))
                     for name in schema["files"]:
                         destination = output / "generated" / name
@@ -816,13 +863,28 @@ def self_check():
 
     root = Path(__file__).resolve().parents[2]
     assert host.slot_descriptor(root, TARGET)["target"] == TARGET
-    selected = host_test_targets("exec_server,mcp_list")
-    assert recipes(selected)["host-test"][-8:] == [
+    selected = host_test_selection("exec_server,mcp_list")
+    assert recipes(selected)["host-test-integration"][-8:] == [
         "-p", "codex-cli", "--test", "exec_server", "--test", "mcp_list", "--", "--test-threads=1"]
-    assert "--test" not in recipes()["host-test"] and "host-build" in recipes()
-    for invalid in ("--lib", "exec_server,exec_server", "exec_server,", "../exec_server"):
+    full = recipes()
+    assert host_test_selection("") is None and set(HOST_TEST_PHASES) <= full.keys()
+    assert full["host-test-unit"][-4:] == ["--lib", "--bins", "--", "--test-threads=1"]
+    assert full["host-test-integration"][-4:] == ["--test", "*", "--", "--test-threads=1"]
+    assert "--doc" in full["host-test-doc"] and not set(PACKAGES).difference(DOC_PACKAGES).intersection(full["host-test-doc"])
+    assert full["host-build-examples"][-1:] == ["--examples"]
+    unit = recipes(host_test_selection("unit:cm-runtime"))
+    assert set(unit) == {"host-fmt", "helper-build", "host-test-unit"}
+    assert unit["host-test-unit"][-6:] == ["-p", "cm-runtime", "--lib", "--bins", "--", "--test-threads=1"]
+    integration = recipes(host_test_selection("integration:codex-code-mode-host"))
+    assert integration["host-test-integration"][-6:] == [
+        "-p", "codex-code-mode-host", "--test", "*", "--", "--test-threads=1"]
+    legacy = recipes(legacy=True)
+    assert legacy["host-test"] == [*full["host-test-unit"][:-4], "--", "--test-threads=1"]
+    assert legacy["host-build"] == full["host-build"] and "host-build-examples" not in legacy
+    for invalid in ("--lib", "exec_server,exec_server", "exec_server,", "../exec_server", "unit:", "unit:../cm-runtime",
+            "doc:codex-cli", "integration:codex-cli,cm-sdk"):
         try:
-            host_test_targets(invalid)
+            host_test_selection(invalid)
         except RuntimeError:
             pass
         else:
@@ -937,6 +999,13 @@ def self_check():
         proof = {"quality": quality, "schema": {"recipe": schema_recipe(), "checks": checks, "files": [generated]},
             "files": files(fixture)}
         checked_quality(proof, fixture)
+        try:
+            checked_quality({**proof, "quality": {name: row for name, row in quality.items()
+                if name != "host-test-integration"}}, fixture)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Incomplete split Host quality reused")
         bad_schema = json.loads(json.dumps(proof))
         bad_schema["schema"]["checks"][-1]["return_code"] = 1
         try:
@@ -982,6 +1051,25 @@ def self_check():
             restored, actual, original_job = restore(valid, temp)
             assert actual == receipt and original_job == {"job": "native-preflight", "job_id": 3,
                 "job_conclusion": "success"} and files(restored) == files(fixture)
+        legacy_log = fixture / "quality/host-test.log"
+        (fixture / "quality/host-test-unit.log").rename(legacy_log)
+        for name in ("host-test-integration", "host-test-doc", "host-build-examples"):
+            (fixture / "quality" / (name + ".log")).unlink()
+        legacy_quality = {name: {"command": command, "return_code": 0,
+            "log_sha256": host.sha(fixture / "quality" / (name + ".log"))} for name, command in legacy.items()}
+        legacy_receipt = {**receipt, "quality": legacy_quality,
+            "files": [row for row in files(fixture) if row["path"] != "build.json"]}
+        host.write(fixture / "build.json", legacy_receipt)
+        legacy_archive = temp / "legacy-fixture.zip"
+        with zipfile.ZipFile(legacy_archive, "w") as stream:
+            for row in files(fixture):
+                stream.write(fixture / row["path"], row["path"])
+        legacy_temp = temp / "legacy-restore"
+        legacy_temp.mkdir()
+        with patch.object(worker_policy, "api", side_effect=api), patch.object(worker_policy,
+                "download_origin_archive", side_effect=lambda *args, **kwargs: zipfile.ZipFile(legacy_archive)):
+            restored, actual, original_job = restore(valid, legacy_temp)
+            assert actual == legacy_receipt and files(restored) == files(fixture)
         component = temp / "component"
         for name in NATIVE_FILES:
             (component / "native").mkdir(parents=True, exist_ok=True)
