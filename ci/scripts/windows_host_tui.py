@@ -27,6 +27,9 @@ import core_acceptance as core
 STAGE = "native-host-tui"
 PROMPT = "CM Windows ARM64 中文输入"
 REPLY = "CM Windows ARM64 terminal reply"
+TITLE = "Check Windows ARM64 terminal"
+TITLE_SCHEMA = {"type": "object", "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 36}},
+    "required": ["title"], "additionalProperties": False}
 MAX_OUTPUT = 8 * 1024 * 1024
 PACKAGE_PATHS = ("bin/codex.exe", "bin/codex-code-mode-host.exe", "codex-resources/codex-command-runner.exe",
     "codex-resources/codex-windows-sandbox-setup.exe")
@@ -123,6 +126,19 @@ def child_environment(work, profile):
         "TEMP": str(temp), "TMP": str(temp), "TERM": "xterm-256color", "NO_PROXY": "127.0.0.1,localhost"}
 
 
+def request_kind(data):
+    inputs = [part.get("text") for item in data.get("input", []) if item.get("role") == "user"
+        for part in item.get("content", []) if part.get("type") == "input_text"]
+    output_format = (data.get("text") or {}).get("format")
+    if output_format is None and PROMPT in inputs:
+        return "prompt"
+    if (output_format and output_format.get("type") == "json_schema" and output_format.get("schema") == TITLE_SCHEMA
+            and any(isinstance(value, str) and value.startswith("Generate a concise, single-line task title")
+                and value.endswith("\n\nUser prompt:\n" + PROMPT) for value in inputs)):
+        return "title"
+    return "unexpected"
+
+
 def provider(requests, errors):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -136,29 +152,32 @@ def provider(requests, errors):
                 if self.path != "/v1/responses" or not 0 < int(self.headers["Content-Length"]) <= 2 ** 21:
                     raise RuntimeError("Unexpected local TUI provider request")
                 data = core.decode_request(self)
-                inputs = [part.get("text") for item in data.get("input", []) if item.get("role") == "user"
-                    for part in item.get("content", []) if part.get("type") == "input_text"]
-                requests.append({"path": self.path, "input_matches": PROMPT in inputs, "model": data.get("model")})
-                if len(requests) != 1 or not requests[0]["input_matches"] or data.get("model") != "gpt-5.4":
-                    raise RuntimeError("Unexpected model or text furnished by the terminal")
+                kind = request_kind(data)
+                row = {"path": self.path, "kind": kind, "model": data.get("model"), "completed": False}
+                requests.append(row)
+                if (kind == "unexpected" or row["model"] != "gpt-5.4"
+                        or sum(request["kind"] == kind for request in requests) != 1):
+                    raise RuntimeError("Unexpected or duplicate terminal provider request")
+                reply = REPLY if kind == "prompt" else json.dumps({"title": TITLE})
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Connection", "close")
                 self.end_headers()
-                item = {"type": "message", "id": "wa-tui-message", "role": "assistant", "content": []}
-                response = {"id": "wa-tui-response"}
+                item = {"type": "message", "id": "wa-tui-message-" + kind, "role": "assistant", "content": []}
+                response = {"id": "wa-tui-response-" + kind}
                 for event in (
                     {"type": "response.created", "response": response},
                     {"type": "response.output_item.added", "output_index": 0, "item": item},
                     {"type": "response.output_text.delta", "item_id": item["id"], "output_index": 0,
-                        "content_index": 0, "delta": REPLY},
+                        "content_index": 0, "delta": reply},
                     {"type": "response.output_item.done", "output_index": 0,
-                        "item": item | {"content": [{"type": "output_text", "text": REPLY}]}},
+                        "item": item | {"content": [{"type": "output_text", "text": reply}]}},
                     {"type": "response.completed", "response": response |
                         {"usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}},
                 ):
                     self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
                     self.wfile.flush()
+                row["completed"] = True
             except Exception as error:
                 errors.append(repr(error))
             finally:
@@ -173,7 +192,7 @@ def visible(output, expected):
     return re.sub(rb"\s+", b"", expected.encode()) in re.sub(rb"\s+", b"", text)
 
 
-def terminal(bridge, cli, profile, directory, env, logs):
+def terminal(bridge, cli, profile, directory, env, logs, requests):
     output, diagnostics = bytearray(), bytearray()
     overflow = threading.Event()
 
@@ -221,6 +240,8 @@ def terminal(bridge, cli, profile, directory, env, logs):
             time.sleep(0.2)
             send(b"\r")
             wait_for(lambda: visible(output[offset:], REPLY), "rendered model reply")
+            wait_for(lambda: any(row["kind"] == "title" and row["completed"] for row in requests),
+                "session title response")
             send(b"/quit")
             wait_for(lambda: visible(output[offset:], "/quit"), "rendered quit command")
             time.sleep(0.2)
@@ -350,14 +371,15 @@ def main():
                 try:
                     with ci_progress.stage("actual-host-tui"):
                         report["terminal"] = terminal(bridge, cli, profile, directory,
-                            env | {"CM_NATIVE_TRACE": str(trace)}, logs)
+                            env | {"CM_NATIVE_TRACE": str(trace)}, logs, requests)
                 finally:
                     server.shutdown()
                     thread.join(timeout=5)
                     report.update(provider_requests=requests, provider_errors=errors)
             events = core.trace_rows(trace)
             ready = [event["detail"] for event in events if event["event"] == "ready"]
-            if (len(requests) != 1 or not requests[0]["input_matches"] or errors or len(ready) != 1
+            if (len(requests) != 2 or sorted(row["kind"] for row in requests if row["completed"]) != ["prompt", "title"]
+                    or errors or len(ready) != 1
                     or ready[0]["plan"]["host"]["executable_sha256"] != binaries[windows.BINS[0]]["sha256"]
                     or ready[0]["mod_count"] != 0 or ready[0]["plan"]["mods"]
                     or not any(event["event"] == "backend-selected" and event["detail"]["transport"] == "InProcess"
@@ -387,6 +409,15 @@ def self_check():
     assert cfg["sandbox_mode"] == "read-only" and cfg["check_for_update_on_startup"] is False
     assert visible(b"\x1b[1mCM Windows\x1b[0m ARM64 " + "中文输入".encode(), PROMPT)
     assert not visible(b"\x1b]0;" + PROMPT.encode() + b"\x07", PROMPT)
+    part = {"type": "input_text", "text": PROMPT}
+    data = {"input": [{"role": "user", "content": [part]}]}
+    assert request_kind(data) == "prompt"
+    part["text"] = "Generate a concise, single-line task title\n\nUser prompt:\n" + PROMPT
+    assert request_kind(data) == "unexpected"
+    data["text"] = {"format": {"type": "json_schema", "schema": TITLE_SCHEMA}}
+    assert request_kind(data) == "title"
+    part["text"] = "/quit"
+    assert request_kind(data) == "unexpected"
 
 
 if __name__ == "__main__":
