@@ -3,12 +3,13 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tomllib
+import zipfile
 
 import ci_progress
 import host
-import mod_manifest
 import record_run
 import windows_host_preflight as windows
 from windows_runtime_preflight import GIT_CONFIG
@@ -21,13 +22,19 @@ MODS = {"a": "turn-budget", "b": "review-before-send", "c": "tool-concurrency"}
 
 
 def windows_manifest(source, payload, revision):
-    fields = tomllib.loads(source.read_text(encoding="utf-8"))
+    template = source.read_text(encoding="utf-8")
+    fields = tomllib.loads(template)
     binary = fields["binary"]
     del binary["glibc_min"]
     binary.update(path="payload.dll", size=payload["size"], sha256=payload["sha256"],
         target=windows.TARGET, cpu="armv8-a", windows_min="10.0.26100")
     fields["provenance"]["revision"] = revision
-    return fields
+    binary_table = "[binary]\n" + "".join(f"{name} = {json.dumps(value)}\n" for name, value in binary.items())
+    text, binary_count = re.subn(r"(?ms)^\[binary\]\n.*?(?=^\[|\Z)", lambda _: binary_table + "\n", template)
+    text, revision_count = re.subn(r'(?m)^revision = "[0-9a-f]{40}"$', f'revision = "{revision}"', text)
+    if binary_count != 1 or revision_count != 1 or tomllib.loads(text) != fields:
+        raise RuntimeError("Windows manifest projection changed unrelated fields")
+    return text
 
 
 def build_mod(role, name, work, output, cargo, env, run, revision):
@@ -51,22 +58,21 @@ def build_mod(role, name, work, output, cargo, env, run, revision):
     binary = target / windows.TARGET / "dev-small" / (package_name.replace("-", "_") + ".dll")
     data = binary.read_bytes()
     payload = pe_fixture(data, True, expected_machine=0xAA64)
-    package = work / ("package-" + role)
-    package.mkdir()
-    (package / "payload.dll").write_bytes(data)
-    fields = windows_manifest(source / "mod.toml", payload, revision)
+    manifest = windows_manifest(source / "mod.toml", payload, revision)
+    fields = tomllib.loads(manifest)
     if fields["id"] != "org.example." + name or fields["binary"]["entry"] != "cm_mod_entry_v2":
         raise RuntimeError(f"Mod {role} identity or ABI entry differs")
-    mod_manifest.manifest(package, fields)
     published = output / role
     published.mkdir()
     cmod = published / (name + ".cmod")
-    mod_manifest.zip_package(package, cmod)
+    with zipfile.ZipFile(cmod, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("mod.toml", manifest)
+        archive.writestr("payload.dll", data)
     for filename in ("Cargo.lock", "LICENSE"):
         shutil.copyfile(source / filename, published / filename)
     return {"status": "pass", "id": fields["id"], "version": fields["version"], "payload": payload,
         "package": cmod.relative_to(output).as_posix(), "package_sha256": host.sha(cmod),
-        "manifest_sha256": host.sha(package / "mod.toml"), "lock_sha256": host.sha(source / "Cargo.lock"),
+        "manifest_sha256": host.digest(manifest.encode("utf-8")), "lock_sha256": host.sha(source / "Cargo.lock"),
         "source_manifest_sha256": host.manifest_digest(sources), "source_files": len(sources),
         "workspace_packages": sorted(workspace), "build_target": str(target)}
 
@@ -150,7 +156,7 @@ def self_check():
     for name in MODS.values():
         source = ROOT / "examples/mods" / name / "mod.toml"
         original = tomllib.loads(source.read_text(encoding="utf-8"))
-        converted = windows_manifest(source, {"size": 1728, "sha256": "a" * 64}, "c" * 40)
+        converted = tomllib.loads(windows_manifest(source, {"size": 1728, "sha256": "a" * 64}, "c" * 40))
         assert converted["binary"] == {"path": "payload.dll", "size": 1728, "sha256": "a" * 64,
             "target": windows.TARGET, "entry": "cm_mod_entry_v2", "cpu": "armv8-a", "windows_min": "10.0.26100"}
         assert all(converted[key] == original[key] for key in ("id", "compat", "contributions"))
