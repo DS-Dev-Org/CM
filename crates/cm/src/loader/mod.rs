@@ -449,7 +449,10 @@ pub(crate) fn payload_path(package: &Path, relative: &str) -> Result<PathBuf, St
     {
         return Err("input must be a bounded package-relative normal path".into());
     }
-    if relative.split('/').any(|part| matches!(part, "" | "." | "..")) {
+    if relative
+        .split('/')
+        .any(|part| matches!(part, "" | "." | ".."))
+    {
         return Err("input path must use its canonical relative spelling".into());
     }
     let native: PathBuf = path.components().map(|part| part.as_os_str()).collect();
