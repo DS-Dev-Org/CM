@@ -228,6 +228,16 @@ def terminal(bridge, cli, profile, directory, env, logs, requests, *, requires_r
                 time.sleep(0.05)
             raise RuntimeError(f"Host TUI did not reach {phase}")
 
+        def confirm_review(number):
+            trace = Path(env["CM_NATIVE_TRACE"])
+            wait_for(lambda: sum(row["event"] == "tui-review-ready" for row in
+                core.trace_rows(trace, waiting=True)) >= number, f"review {number} ready")
+            if number == 1:
+                time.sleep(0.35)
+                if requests:
+                    raise RuntimeError("The provider received a draft before confirmation")
+            send(b"y")
+
         ok = False
         try:
             wait_for(lambda: b"\x1b[?2004h" in output, "bracketed paste")
@@ -240,17 +250,17 @@ def terminal(bridge, cli, profile, directory, env, logs, requests, *, requires_r
             time.sleep(0.2)
             send(b"\r")
             if requires_review:
-                wait_for(lambda: visible(output[offset:], "Y confirm"), "draft review")
-                if requests:
-                    raise RuntimeError("The provider received a draft before confirmation")
-                send(b"y")
+                confirm_review(1)
             wait_for(lambda: visible(output[offset:], REPLY), "rendered model reply")
             wait_for(lambda: any(row["kind"] == "title" and row["completed"] for row in requests),
                 "session title response")
+            quit_offset = len(output)
             send(b"/quit")
-            wait_for(lambda: visible(output[offset:], "/quit"), "rendered quit command")
+            wait_for(lambda: visible(output[quit_offset:], "/quit"), "rendered quit command")
             time.sleep(0.2)
             send(b"\r")
+            if requires_review:
+                confirm_review(2)
             process.stdin.close()
             code = process.wait(timeout=55)
             for thread in threads:

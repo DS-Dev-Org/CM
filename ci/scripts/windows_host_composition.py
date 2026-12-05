@@ -98,10 +98,12 @@ def business(label, bridge, cli, profile, directory, env, logs, identity, execut
     budget = [row["detail"] for row in trace if row["event"] == "sampling-budget-admission"]
     concurrency = [row["detail"] for row in trace if row["event"] == "tool-concurrency-turn"]
     loaded = {row["detail"]["mod"] for row in trace if row["event"] == "init-complete"}
+    reviews = sum(row["event"] == "tui-review-ready" for row in trace)
     if (len(requests) != 2 or sorted(row["kind"] for row in requests if row["completed"]) != ["prompt", "title"]
             or errors or len(ready) != 1 or ready[0]["plan"]["host"]["build_id"] != identity["host_build_id"]
             or ready[0]["plan"]["host"]["executable_sha256"] != executable_sha256
             or ready[0]["mod_count"] != len(selected) or loaded != selected
+            or reviews != (2 if selected else 0)
             or not any(row["event"] == "backend-selected" and row["detail"]["transport"] == "InProcess" for row in trace)
             or trace[-1]["event"] != "stopped"):
         raise RuntimeError("Actual composition trace differs: " + label)
@@ -110,7 +112,8 @@ def business(label, bridge, cli, profile, directory, env, logs, identity, execut
     if budget_admitted != bool(selected) or concurrency_limited != bool(selected):
         raise RuntimeError("Runtime budget or concurrency policy differs: " + label)
     return {"terminal": terminal, "loaded": sorted(loaded), "sampling_budget_applied": budget_admitted,
-        "configured_concurrency_effective": concurrency_limited, "provider_requests": len(requests)}
+        "configured_concurrency_effective": concurrency_limited, "provider_requests": len(requests),
+        "reviews_ready": reviews}
 
 
 def main():
