@@ -449,11 +449,11 @@ pub(crate) fn payload_path(package: &Path, relative: &str) -> Result<PathBuf, St
     {
         return Err("input must be a bounded package-relative normal path".into());
     }
-    let normalized: PathBuf = path.components().map(|part| part.as_os_str()).collect();
-    if normalized.as_os_str() != relative {
+    if relative.split('/').any(|part| matches!(part, "" | "." | "..")) {
         return Err("input path must use its canonical relative spelling".into());
     }
-    Ok(package.join(path))
+    let native: PathBuf = path.components().map(|part| part.as_os_str()).collect();
+    Ok(package.join(native))
 }
 
 pub(crate) fn identifier(value: &str) -> bool {

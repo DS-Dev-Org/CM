@@ -35,7 +35,10 @@ pub enum Command<'a> {
     Scan,
 }
 
-fn write_staged_package(stage: &Directory, files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+fn write_staged_package(
+    stage: &Directory,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
     for (relative, bytes) in files {
         loader::payload_path(&stage.path, relative)?;
         let path = Path::new(relative);
