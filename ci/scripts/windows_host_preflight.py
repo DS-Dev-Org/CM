@@ -246,14 +246,15 @@ def files(directory):
     return result
 
 
-def archive_path(name):
+def archive_path(name, *, product_mods=False):
     path = PurePosixPath(name)
     reserved = {"CON", "PRN", "AUX", "NUL", *(prefix + str(n) for prefix in ("COM", "LPT") for n in range(1, 10))}
+    roots = ("a", "b", "c") if product_mods else ("bin", "native", "quality", "materials", "generated")
     if (not name or path.is_absolute() or path.as_posix() != name or len(name) > 240
             or any(not part or part in (".", "..") or part != part.rstrip(" .")
                 or any(char in part for char in '\\:*?"<>|') or any(ord(char) < 32 for char in part)
                 or part.split(".")[0].upper() in reserved for part in path.parts)
-            or (name != "build.json" and path.parts[0] not in ("bin", "native", "quality", "materials", "generated"))
+            or (name != "build.json" and path.parts[0] not in roots)
             or (path.parts[0] == "generated" and name != "generated/codex-rs/core/config.schema.json"
                 and name not in ("generated", "generated/codex-rs", "generated/codex-rs/core",
                     "generated/codex-rs/app-server-protocol", "generated/codex-rs/app-server-protocol/schema")
@@ -262,7 +263,7 @@ def archive_path(name):
     return path
 
 
-def extract(archive, destination):
+def extract(archive, destination, *, product_mods=False):
     if destination.exists():
         raise RuntimeError("Host restore destination must be fresh")
     members, seen, total = archive.infolist(), set(), 0
@@ -270,7 +271,7 @@ def extract(archive, destination):
         raise RuntimeError("Host archive inventory exceeds its bound")
     for row in members:
         name = row.filename.removesuffix("/") if row.is_dir() else row.filename
-        archive_path(name)
+        archive_path(name, product_mods=product_mods)
         key = name.casefold()
         kind = (row.external_attr >> 16) & 0o170000
         if key in seen or kind not in ((0, 0o040000) if row.is_dir() else (0, 0o100000)):
@@ -333,7 +334,7 @@ def restore(origin, temp, kind="host-build"):
     destination = temp / ("restored-" + kind)
     maximum = 128 * 1024 * 1024 if kind == "product-mods" else MAXIMUM
     with worker_policy.download_origin_archive(repo, artifact, temp / (kind + "-origin.zip"), maximum=maximum) as archive:
-        extract(archive, destination)
+        extract(archive, destination, product_mods=kind == "product-mods")
     receipt = host.read(destination / "build.json")
     expected = {"source_sha": origin["source_sha"], "workflow_sha": origin["workflow_sha"],
         "run_id": origin["run_id"], "run_attempt": origin["run_attempt"], "job": "native-preflight",

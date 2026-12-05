@@ -216,10 +216,17 @@ def self_check():
                 "lock_sha256": host.digest(b"fixture lock"),
                 "payload": {"machine": 0xAA64, "dll": True, "sha256": host.digest(b"dll")}}
         receipt = {"mods": mods, "files": windows.files(directory)}
-        assert set(mod_packages(directory, receipt)) == {mod["id"] for mod in mods.values()}
+        restored = directory / "restored"
+        bundle = directory / "producer.zip"
+        with zipfile.ZipFile(bundle, "w") as archive:
+            for row in receipt["files"]:
+                archive.write(directory / row["path"], row["path"])
+        with zipfile.ZipFile(bundle) as archive:
+            windows.extract(archive, restored, product_mods=True)
+        assert set(mod_packages(restored, receipt)) == {mod["id"] for mod in mods.values()}
         mods["a"]["payload"]["sha256"] = "0" * 64
         try:
-            mod_packages(directory, receipt)
+            mod_packages(restored, receipt)
         except RuntimeError as error:
             assert "Mod member content differs" in str(error)
         else:
