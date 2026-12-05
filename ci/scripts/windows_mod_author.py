@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Build the three business Mods independently on the native ARM64 worker."""
+import json
+import os
+from pathlib import Path
+import shutil
+import tomllib
+
+import ci_progress
+import host
+import mod_manifest
+import record_run
+import windows_host_preflight as windows
+from windows_runtime_preflight import GIT_CONFIG
+from windows_x64_preflight import authority, pe_fixture
+
+ROOT = Path(__file__).resolve().parents[2]
+STAGE = "native-mods"
+DOMAIN = "cm.windows-product-mods.v1"
+MODS = {"a": "turn-budget", "b": "review-before-send", "c": "tool-concurrency"}
+
+
+def windows_manifest(source, payload, revision):
+    fields = tomllib.loads(source.read_text(encoding="utf-8"))
+    binary = fields["binary"]
+    del binary["glibc_min"]
+    binary.update(path="payload.dll", size=payload["size"], sha256=payload["sha256"],
+        target=windows.TARGET, cpu="armv8-a", windows_min="10.0.26100")
+    fields["provenance"]["revision"] = revision
+    return fields
+
+
+def build_mod(role, name, work, output, cargo, env, run, revision):
+    source = ROOT / "examples/mods" / name
+    shared = [ROOT / "crates" / crate for crate in ("cm-abi", "cm-sdk")]
+    paths = [*source.rglob("*"), *(path for crate in shared for path in crate.rglob("*"))]
+    sources = host.manifest(ROOT, paths)
+    package_name = "cm-" + name
+    target = work / ("target-" + role)
+    build_env = env | {"CARGO_TARGET_DIR": str(target)}
+    args = ["--manifest-path", source / "Cargo.toml", "--locked"]
+    build_args = [*args, "--target", windows.TARGET, "--profile", "dev-small", "-j", "2"]
+    run(f"mod-{role}-unit", [cargo, "test", *build_args, "--lib"], 240, cwd=source, env=build_env)
+    run(f"mod-{role}-build", [cargo, "build", *build_args], 240, cwd=source, env=build_env)
+    metadata = json.loads(run(f"mod-{role}-metadata", [cargo, "metadata", *args, "--offline", "--format-version", "1",
+        "--filter-platform", windows.TARGET], 60, cwd=source, env=build_env))
+    workspace = {package["name"] for package in metadata["packages"] if package["source"] is None}
+    if workspace != {"cm-abi", "cm-sdk", package_name} or host.manifest(ROOT, paths) != sources:
+        raise RuntimeError(f"Mod {role} source graph or locked inputs differ")
+
+    binary = target / windows.TARGET / "dev-small" / (package_name.replace("-", "_") + ".dll")
+    data = binary.read_bytes()
+    payload = pe_fixture(data, True, expected_machine=0xAA64)
+    package = work / ("package-" + role)
+    package.mkdir()
+    (package / "payload.dll").write_bytes(data)
+    fields = windows_manifest(source / "mod.toml", payload, revision)
+    if fields["id"] != "org.example." + name or fields["binary"]["entry"] != "cm_mod_entry_v2":
+        raise RuntimeError(f"Mod {role} identity or ABI entry differs")
+    mod_manifest.manifest(package, fields)
+    published = output / role
+    published.mkdir()
+    cmod = published / (name + ".cmod")
+    mod_manifest.zip_package(package, cmod)
+    for filename in ("Cargo.lock", "LICENSE"):
+        shutil.copyfile(source / filename, published / filename)
+    return {"status": "pass", "id": fields["id"], "version": fields["version"], "payload": payload,
+        "package": cmod.relative_to(output).as_posix(), "package_sha256": host.sha(cmod),
+        "manifest_sha256": host.sha(package / "mod.toml"), "lock_sha256": host.sha(source / "Cargo.lock"),
+        "source_manifest_sha256": host.manifest_digest(sources), "source_files": len(sources),
+        "workspace_packages": sorted(workspace), "build_target": str(target)}
+
+
+def main():
+    entry = record_run.require_hosted_worker(enabled=False)
+    runner = Path(os.environ["RUNNER_TEMP"]).resolve()
+    authority(host.read(runner / "cm-worker-preflight.json"), entry, os.environ, key=windows.KEY)
+    logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
+    if (os.environ["CM_PREFLIGHT_STAGE"] != STAGE or Path(os.environ["CM_SOURCE_DIR"]).resolve() != ROOT
+            or not logs.is_relative_to(runner) or any(os.environ.get(name) != value for name, value in GIT_CONFIG.items())
+            or any(os.environ.get(name) for name in
+                ("CM_PREFLIGHT_HOST_ORIGIN", "CM_PREFLIGHT_NATIVE_ORIGIN", "CM_PREFLIGHT_HOST_TESTS"))):
+        raise RuntimeError("Independent Mod authors require the reviewed native stage")
+    identity = {"source_sha": os.environ["CM_SOURCE_SHA"], "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"],
+        "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        "job": "native-preflight", "repository": os.environ["GITHUB_REPOSITORY"],
+        "source_repository": "DSLZL/CM", "target": windows.TARGET}
+    report = {"schema_version": 1, "status": "running", "stage": STAGE, "origin": identity,
+        "host_builds": 0, "cache_writes": 0, "composition": "not_run", "platform_enabled": False, "mods": {}}
+
+    def run(label, args, timeout, *, cwd=ROOT, env=None):
+        previous = Path.cwd()
+        try:
+            os.chdir(cwd)
+            result = ci_progress.run(logs, label, [str(arg) for arg in args], timeout, env=env)
+        finally:
+            os.chdir(previous)
+        if result.returncode:
+            raise RuntimeError(label + " failed; see " + label + ".log")
+        return (logs / (label + ".log")).read_text(encoding="utf-8")
+
+    try:
+        host.clean(ROOT)
+        config = host.read(ROOT / ".github/cm-ci.json")
+        toolchain = config["rust_toolchain"] + "-" + windows.TARGET
+        ms_tools = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64"
+        link = ms_tools / "link.exe"
+        report["tools"] = {"link": windows.host_binary_pe(link)}
+        run("mod-toolchain", ["rustup", "toolchain", "install", toolchain, "--profile", "minimal"], 180)
+        cargo, rustc = (Path(run("mod-" + name + "-path", ["rustup", "which", "--toolchain", toolchain, name],
+            30).strip()) for name in ("cargo", "rustc"))
+        report["tools"].update(cargo=windows.host_binary_pe(cargo), rustc=windows.host_binary_pe(rustc))
+        version = run("mod-rustc-version", [rustc, "-Vv"], 30)
+        if "host: " + windows.TARGET not in version.splitlines():
+            raise RuntimeError("Mod authors require a native ARM64 compiler")
+        report.update(toolchain=toolchain, rustc_version=version)
+        publication = runner / "cm-windows-arm64-product-mods"
+        with windows.host_workspace(report) as work:
+            output = work / "mods"
+            output.mkdir()
+            env = {key: value for key, value in os.environ.items()
+                if not key.upper().startswith(("CARGO_", "RUSTC", "RUSTFLAGS"))}
+            env.update(CARGO_HOME=str(work / "cargo"), CARGO_INCREMENTAL="0", RUSTUP_TOOLCHAIN=toolchain,
+                RUSTC=str(rustc), RUSTFLAGS="-Ctarget-feature=+crt-static",
+                CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=str(link),
+                PATH=str(cargo.parent) + os.pathsep + env["PATH"], TEMP=str(work), TMP=str(work))
+            for role, name in MODS.items():
+                try:
+                    report["mods"][role] = build_mod(role, name, work, output, cargo, env, run, identity["source_sha"])
+                except Exception as error:
+                    report["mods"][role] = {"status": "failed", "error": repr(error)}
+            if any(row["status"] != "pass" for row in report["mods"].values()):
+                raise RuntimeError("One or more independent ARM64 Mod authors failed")
+            host.clean(ROOT)
+            host.write(output / "build.json", {"schema_version": 1, "domain": DOMAIN, "origin": identity,
+                "mods": report["mods"], "tools": report["tools"], "toolchain": toolchain,
+                "files": windows.files(output)})
+            report["inventory"] = windows.files(output)
+            output.rename(publication)
+        report["status"] = "pass"
+    except BaseException as error:
+        report.update(status="failed", error=repr(error))
+        raise
+    finally:
+        host.write(logs / "windows-product-mods.json", report)
+
+
+def self_check():
+    record_run.require_hosted_linux()
+    for name in MODS.values():
+        source = ROOT / "examples/mods" / name / "mod.toml"
+        original = tomllib.loads(source.read_text(encoding="utf-8"))
+        converted = windows_manifest(source, {"size": 1728, "sha256": "a" * 64}, "c" * 40)
+        assert converted["binary"] == {"path": "payload.dll", "size": 1728, "sha256": "a" * 64,
+            "target": windows.TARGET, "entry": "cm_mod_entry_v2", "cpu": "armv8-a", "windows_min": "10.0.26100"}
+        assert all(converted[key] == original[key] for key in ("id", "compat", "contributions"))
+        assert converted["provenance"]["revision"] == "c" * 40
+
+
+if __name__ == "__main__":
+    main()

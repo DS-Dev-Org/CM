@@ -281,6 +281,7 @@ ci/worker/windows-x64-preflight.yml
 fixtures/native-loader/windows-preflight.c
 fixtures/native-loader/windows-host-tui.c
 ci/scripts/windows_isolation_preflight.py
+ci/scripts/windows_mod_author.py
 fixtures/native-loader/windows-isolation-probe.rs
 fixtures/native-loader/windows-psec-child.rs
 fixtures/native-loader/windows-lpac-network.c
