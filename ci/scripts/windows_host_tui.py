@@ -192,7 +192,7 @@ def visible(output, expected):
     return re.sub(rb"\s+", b"", expected.encode()) in re.sub(rb"\s+", b"", text)
 
 
-def terminal(bridge, cli, profile, directory, env, logs, requests):
+def terminal(bridge, cli, profile, directory, env, logs, requests, *, requires_review=False):
     output, diagnostics = bytearray(), bytearray()
     overflow = threading.Event()
 
@@ -239,6 +239,11 @@ def terminal(bridge, cli, profile, directory, env, logs, requests):
             wait_for(lambda: visible(output[offset:], PROMPT), "complete rendered input")
             time.sleep(0.2)
             send(b"\r")
+            if requires_review:
+                wait_for(lambda: visible(output[offset:], "Y confirm"), "draft review")
+                if requests:
+                    raise RuntimeError("The provider received a draft before confirmation")
+                send(b"y")
             wait_for(lambda: visible(output[offset:], REPLY), "rendered model reply")
             wait_for(lambda: any(row["kind"] == "title" and row["completed"] for row in requests),
                 "session title response")
@@ -260,7 +265,8 @@ def terminal(bridge, cli, profile, directory, env, logs, requests):
                 raise RuntimeError("Host TUI did not exit normally and drain its process tree and terminal")
             ok = True
             return {**result, "bracketed_paste": True, "input_rendered_after_resize": PROMPT,
-                "reply_rendered": REPLY, "output_sha256": hashlib.sha256(output).hexdigest()}
+                "reply_rendered": REPLY, "required_review_confirmed": requires_review,
+                "output_sha256": hashlib.sha256(output).hexdigest()}
         finally:
             if not process.stdin.closed:
                 try:

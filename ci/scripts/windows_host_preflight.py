@@ -310,7 +310,9 @@ def read_origin(raw):
 
 
 def restore(origin, temp, kind="host-build"):
-    if kind not in ("host-build", "native-inputs"):
+    domains = {"host-build": "cm.windows-host-build.v2", "native-inputs": "cm.windows-native-inputs.v1",
+        "product-mods": "cm.windows-product-mods.v1"}
+    if kind not in domains:
         raise RuntimeError("Unknown native artifact role")
     repo = "DSLZL/CM-build-" + KEY
     run = worker_policy.api(f"repos/{repo}/actions/runs/{origin['run_id']}")
@@ -329,16 +331,19 @@ def restore(origin, temp, kind="host-build"):
     worker_policy.artifact_binding(artifact, origin["artifact_id"],
         f"cm-{KEY}-{kind}-{origin['run_id']}-{origin['run_attempt']}", origin["artifact_sha256"], origin["run_id"])
     destination = temp / ("restored-" + kind)
-    with worker_policy.download_origin_archive(repo, artifact, temp / (kind + "-origin.zip"), maximum=MAXIMUM) as archive:
+    maximum = 128 * 1024 * 1024 if kind == "product-mods" else MAXIMUM
+    with worker_policy.download_origin_archive(repo, artifact, temp / (kind + "-origin.zip"), maximum=maximum) as archive:
         extract(archive, destination)
     receipt = host.read(destination / "build.json")
     expected = {"source_sha": origin["source_sha"], "workflow_sha": origin["workflow_sha"],
         "run_id": origin["run_id"], "run_attempt": origin["run_attempt"], "job": "native-preflight",
         "repository": repo, "source_repository": "DSLZL/CM", "target": TARGET}
     if (receipt.get("schema_version") != (2 if kind == "host-build" else 1)
-            or receipt.get("domain") != ("cm.windows-host-build.v2" if kind == "host-build" else "cm.windows-native-inputs.v1")
+            or receipt.get("domain") != domains[kind]
             or receipt.get("origin") != expected or receipt.get("files") != [row for row in files(destination) if row["path"] != "build.json"]):
         raise RuntimeError("Host producer receipt or complete file inventory differs")
+    if kind == "product-mods":
+        return destination, receipt, job
     if kind == "host-build":
         checks = (*quality_commands(receipt.get("quality")), *SCHEMA_CHECKS)
         required = {"bin/" + name for name in BINS} | {"quality/" + name + ".log" for name in checks}

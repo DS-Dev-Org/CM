@@ -167,7 +167,7 @@ jobs:
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-availability'") == 1
           assert "if: env.CM_PREFLIGHT_STAGE != 'isolation-surface'" in win_arm_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'loader-terminal'" in win_arm_recipe
-          assert "-notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods')" in win_arm_recipe
+          assert "-notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition')" in win_arm_recipe
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-process'") == 1
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-network'") == 1
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-inputs'") == 1
@@ -191,6 +191,10 @@ jobs:
           assert "if: env.CM_PREFLIGHT_STAGE == 'native-mods' && steps.native-mods.outcome == 'success'" in win_arm_recipe
           assert "python -B cm-source/ci/scripts/windows_mod_author.py" in win_arm_recipe
           assert "ci/scripts/windows_mod_author.py" in paths
+          assert "CM_PREFLIGHT_MOD_ORIGIN: $" + "{{ inputs.mod_build_origin }}" in win_arm_recipe
+          assert "Composition requires sealed Host and Mod origins" in win_arm_recipe
+          assert "python -B cm-source/ci/scripts/windows_host_composition.py" in win_arm_recipe
+          assert "ci/scripts/windows_host_composition.py" in paths
           assert "CM_PREFLIGHT_HOST_ORIGIN: $" + "{{ inputs.host_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_NATIVE_ORIGIN: $" + "{{ inputs.native_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_HOST_TESTS: $" + "{{ inputs.host_tests }}" in win_arm_recipe
@@ -304,6 +308,8 @@ jobs:
           windows_host_tui.self_check()
           import windows_mod_author
           windows_mod_author.self_check()
+          import windows_host_composition
+          windows_host_composition.self_check()
           assert cm_platforms.select("linux-arm64")["enabled"]
           assert all(not row["enabled"] for key, row in cm_platforms.load()["platforms"].items()
               if key.startswith(("macos-", "windows-")))
