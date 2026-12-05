@@ -1,4 +1,5 @@
 //! Non-executing ingestion and selection changes, shared by drop-in and explicit CLI.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -32,6 +33,28 @@ pub enum Command<'a> {
     Disable(&'a str),
     Remove(&'a str),
     Scan,
+}
+
+fn write_staged_package(stage: &Directory, files: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+    for (relative, bytes) in files {
+        loader::payload_path(&stage.path, relative)?;
+        let path = Path::new(relative);
+        let mut directory = Directory::open(&stage.path)?;
+        if let Some(parent) = path.parent() {
+            for part in parent.components() {
+                let part = part.as_os_str().to_str().ok_or("non-UTF8 package path")?;
+                directory = directory.child(part)?;
+            }
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("invalid package name")?;
+        directory.create_file(name, bytes)?;
+        directory.sync()?;
+    }
+    stage.check()?;
+    stage.sync()
 }
 
 pub(crate) fn ingest(
@@ -149,39 +172,7 @@ fn ingest_mode(
         .map_err(|e| profile::failure(&e))?;
     let stage_identity = loader::identity(&stage.file).map_err(|e| profile::failure(&e))?;
     let result = (|| -> Result<(), LoadError> {
-        for (relative, bytes) in &snapshot.files {
-            loader::payload_path(&stage.path, relative).map_err(|e| profile::failure(&e))?;
-            let path = Path::new(relative);
-            let mut directory = Directory::open(&stage.path).map_err(|e| profile::failure(&e))?;
-            if let Some(parent) = path.parent() {
-                for part in parent.components() {
-                    directory = directory
-                        .child(
-                            part.as_os_str()
-                                .to_str()
-                                .ok_or_else(|| profile::failure("non-UTF8 package path"))?,
-                        )
-                        .map_err(|e| profile::failure(&e))?;
-                }
-            }
-            directory
-                .create_file(
-                    path.file_name()
-                        .and_then(|s| s.to_str())
-                        .ok_or_else(|| profile::failure("invalid package name"))?,
-                    bytes,
-                )
-                .map_err(|e| profile::failure(&e))?;
-            directory
-                .file
-                .sync_all()
-                .map_err(|e| profile::failure(&e.to_string()))?;
-        }
-        stage.check().map_err(|e| profile::failure(&e))?;
-        stage
-            .file
-            .sync_all()
-            .map_err(|e| profile::failure(&e.to_string()))?;
+        write_staged_package(&stage, &snapshot.files).map_err(|e| profile::failure(&e))?;
         let staged = loader::installation_snapshot(&stage.path)?;
         if staged.sha256 != snapshot.sha256 || staged.id != snapshot.id {
             return Err(profile::failure(
@@ -312,4 +303,32 @@ pub fn run(home: &Path, command: Command<'_>, options: &Options) -> Result<Value
         }
     }
     transaction.commit(options)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stages_and_syncs_mod_files_with_native_directory_handles() {
+        let path = std::env::temp_dir().join(profile::temporary("cm-install-test"));
+        let directory = Directory::create_home(&path).unwrap();
+        let stage = directory.staging("pending").unwrap();
+        let files = BTreeMap::from([
+            ("mod.toml".into(), b"test manifest".to_vec()),
+            ("resources/example.txt".into(), b"test resource".to_vec()),
+        ]);
+        write_staged_package(&stage, &files).unwrap();
+        assert_eq!(
+            std::fs::read(stage.path.join("mod.toml")).unwrap(),
+            b"test manifest"
+        );
+        assert_eq!(
+            std::fs::read(stage.path.join("resources").join("example.txt")).unwrap(),
+            b"test resource"
+        );
+        drop(stage);
+        drop(directory);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }

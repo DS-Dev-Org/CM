@@ -1545,7 +1545,12 @@ fn checkpoint(mut transaction: Transaction, options: &Options) -> Result<Value> 
         stage
             .create_file("checkpoint.json", &bytes)
             .map_err(|_| failure("state_checkpoint", "cannot write checkpoint manifest"))?;
-        stage.file.sync_all().map_err(io)?;
+        stage.sync().map_err(|e| {
+            failure(
+                "state_ownership",
+                &format!("cannot sync checkpoint directory: {e}"),
+            )
+        })?;
         for pin in expected.pins.iter().chain(copied.pins.iter()) {
             pin.revalidate()?;
         }

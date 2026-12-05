@@ -161,7 +161,7 @@ def main():
                 for name, path in executables.items()}
             report["gates"]["actual_test_build"] = "pass"
             for name, scope in (("abi", ""), ("loader", "loader::"),
-                    ("profile", "profile::tests::"), ("state", "state::tests::"),
+                    ("profile", "profile::tests::"), ("mod-install", "mod_install::tests::"), ("state", "state::tests::"),
                     ("manifest", "manifest::tests::"), ("package", "package::tests::"),
                     ("index", "index::"), ("mod-lock", "mod_lock::tests::"),
                     ("upgrade", "upgrade::tests::"), ("provenance", "provenance::"),
