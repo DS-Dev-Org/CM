@@ -18,9 +18,14 @@ use std::path::Path;
 use std::process::{self, Command};
 use std::time::Duration;
 use windows_core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{GetLastError, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenAppContainerNumber, TokenHasRestrictions, TokenIsAppContainer, TokenSessionId,
+    TOKEN_QUERY,
+};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileType, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    CreateFileW, GetDriveTypeW, GetFileType, GetVolumeNameForVolumeMountPointW, QueryDosDeviceW,
+    FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_PIPE, OPEN_EXISTING,
 };
 use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
@@ -30,7 +35,7 @@ use windows::Win32::System::JobObjects::{
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject,
+    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResumeThread, TerminateProcess, WaitForSingleObject,
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
     PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
@@ -230,6 +235,71 @@ fn directory_access(path: &Path) -> Vec<Value> {
     })).collect()
 }
 
+fn token_observation() -> Value {
+    let mut token = HANDLE::default();
+    if let Err(error) = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } {
+        return json!({"open_hresult": error.code().0});
+    }
+    let _owner = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    let query = |class| {
+        let mut value = 0u32;
+        let mut size = 0u32;
+        match unsafe {
+            GetTokenInformation(token, class, Some((&raw mut value).cast()), std::mem::size_of::<u32>() as u32, &mut size)
+        } {
+            Ok(()) => {
+                assert_eq!(size as usize, std::mem::size_of::<u32>());
+                json!({"value": value, "hresult": 0})
+            }
+            Err(error) => json!({"value": null, "hresult": error.code().0}),
+        }
+    };
+    json!({
+        "open_hresult": 0, "appcontainer": query(TokenIsAppContainer),
+        "appcontainer_number": query(TokenAppContainerNumber),
+        "filtered": query(TokenHasRestrictions), "session_id": query(TokenSessionId),
+    })
+}
+
+fn volume_observation(root: &Path, role: &str, root_probe: bool) {
+    let drive = root.ancestors().last().unwrap();
+    let mount = text(drive);
+    assert!(mount.len() == 3 && mount.ends_with(":\\"));
+    let device: Vec<u16> = mount[..2].encode_utf16().chain([0]).collect();
+    let wide: Vec<u16> = mount.encode_utf16().chain([0]).collect();
+    let first = |buffer: &[u16]| {
+        String::from_utf16_lossy(buffer.split(|unit| *unit == 0).next().unwrap())
+    };
+    let mut target = [0u16; 1024];
+    let count = unsafe { QueryDosDeviceW(PCWSTR(device.as_ptr()), Some(&mut target)) };
+    let dos = if count == 0 {
+        json!({"value": null, "win32_error": unsafe { GetLastError() }.0})
+    } else {
+        json!({"value": first(&target[..count as usize]), "win32_error": 0})
+    };
+    let mut guid = [0u16; 64];
+    let volume = match unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(wide.as_ptr()), &mut guid) } {
+        Ok(()) => json!({"value": first(&guid), "hresult": 0}),
+        Err(error) => json!({"value": null, "hresult": error.code().0}),
+    };
+    let work = root.join("work");
+    let read_error = |path: &Path, expected: &[u8]| match fs::read(path) {
+        Ok(bytes) => {
+            assert_eq!(bytes, expected);
+            0
+        }
+        Err(error) => error.raw_os_error().unwrap(),
+    };
+    eprintln!("PSEC volume: {}", json!({
+        "role": role, "pid": process::id(), "root": text(root), "drive": mount, "dos": dos,
+        "volume": volume, "drive_type": unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) },
+        "token": token_observation(), "ancestors": directory_access(&work),
+        "input_error": read_error(&work.join("input"), b"psec-positive"),
+        "outside_error": root_probe.then(|| read_error(&root.with_extension("outside"), b"psec-ungranted")),
+        "root_add_file_hresult": root_probe.then(|| directory_open_hresult(drive, FILE_ADD_FILE.0)),
+    }));
+}
+
 fn run_consumer(root: &Path, work: &Path) -> Value {
     let bytes = fs::read(work.join("network.json")).unwrap();
     assert!(bytes.len() <= 4096);
@@ -336,7 +406,21 @@ fn child(root: &Path, role: &str, network_probe: bool, consumer: bool) -> ! {
     process::exit(if role == "child" { 37 } else { 38 });
 }
 
-fn broker(root: &Path, network_probe: bool, consumer: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrokerMode {
+    Files,
+    Network,
+    Consumer,
+    Volume,
+    ReadonlyRoot,
+}
+
+fn broker(root: &Path, mode: BrokerMode) {
+    let consumer = mode == BrokerMode::Consumer;
+    let network_probe = consumer || mode == BrokerMode::Network;
+    let root_probe = mode == BrokerMode::ReadonlyRoot;
+    let volume_probe = root_probe || mode == BrokerMode::Volume;
+    let standard_pipes = consumer || volume_probe;
     let exe = std::env::current_exe().unwrap();
     let system = std::env::var("SystemRoot").unwrap();
     assert!(std::env::var_os("GITHUB_WORKSPACE").is_some());
@@ -361,6 +445,14 @@ fn broker(root: &Path, network_probe: bool, consumer: bool) {
     spec.version = SchemaVersionT { major: 1, minor: 0 };
     spec.fs_read_write = Some(vec![text(&work)]);
     spec.fs_read_only = Some(vec![system.clone(), text(exe.parent().unwrap())]);
+    if root_probe {
+        let drive = root.parent().expect("direct owned directory");
+        assert!(drive.parent().is_none() && root.file_name().unwrap().to_str().unwrap().starts_with("cm-psec-root-"));
+        spec.fs_read_only.as_mut().unwrap().extend([text(drive), text(root)]);
+    }
+    if volume_probe {
+        volume_observation(root, "broker", root_probe);
+    }
     if consumer {
         let volume = root.parent().expect("owned consumer volume");
         assert!(volume.parent().is_none() && root.ends_with("consumer"));
@@ -407,7 +499,7 @@ fn broker(root: &Path, network_probe: bool, consumer: bool) {
         .create(builder.finished_data(), PROCESS_SECURITY_ENVIRONMENT_FLAG_NONE)
         .expect("create real PSEC with fixed file and network policy");
     let mut standard = STARTUPINFOW::default();
-    let handles = if consumer {
+    let handles = if standard_pipes {
         let handles = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|kind| unsafe {
             let handle = GetStdHandle(kind).expect("open broker standard pipe");
             assert_eq!(GetFileType(handle), FILE_TYPE_PIPE);
@@ -452,12 +544,12 @@ fn broker(root: &Path, network_probe: bool, consumer: bool) {
     let inputs_before = network_config.as_ref().and_then(|config| config.get("inputs"))
         .map(|inputs| input_controls(&work, inputs, false, Some(compiler_job.as_ref().unwrap().0), "outside-before"));
     let exe_wide: Vec<u16> = text(&exe).encode_utf16().chain([0]).collect();
-    let child_mode = if consumer {
-        "--consumer-child"
-    } else if network_probe {
-        "--network-child"
-    } else {
-        "--child"
+    let child_mode = match mode {
+        BrokerMode::Consumer => "--consumer-child",
+        BrokerMode::Network => "--network-child",
+        BrokerMode::Volume => "--volume-child",
+        BrokerMode::ReadonlyRoot => "--volume-root-child",
+        BrokerMode::Files => "--child",
     };
     let mut command: Vec<u16> = format!("\"{}\" {child_mode} \"{}\"", text(&exe), text(root))
         .encode_utf16()
@@ -479,7 +571,7 @@ fn broker(root: &Path, network_probe: bool, consumer: bool) {
             Some(PWSTR(command.as_mut_ptr())),
             None,
             None,
-            consumer,
+            standard_pipes,
             CREATE_SUSPENDED
                 | CREATE_NO_WINDOW
                 | CREATE_UNICODE_ENVIRONMENT
@@ -593,7 +685,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     assert!(args.len() == 3);
     let root = Path::new(&args[2]);
-    if matches!(args[1].as_str(), "--child" | "--descendant" | "--network-child" | "--network-descendant" | "--consumer-child") {
+    if matches!(args[1].as_str(), "--child" | "--descendant" | "--network-child" | "--network-descendant"
+        | "--consumer-child" | "--volume-child" | "--volume-root-child") {
         let role = if args[1].ends_with("descendant") { "descendant" } else { "child" };
         let failure = root.join("work").join(format!("{role}.failure.log"));
         std::panic::set_hook(Box::new(move |info| {
@@ -604,14 +697,20 @@ fn main() {
         }));
     }
     match args[1].as_str() {
-        "--broker" => broker(root, false, false),
-        "--network" => broker(root, true, false),
-        "--consumer" => broker(root, true, true),
+        "--broker" => broker(root, BrokerMode::Files),
+        "--network" => broker(root, BrokerMode::Network),
+        "--consumer" => broker(root, BrokerMode::Consumer),
+        "--volume-broker" => broker(root, BrokerMode::Volume),
+        "--volume-root" => broker(root, BrokerMode::ReadonlyRoot),
         "--child" => child(root, "child", false, false),
         "--descendant" => child(root, "descendant", false, false),
         "--network-child" => child(root, "child", true, false),
         "--network-descendant" => child(root, "descendant", true, false),
         "--consumer-child" => child(root, "child", true, true),
+        "--volume-child" | "--volume-root-child" => {
+            volume_observation(root, "child", args[1] == "--volume-root-child");
+            child(root, "child", false, false)
+        }
         _ => panic!("unknown fixed PSEC fixture role"),
     }
 }

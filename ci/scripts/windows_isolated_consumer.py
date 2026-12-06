@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import tempfile
+from contextlib import ExitStack
 
 import ci_progress
 import host
@@ -19,6 +20,7 @@ from windows_x64_preflight import authority
 STAGE = "native-isolated-consumer"
 VOLUME_FILES_STAGE = "native-isolation-volume-files"
 ROOT = Path(__file__).resolve().parents[2]
+VOLUME_LINE = "PSEC volume: "
 
 
 def closed_tree(directory, expected):
@@ -82,6 +84,19 @@ def run_version(label, args, timeout, *, root, logs):
     return result.returncode, evidence.read_text(encoding="utf-8")
 
 
+def volume_observations(stderr, root):
+    if len(stderr) > 16384:
+        raise RuntimeError("Oversized PSEC volume diagnostics")
+    rows = [json.loads(line.removeprefix(VOLUME_LINE))
+        for line in stderr.decode("utf-8").splitlines() if line.startswith(VOLUME_LINE)]
+    if len(rows) != 2 or [row["role"] for row in rows] != ["broker", "child"]:
+        raise RuntimeError("Expected one ordinary and one PSEC volume observation")
+    if (any(row["root"] != str(root) or type(row["pid"]) is not int or row["pid"] <= 0 for row in rows)
+            or rows[0]["pid"] == rows[1]["pid"]):
+        raise RuntimeError("Volume observations differ from the selected directory or processes")
+    return {row["role"]: row for row in rows}
+
+
 def volume_files(stage, runner, volume, logs, volume_receipt):
     origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_ISOLATION_ORIGIN"))
     if not origin or any(os.environ.get(name) for name in ("CM_PREFLIGHT_HOST_ORIGIN", "CM_PREFLIGHT_RUNTIME_ORIGIN",
@@ -93,36 +108,56 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
         "request_id": os.environ["CM_REQUEST_ID"], "volume": volume_receipt, "cases": {},
         "source_checkout": False, "host_builds": 0, "helper_builds": 0, "cache_writes": 0}
     try:
-        with windows.host_workspace(report) as base:
+        with windows.host_workspace(report) as base, ExitStack() as temporary:
             helper, psec, report["helper_job"] = windows.restore(origin, base, "isolation-helper")
             os.environ.pop("CM_POLICY_TOKEN", None)
             probe = helper / "psec-probe.exe"
             if psec["image_version"] != os.environ["ImageVersion"] or windows.host_binary_pe(probe) != psec["native_probe"]:
                 raise RuntimeError("Volume controls require the exact same-image native PSEC helper")
-            roots = {"runner-volume": base / "file-control", "attached-volume": volume / "file-control",
-                "matched-acl": volume / "file-control-matched"}
+            drive = Path(runner.anchor).resolve(strict=True)
+            direct = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="cm-psec-root-", dir=drive)))
+            if direct.parent != drive or direct.resolve(strict=True) != direct:
+                raise RuntimeError("The file fixture must own its direct directory on the runner volume")
+            sibling = direct.with_suffix(".outside")
+            with sibling.open("xb") as stream:
+                temporary.callback(sibling.unlink)
+                stream.write(b"psec-ungranted")
+            roots = {"runner-volume": base / "file-control", "matched-acl": volume / "file-control-matched",
+                "readonly-root": direct}
             for name, root in roots.items():
                 with ci_progress.stage(name):
                     env = {**os.environ, "CM_SOURCE_DIR": str(ROOT)}
-                    if name == "matched-acl":
-                        root.mkdir()
+                    if name != "runner-volume":
+                        if name == "matched-acl":
+                            root.mkdir()
                         copy_acl = (
                             '$acl=Get-Acl -LiteralPath $env:CM_VOLUME_ACL_REFERENCE; '
                             'if (-not $acl.AreAccessRulesCanonical) { throw "Noncanonical reference ACL" }; '
                             '$acl.SetAccessRuleProtection($true,$true); '
                             'Set-Acl -LiteralPath $env:CM_VOLUME_ACL_TARGET -AclObject $acl -ErrorAction Stop'
                         )
-                        subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", copy_acl],
-                            cwd=base, env={**env, "CM_VOLUME_ACL_REFERENCE": str(roots["runner-volume"]),
-                                "CM_VOLUME_ACL_TARGET": str(root)}, timeout=30, check=True)
-                    result = subprocess.run([probe, "--broker", root], cwd=base, env=env,
+                        reference = roots["runner-volume"]
+                        pairs = [(reference, root)]
+                        if name == "readonly-root":
+                            pairs.append((reference / "work/input", sibling))
+                        for source, target in pairs:
+                            subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", copy_acl],
+                                cwd=base, env={**env, "CM_VOLUME_ACL_REFERENCE": str(source),
+                                    "CM_VOLUME_ACL_TARGET": str(target)}, timeout=30, check=True)
+                    mode = "--volume-root" if name == "readonly-root" else "--volume-broker"
+                    result = subprocess.run([probe, mode, root], cwd=base, env=env, input=b"",
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25, check=False)
                     (logs / (name + "-stdout.log")).write_bytes(result.stdout)
                     (logs / (name + "-stderr.log")).write_bytes(result.stderr)
-                    report["cases"][name] = {"returncode": result.returncode, "root": str(root)}
+                    case = report["cases"][name] = {"returncode": result.returncode, "root": str(root)}
+                    case["observations"] = observations = volume_observations(result.stderr, root)
                     if not result.returncode:
-                        report["cases"][name]["controls"] = isolation.process_record(result.stdout.decode("utf-8"))
-            paths = [runner.anchor, volume.anchor]
+                        case["controls"] = controls = isolation.process_record(result.stdout.decode("utf-8"), inherited_handles=3)
+                        if (observations["broker"]["pid"], observations["child"]["pid"]) != (
+                            controls["broker_pid"], controls["child_pid"]
+                        ):
+                            raise RuntimeError("Volume diagnostics did not come from the recorded PSEC tree")
+            paths = [runner.anchor, volume.anchor, str(sibling)]
             for root in roots.values():
                 paths.extend(str(path) for path in (root, root / "work", root / "work/input"))
             command = (
@@ -135,9 +170,19 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
             acl = subprocess.check_output(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
                 cwd=base, env={**os.environ, "CM_VOLUME_ACL_PATHS": json.dumps(paths)}, timeout=30)
             host.write(logs / "volume-file-acl.json", json.loads(acl))
-            report["attached_default_worked"] = report["cases"]["attached-volume"]["returncode"] == 0
-            if any(report["cases"][name]["returncode"] for name in ("runner-volume", "matched-acl")):
-                raise RuntimeError("PSEC file controls failed in the reference or matched-ACL directory")
+            candidate = report["cases"]["readonly-root"]
+            child = candidate["observations"]["child"]
+            report["readonly_root_ready"] = (
+                candidate["returncode"] == 0
+                and candidate["observations"]["broker"]["outside_error"] == 0
+                and child["drive"] == str(drive) and child["ancestors"][0]["generic_read_hresult"] == 0
+                and child["ancestors"][1]["generic_read_hresult"] == 0
+                and child["outside_error"] == 5 and child["root_add_file_hresult"] == -2147024891
+            )
+            if report["cases"]["runner-volume"]["returncode"] or (
+                report["cases"]["matched-acl"]["returncode"] and not report["readonly_root_ready"]
+            ):
+                raise RuntimeError("PSEC file controls did not confirm a usable isolated volume layout")
         report["status"] = "pass"
     except BaseException as error:
         report.update(status="failed", error=repr(error))
@@ -240,6 +285,15 @@ def self_check():
     record_run.require_hosted_linux()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        rows = [{"role": role, "root": str(root), "pid": pid} for pid, role in enumerate(("broker", "child"), 1)]
+        stderr = "".join(VOLUME_LINE + json.dumps(row) + "\n" for row in rows).encode()
+        assert volume_observations(stderr, root)["child"] == rows[1]
+        try:
+            volume_observations(stderr + stderr, root)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Duplicate volume observations were accepted")
         expected = root / "input"
         expected.write_bytes(b"closed")
         closed_tree(root, ["input"])

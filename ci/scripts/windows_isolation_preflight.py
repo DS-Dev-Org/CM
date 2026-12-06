@@ -76,7 +76,7 @@ def probe_record(text):
                                "deny_paths": True, "full_isolation": "not_run"})
 
 
-def process_record(text):
+def process_record(text, *, inherited_handles=0):
     if len(text) > 8192:
         raise RuntimeError("Oversized PSEC process fixture record")
     value = json.loads(text)
@@ -89,7 +89,7 @@ def process_record(text):
         "descendant_exit_code": 38, "file_positive_count": 2, "child_read_error": 5,
         "child_write_open_error": 5, "descendant_read_error": 5, "descendant_write_open_error": 5,
         "protected_bytes_preserved": True, "ordinary_file_baselines": 2, "environment_allowlist_count": 5,
-        "environment_canaries_absent": True, "inherited_handle_count": 0,
+        "environment_canaries_absent": True, "inherited_handle_count": inherited_handles,
         "suspended_job_assignment_checked": True, "legacy_fallback": False,
         "network": "not_run", "full_isolation": "not_run"})
 
