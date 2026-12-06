@@ -146,6 +146,8 @@ jobs:
             if (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_RUNTIME_ORIGIN -or -not $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Isolated consumer requires all three sealed origins' }
           } elseif ($env:CM_PREFLIGHT_STAGE -in @('native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')) {
             if ($env:CM_PREFLIGHT_RUNTIME_ORIGIN -or -not $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Volume file controls require only the sealed isolation helper' }
+          } elseif ($env:CM_PREFLIGHT_STAGE -eq 'native-host-code-mode') {
+            if (-not $env:CM_PREFLIGHT_RUNTIME_ORIGIN -or $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Code Mode interruption requires the exact sealed runtime support origin' }
           } elseif ($env:CM_PREFLIGHT_STAGE -eq 'native-runtime-support') {
             if ($env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Runtime support accepts only a prior runtime support origin' }
           } elseif ($env:CM_PREFLIGHT_STAGE -eq 'native-isolation-helper') {

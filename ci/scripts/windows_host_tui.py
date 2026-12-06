@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import tomllib
+import unicodedata
 import zipfile
 
 import ci_progress
@@ -103,11 +104,11 @@ def package_host(work, bundle, identity, binaries, logs, run):
     return package, {"runtime_inventory_sha256": host.sha(inventory), "materials": materials}
 
 
-def configuration(directory, endpoint):
+def configuration(directory, endpoint, *, model="gpt-5.4"):
     arguments = core.cli_arguments("codex", directory, endpoint, sandboxed=True)
     flags = arguments[:arguments.index("exec")]
     settings = [flags[index + 1] for index, flag in enumerate(flags) if flag == "-c"]
-    settings += ['model="gpt-5.4"', 'sandbox_mode="read-only"', "check_for_update_on_startup=false",
+    settings += ["model=" + json.dumps(model), 'sandbox_mode="read-only"', "check_for_update_on_startup=false",
                  'projects.' + json.dumps(str(directory)) + '.trust_level="trusted"']
     text = "\n".join(settings) + "\n"
     tomllib.loads(text)
@@ -200,12 +201,62 @@ def provider(requests, errors, *, bind="127.0.0.1", canary=None):
 
 
 def visible(output, expected):
-    text = re.sub(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b"", bytes(output))
-    text = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", text)
-    return re.sub(rb"\s+", b"", expected.encode()) in re.sub(rb"\s+", b"", text)
+    text = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", bytes(output).decode("utf-8", errors="replace"))
+    screen = {}
+    row, column = 0, 0
+    # ConPTY sends changed cells across frames, so the input must be present in the same rendered row.
+    for parameters, intermediate, command, characters in re.findall(
+            r"\x1b\[([0-?]*)([ -/]*)([@-~])|([^\x1b]+)|\x1b.", text):
+        if command and not intermediate and re.fullmatch(r"[0-9;]*", parameters):
+            values = [int(part or 0) for part in parameters.split(";") if len(part) <= 3]
+            if not values:
+                continue
+            position = values[0] or 1
+            if command in ("H", "f"):
+                row, column = position - 1, (values[1] or 1) - 1 if len(values) > 1 else 0
+            elif command == "C":
+                column += position
+            elif command == "D":
+                column = max(0, column - position)
+            elif command == "J":
+                if values[0] in (2, 3):
+                    screen.clear()
+                elif values[0] == 0:
+                    screen = {line: cells for line, cells in screen.items() if line <= row}
+                    if row in screen:
+                        screen[row] = {cell: char for cell, char in screen[row].items() if cell < column}
+                elif values[0] == 1:
+                    screen = {line: cells for line, cells in screen.items() if line >= row}
+                    if row in screen:
+                        screen[row] = {cell: char for cell, char in screen[row].items() if cell > column}
+            elif command == "K" and row in screen:
+                cells = screen[row]
+                screen[row] = {cell: char for cell, char in cells.items()
+                    if (values[0] == 0 and cell < column) or (values[0] == 1 and cell > column)}
+            elif command == "X" and row in screen:
+                screen[row] = {cell: char for cell, char in screen[row].items()
+                    if cell < column or cell >= column + position}
+        for char in characters:
+            if char == "\r":
+                column = 0
+            elif char == "\n":
+                row += 1
+            elif char == "\b":
+                column = max(0, column - 1)
+            elif char.isprintable():
+                if row < 128 and column < 256:
+                    cells = screen.setdefault(row, {})
+                    cells[column] = char
+                    if unicodedata.east_asian_width(char) in ("F", "W"):
+                        column += 1
+                        cells.pop(column, None)
+                column += 1
+    wanted = re.sub(r"\s+", "", expected)
+    return any(wanted in re.sub(r"\s+", "", "".join(cells.get(i, " ") for i in range(max(cells) + 1)))
+        for cells in screen.values() if cells)
 
 
-def terminal(command, directory, env, logs, requests, *, requires_review=False):
+def terminal(command, directory, env, logs, requests, *, requires_review=False, interaction=None):
     output, diagnostics = bytearray(), bytearray()
     overflow = threading.Event()
 
@@ -257,16 +308,20 @@ def terminal(command, directory, env, logs, requests, *, requires_review=False):
             process.stdin.write(b"R\n")
             process.stdin.flush()
             wait_for(lambda: b"CM_RESIZED\n" in diagnostics.replace(b"\r\n", b"\n"), "ConPTY resize")
-            offset = len(output)
-            send(b"\x1b[200~" + PROMPT.encode() + b"\x1b[201~")
-            wait_for(lambda: visible(output[offset:], PROMPT), "complete rendered input")
-            time.sleep(0.2)
-            send(b"\r")
-            if requires_review:
-                confirm_review(1)
-            wait_for(lambda: visible(output[offset:], REPLY), "rendered model reply")
-            wait_for(lambda: any(row["kind"] == "title" and row["completed"] for row in requests),
-                "session title response")
+            if interaction is None:
+                offset = len(output)
+                send(b"\x1b[200~" + PROMPT.encode() + b"\x1b[201~")
+                wait_for(lambda: visible(output[offset:], PROMPT), "complete rendered input")
+                time.sleep(0.2)
+                send(b"\r")
+                if requires_review:
+                    confirm_review(1)
+                wait_for(lambda: visible(output[offset:], REPLY), "rendered model reply")
+                wait_for(lambda: any(row["kind"] == "title" and row["completed"] for row in requests),
+                    "session title response")
+                business = {"input_rendered_after_resize": PROMPT, "reply_rendered": REPLY}
+            else:
+                business = interaction(output, send, wait_for)
             quit_offset = len(output)
             send(b"/quit")
             wait_for(lambda: visible(output[quit_offset:], "/quit"), "rendered quit command")
@@ -287,8 +342,7 @@ def terminal(command, directory, env, logs, requests, *, requires_review=False):
                     or result.get("drain_error") != 109 or result.get("output_bytes") != len(output)):
                 raise RuntimeError("Host TUI did not exit normally and drain its process tree and terminal")
             ok = True
-            return {**result, "bracketed_paste": True, "input_rendered_after_resize": PROMPT,
-                "reply_rendered": REPLY, "required_review_confirmed": requires_review,
+            return {**result, **business, "bracketed_paste": True, "required_review_confirmed": requires_review,
                 "output_sha256": hashlib.sha256(output).hexdigest()}
         finally:
             if not process.stdin.closed:
@@ -438,6 +492,9 @@ def self_check():
     assert cfg["sandbox_mode"] == "read-only" and cfg["check_for_update_on_startup"] is False
     assert visible(b"\x1b[1mCM Windows\x1b[0m ARM64 " + "中文输入".encode(), PROMPT)
     assert not visible(b"\x1b]0;" + PROMPT.encode() + b"\x07", PROMPT)
+    split = b"\x1b[37;3HC\x1b[K\x1b[3;6Hproject\x1b[37;4HM\x1b[1CWindows\x1b[1CARM64\x1b[1C" + "中文输入".encode()
+    assert visible(split, PROMPT)
+    assert not visible(split + b"\x1b[37;3H\x1b[K", PROMPT)
     part = {"type": "input_text", "text": PROMPT}
     data = {"input": [{"role": "user", "content": [part]}]}
     assert request_kind(data) == "prompt"
