@@ -19,6 +19,7 @@ from windows_x64_preflight import authority
 
 STAGE = "native-host-concurrency"
 CODE_MODE_STAGE = "native-host-code-mode"
+INTERRUPT_STAGE = "native-host-interrupt"
 OWNER = "org.example.tool-concurrency"
 CELLS = 4
 MODEL = "gpt-5.5"
@@ -254,9 +255,9 @@ def main():
     mod_origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_MOD_ORIGIN"))
     runtime_origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_RUNTIME_ORIGIN"))
     stage = os.environ["CM_PREFLIGHT_STAGE"]
-    if (stage not in (STAGE, CODE_MODE_STAGE) or Path(os.environ["CM_SOURCE_DIR"]).resolve() != tui.ROOT
+    if (stage not in (STAGE, CODE_MODE_STAGE, INTERRUPT_STAGE) or Path(os.environ["CM_SOURCE_DIR"]).resolve() != tui.ROOT
             or not logs.is_relative_to(runner) or not host_origin or not mod_origin
-            or (stage == CODE_MODE_STAGE) != bool(runtime_origin)
+            or (stage == INTERRUPT_STAGE) != bool(runtime_origin)
             or any(os.environ.get(name) for name in ("CM_PREFLIGHT_NATIVE_ORIGIN", "CM_PREFLIGHT_HOST_TESTS"))):
         raise RuntimeError("Native tool concurrency requires its stage and sealed origins")
     fixture_path = tui.ROOT / "fixtures/tool-concurrency/driver.py"
@@ -319,20 +320,24 @@ def main():
                 raise RuntimeError("The pinned fixture model does not permit direct parallel tool calls")
             # The controlled provider sends direct tool calls in the first response.
             model["supports_search_tool"] = False
-            catalog = work / "direct-models.json"
+            if stage == INTERRUPT_STAGE:
+                # The local provider serves the selected model throughout this fixture.
+                model["upgrade"] = None
+            catalog = work / "concurrency-models.json"
             host.write(catalog, models)
             report.update(model=MODEL, pinned_model_catalog_sha256=host.sha(pinned_catalog),
                 model_catalog_sha256=host.sha(catalog))
-            code_mode = stage == CODE_MODE_STAGE
-            if code_mode:
-                report["code_mode_helper"] = binaries["codex-code-mode-host.exe"]
-            for limit in (1, 2):
-                name = ("nested-" if code_mode else "direct-") + str(limit)
-                report["cases"][name] = exec_case(fixture, cli, profile, project, catalog,
-                    env, work, logs, verified, mod, limit, code_mode=code_mode)
-            if code_mode:
+            if stage == INTERRUPT_STAGE:
                 report["cases"]["interrupt"] = interrupt_case(fixture, bridge, cli, profile, project,
                     catalog, env, work, logs, verified, mod)
+            else:
+                code_mode = stage == CODE_MODE_STAGE
+                if code_mode:
+                    report["code_mode_helper"] = binaries["codex-code-mode-host.exe"]
+                for limit in (1, 2):
+                    name = ("nested-" if code_mode else "direct-") + str(limit)
+                    report["cases"][name] = exec_case(fixture, cli, profile, project, catalog,
+                        env, work, logs, verified, mod, limit, code_mode=code_mode)
             if (composition.generation(profile, selection, {OWNER}) != report["selection"]
                     or any(host.sha(package / path) != binaries[name]["sha256"]
                         for path, name in zip(tui.PACKAGE_PATHS, windows.BINS, strict=True))):

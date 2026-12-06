@@ -167,7 +167,7 @@ jobs:
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-availability'") == 1
           assert "if: env.CM_PREFLIGHT_STAGE != 'isolation-surface' && env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolated-host-tui' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-system-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-enumerate-files'" in win_arm_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'loader-terminal'" in win_arm_recipe
-          assert "-notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-host-code-mode', 'native-runtime-support', 'native-isolation-helper', 'native-isolated-consumer', 'native-isolated-host-tui', 'native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')" in win_arm_recipe
+          assert "-notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-host-code-mode', 'native-host-interrupt', 'native-runtime-support', 'native-isolation-helper', 'native-isolated-consumer', 'native-isolated-host-tui', 'native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')" in win_arm_recipe
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-process'") == 1
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-network'") == 1
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-inputs'") == 1
@@ -192,7 +192,7 @@ jobs:
           assert "python -B cm-source/ci/scripts/windows_mod_author.py" in win_arm_recipe
           assert "ci/scripts/windows_mod_author.py" in paths
           assert "CM_PREFLIGHT_MOD_ORIGIN: $" + "{{ inputs.mod_build_origin }}" in win_arm_recipe
-          assert "$modStages = @('native-host-composition', 'native-host-state', 'native-host-concurrency', 'native-host-code-mode', 'native-isolated-host-tui')" in win_arm_recipe
+          assert "$modStages = @('native-host-composition', 'native-host-state', 'native-host-concurrency', 'native-host-code-mode', 'native-host-interrupt', 'native-isolated-host-tui')" in win_arm_recipe
           assert "Runtime cases require sealed Host and Mod origins" in win_arm_recipe
           assert "python -B cm-source/ci/scripts/windows_host_composition.py" in win_arm_recipe
           assert "ci/scripts/windows_host_composition.py" in paths
@@ -200,10 +200,10 @@ jobs:
           assert "if: env.CM_PREFLIGHT_STAGE == 'native-host-state'" in win_arm_recipe
           assert "python -B cm-source/ci/scripts/windows_host_state.py" in win_arm_recipe
           assert "ci/scripts/windows_host_state.py" in paths
-          assert "if: env.CM_PREFLIGHT_STAGE == 'native-host-concurrency' || env.CM_PREFLIGHT_STAGE == 'native-host-code-mode'" in win_arm_recipe
+          assert "if: env.CM_PREFLIGHT_STAGE == 'native-host-concurrency' || env.CM_PREFLIGHT_STAGE == 'native-host-code-mode' || env.CM_PREFLIGHT_STAGE == 'native-host-interrupt'" in win_arm_recipe
           assert "python -B cm-source/ci/scripts/windows_host_concurrency.py" in win_arm_recipe
           assert "ci/scripts/windows_host_concurrency.py" in paths
-          assert "Code Mode interruption requires the exact sealed runtime support origin" in win_arm_recipe
+          assert "TUI interruption requires the exact sealed runtime support origin" in win_arm_recipe
           assert "Runtime support requires a sealed Host origin" in win_arm_recipe
           assert "Runtime support accepts only a prior runtime support origin" in win_arm_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'native-runtime-support' && steps.native-runtime-support.outcome == 'success'" in win_arm_recipe
