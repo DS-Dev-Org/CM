@@ -18,8 +18,11 @@ use std::path::Path;
 use std::process::{self, Command};
 use std::time::Duration;
 use windows_core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
-use windows::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+use windows::Win32::Foundation::{GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, GetFileType, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_PIPE, OPEN_EXISTING,
+};
 use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -199,6 +202,20 @@ fn network_controls(work: &Path, role: &str) -> Value {
     result
 }
 
+fn directory_open_hresult(path: &Path, access: u32) -> i32 {
+    let name: Vec<u16> = text(path).encode_utf16().chain([0]).collect();
+    match unsafe {
+        CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None)
+    } {
+        Ok(handle) => {
+            drop(unsafe { OwnedHandle::from_raw_handle(handle.0) });
+            0
+        }
+        Err(error) => error.code().0,
+    }
+}
+
 fn run_consumer(root: &Path, work: &Path) -> Value {
     let bytes = fs::read(work.join("network.json")).unwrap();
     assert!(bytes.len() <= 4096);
@@ -244,6 +261,20 @@ fn run_consumer(root: &Path, work: &Path) -> Value {
         .spawn().expect("launch fixed consumer inside the inherited PSEC");
     let pid = process.id();
     let exit = process.wait().unwrap().code();
+    if exit != Some(0) {
+        let ancestors: Vec<Value> = temp.ancestors().collect::<Vec<_>>().into_iter().rev().map(|path| json!({
+            "path": text(path),
+            "generic_read_hresult": directory_open_hresult(path, GENERIC_READ.0),
+            "read_attributes_hresult": directory_open_hresult(path, FILE_READ_ATTRIBUTES.0),
+        })).collect();
+        let layout = json!({
+            "profile_created": profile.is_dir(),
+            "profile_owner_exists": profile.join(".cm-owner").is_file(),
+            "snapshot_directory_created": temp.join("cm-snapshots").is_dir(),
+            "ancestors": ancestors,
+        });
+        fs::write(work.join("child.paths.log"), serde_json::to_vec(&layout).unwrap()).unwrap();
+    }
     assert_eq!(exit, Some(0), "fixed consumer process did not exit normally");
     json!({"action": action, "pid": pid, "exit_code": exit})
 }
@@ -450,7 +481,7 @@ fn broker(root: &Path, network_probe: bool, consumer: bool) {
     unsafe { GetExitCodeProcess(pi.hProcess, &mut exit) }.unwrap();
     if exit != 37 {
         for role in ["child", "descendant"] {
-            for kind in ["failure", "network", "inputs"] {
+            for kind in ["failure", "network", "inputs", "paths"] {
                 if let Ok(detail) = fs::read_to_string(work.join(format!("{role}.{kind}.log"))) {
                     eprintln!("{role} {kind}: {}", detail.chars().take(4096).collect::<String>());
                 }
