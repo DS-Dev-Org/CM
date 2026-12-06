@@ -776,7 +776,7 @@ def self_check():
     volume_inputs = {**ordinary_inputs, "hardlink_creation_errors": [17] * 3}
     volume_value = {**path_value, "input_baselines": {"before": volume_inputs, "after": volume_inputs}}
     assert input_record(json.dumps(volume_value), cross_volume=True) == volume_value
-    consumer = {**volume_value, "gate": "native-psec-runtime-consumer", "inherited_handle_count": 3,
+    consumer = {**path_value, "gate": "native-psec-runtime-consumer", "inherited_handle_count": 3,
         "application": {"action": "version", "pid": 4, "exit_code": 0, "runtime_write_open_error": 5},
         "job": {"active_processes": 0, "total_processes": 4}}
     assert consumer_record(json.dumps(consumer), "version") == consumer
