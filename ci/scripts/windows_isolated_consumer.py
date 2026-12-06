@@ -146,9 +146,13 @@ def run_tui(probe, root, logs, inputs, executable, identity, mod_directory, mod_
         port = host.read(root / "network.json")["provider_port"]
         (profile / "config.toml").write_text(
             tui.configuration(project, f"http://127.0.0.1:{port}") + "tool_concurrency=1\n", encoding="utf-8")
+        broker_env = env | {
+            "CM_NATIVE_TRACE": str(trace),
+            "GITHUB_WORKSPACE": os.environ["GITHUB_WORKSPACE"],
+            "RUNNER_TEMP": os.environ["RUNNER_TEMP"],
+        }
         with ci_progress.stage(label):
-            terminal = tui.terminal(args, work, env | {"CM_NATIVE_TRACE": str(trace)},
-                cases, requests, requires_review=True)
+            terminal = tui.terminal(args, work, broker_env, cases, requests, requires_review=True)
         evidence = broker_evidence(root)
         (cases / "psec-broker.json").write_text(evidence, encoding="utf-8")
         return 0, evidence
