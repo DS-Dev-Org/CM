@@ -36,12 +36,24 @@ def assemble(support, bundle, destination, expected):
         raise RuntimeError("Reassembled runtime differs from its exact receipt")
 
 
+def restore_terminal(previous, receipt, bridge, inputs):
+    source = previous / bridge.name
+    terminal = {**inputs, "bridge": windows.host_binary_pe(source)}
+    if receipt.get("terminal_fixture") != terminal:
+        raise RuntimeError("Sealed terminal fixture source, compiler or executable differs")
+    copy_file(source, bridge)
+    if host.sha(bridge) != terminal["bridge"]["sha256"]:
+        raise RuntimeError("Restored terminal fixture bytes changed")
+    return terminal
+
+
 def main():
     entry = record_run.require_hosted_worker(enabled=False)
     runner = Path(os.environ["RUNNER_TEMP"]).resolve()
     authority(host.read(runner / "cm-worker-preflight.json"), entry, os.environ, key=windows.KEY)
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_HOST_ORIGIN"))
+    previous_origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_RUNTIME_ORIGIN"))
     if (os.environ["CM_PREFLIGHT_STAGE"] != STAGE or Path(os.environ["CM_SOURCE_DIR"]).resolve() != tui.ROOT
             or not logs.is_relative_to(runner) or not origin
             or any(os.environ.get(name) for name in ("CM_PREFLIGHT_NATIVE_ORIGIN", "CM_PREFLIGHT_MOD_ORIGIN",
@@ -53,7 +65,7 @@ def main():
         "repository": os.environ["GITHUB_REPOSITORY"], "source_repository": "DSLZL/CM", "target": windows.TARGET}
     report = {"schema_version": 1, "status": "running", "stage": STAGE, "origin": identity,
         "host_origin": origin, "host_builds": 0, "mod_builds": 0, "cache_writes": 0,
-        "terminal_fixture_compilations": 0, "isolated_consumer": "not_run"}
+        "terminal_fixture_compilations": 0, "terminal_fixture_origin": previous_origin, "isolated_consumer": "not_run"}
 
     def run(label, args, timeout, *, cwd, env=None):
         previous = Path.cwd()
@@ -69,6 +81,9 @@ def main():
     try:
         with windows.host_workspace(report) as work:
             bundle, sealed, report["host_job"] = windows.restore(origin, work)
+            if previous_origin:
+                previous, previous_receipt, report["terminal_fixture_job"] = windows.restore(
+                    previous_origin, work, "runtime-support")
             os.environ.pop("CM_POLICY_TOKEN", None)
             binaries = {name: windows.host_binary_pe(bundle / "bin" / name) for name in windows.BINS}
             package, report["runtime_package"] = tui.package_host(work, bundle, sealed["identity"], binaries, logs, run)
@@ -85,12 +100,17 @@ def main():
             bridge = output / "windows-host-tui.exe"
             compiler = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64/cl.exe"
             source = tui.ROOT / "fixtures/native-loader/windows-host-tui.c"
-            compiler_pe = windows.host_binary_pe(compiler)
-            run("runtime-support-terminal-build", [compiler, "/nologo", "/std:c17", "/O2", "/W4", "/WX", "/utf-8",
-                f"/Fe:{bridge}", source], 60, cwd=work)
-            terminal = {"source_sha256": host.sha(source), "compiler": compiler_pe,
-                "compiler_version": os.environ.get("VCToolsVersion"), "bridge": windows.host_binary_pe(bridge)}
-            report.update(terminal_fixture=terminal, terminal_fixture_compilations=1)
+            inputs = {"source_sha256": host.sha(source), "compiler": windows.host_binary_pe(compiler),
+                "compiler_version": os.environ.get("VCToolsVersion")}
+            if previous_origin:
+                with ci_progress.stage("reuse-sealed-terminal-fixture"):
+                    terminal = restore_terminal(previous, previous_receipt, bridge, inputs)
+            else:
+                run("runtime-support-terminal-build", [compiler, "/nologo", "/std:c17", "/O2", "/W4", "/WX", "/utf-8",
+                    f"/Fe:{bridge}", source], 60, cwd=work)
+                terminal = {**inputs, "bridge": windows.host_binary_pe(bridge)}
+                report["terminal_fixture_compilations"] = 1
+            report["terminal_fixture"] = terminal
 
             rebuilt = work / "reassembled"
             assemble(support, bundle, rebuilt, runtime)
@@ -105,7 +125,7 @@ def main():
             host.write(output / "build.json", {"schema_version": 1, "domain": DOMAIN, "origin": identity,
                 "host_origin": origin, "host_id": report["host_id"], "executable_sha256": verified,
                 "runtime_files": runtime, "runtime_inventory_sha256": report["runtime_package"]["runtime_inventory_sha256"],
-                "terminal_fixture": terminal, "files": windows.files(output)})
+                "terminal_fixture": terminal, "terminal_fixture_origin": previous_origin, "files": windows.files(output)})
             report["sealed_files"] = windows.files(output)
             output.rename(runner / "cm-windows-arm64-runtime-support")
         report["status"] = "pass"
@@ -118,6 +138,8 @@ def main():
 
 def self_check():
     record_run.require_hosted_linux()
+    from unittest.mock import patch
+
     with tempfile.TemporaryDirectory() as path:
         root = Path(path)
         support, bundle = root / "support", root / "bundle"
@@ -140,6 +162,22 @@ def self_check():
             assert "Reassembled runtime differs" in str(error)
         else:
             raise AssertionError("Changed Host bytes passed runtime reassembly")
+        old = root / "windows-host-tui.exe"
+        old.write_bytes(b"sealed bridge")
+        bridge = root / "restored" / old.name
+        fixture_pe = {"sha256": host.sha(old)}
+        recipe = {"source_sha256": "original-source", "compiler": {"sha256": "original-compiler"},
+            "compiler_version": "fixture"}
+        receipt = {"terminal_fixture": {**recipe, "bridge": fixture_pe}}
+        with patch.object(windows, "host_binary_pe", return_value=fixture_pe):
+            assert restore_terminal(root, receipt, bridge, recipe) == receipt["terminal_fixture"]
+            assert bridge.read_bytes() == old.read_bytes()
+            try:
+                restore_terminal(root, receipt, bridge, {**recipe, "source_sha256": "changed-source"})
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("A changed bridge source accepted the previous terminal fixture")
 
 
 if __name__ == "__main__":
