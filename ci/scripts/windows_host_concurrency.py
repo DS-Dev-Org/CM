@@ -191,11 +191,17 @@ def main():
                 cwd=project, env=env)
             selection = {OWNER: (cmod, mod)}
             report["selection"] = composition.generation(profile, selection, {OWNER})
-            catalog = tui.ROOT / host.HOST / "codex-rs/models-manager/models.json"
-            model, = [row for row in host.read(catalog)["models"] if row["slug"] == MODEL]
+            pinned_catalog = tui.ROOT / host.HOST / "codex-rs/models-manager/models.json"
+            models = host.read(pinned_catalog)
+            model, = [row for row in models["models"] if row["slug"] == MODEL]
             if model["supports_parallel_tool_calls"] is not True or model.get("tool_mode") is not None:
                 raise RuntimeError("The pinned fixture model does not permit direct parallel tool calls")
-            report.update(model=MODEL, model_catalog_sha256=host.sha(catalog))
+            # The controlled provider sends direct tool calls in the first response.
+            model["supports_search_tool"] = False
+            catalog = work / "direct-models.json"
+            host.write(catalog, models)
+            report.update(model=MODEL, pinned_model_catalog_sha256=host.sha(pinned_catalog),
+                model_catalog_sha256=host.sha(catalog))
             for limit in (1, 2):
                 report["cases"][f"direct-{limit}"] = direct_case(fixture, cli, profile, project, catalog,
                     env, work, logs, verified, mod, limit)
