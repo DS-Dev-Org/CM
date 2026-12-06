@@ -20,6 +20,7 @@ from windows_x64_preflight import authority
 STAGE = "native-host-concurrency"
 OWNER = "org.example.tool-concurrency"
 CELLS = 4
+MODEL = "gpt-5.5"
 
 
 def permits(trace, limit, expected):
@@ -79,6 +80,7 @@ def direct_case(fixture, cli, profile, project, catalog, env, work, logs, verifi
         (profile / "config.toml").write_text(config, encoding="utf-8")
         args = tui.core.cli_arguments(cli, project, provider.endpoint, sandboxed=True)[1:]
         args[args.index("--sandbox") + 1] = "read-only"
+        args[args.index("-m") + 1] = MODEL
         args[-1] = "CM_M02_" + name
         command = [str(cli), "cm", "--home", str(profile), "launch", "--", *args]
         host.write(evidence / "command.json", {"command": command, "mcp_args": python_args})
@@ -189,11 +191,11 @@ def main():
                 cwd=project, env=env)
             selection = {OWNER: (cmod, mod)}
             report["selection"] = composition.generation(profile, selection, {OWNER})
-            catalog = work / "concurrency-models.json"
-            models = host.read(tui.ROOT / host.HOST / "codex-rs/models-manager/models.json")
-            model, = [row for row in models["models"] if row["slug"] == "gpt-5.4"]
-            model["tool_mode"] = None
-            host.write(catalog, models)
+            catalog = tui.ROOT / host.HOST / "codex-rs/models-manager/models.json"
+            model, = [row for row in host.read(catalog)["models"] if row["slug"] == MODEL]
+            if model["supports_parallel_tool_calls"] is not True or model.get("tool_mode") is not None:
+                raise RuntimeError("The pinned fixture model does not permit direct parallel tool calls")
+            report.update(model=MODEL, model_catalog_sha256=host.sha(catalog))
             for limit in (1, 2):
                 report["cases"][f"direct-{limit}"] = direct_case(fixture, cli, profile, project, catalog,
                     env, work, logs, verified, mod, limit)
