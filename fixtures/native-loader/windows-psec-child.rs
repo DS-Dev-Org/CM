@@ -403,7 +403,8 @@ fn run_consumer(root: &Path, work: &Path, action: &str, isolated: bool) -> Value
         fs::write(work.join("child.paths.log"), serde_json::to_vec(&layout).unwrap()).unwrap();
     }
     assert_eq!(exit, Some(0), "fixed consumer process did not exit normally");
-    json!({"action": action, "pid": pid, "exit_code": exit, "runtime_write_open_error": runtime_write_error})
+    json!({"action": action, "pid": pid, "exit_code": exit,
+        "runtime_write_open_error": runtime_write_error, "fixture_revision": "windows-arm64-v04"})
 }
 
 fn child(root: &Path, role: &str, network_probe: bool, consumer: bool) -> ! {
