@@ -13,20 +13,21 @@ import host
 import record_run
 import windows_host_preflight as windows
 import windows_host_tui as tui
-from windows_mod_author import MODS
+from windows_mod_author import MODS, STATE_OWNER, STATE_SCHEMA, STATE_VARIANTS
 from windows_x64_preflight import authority
 
 STAGE = "native-host-composition"
 
 
-def mod_packages(directory, receipt):
+def mod_packages(directory, receipt, *, state=False):
     mods = receipt["mods"]
     paths = set()
     result = {}
-    if set(mods) != set(MODS):
-        raise RuntimeError("Expected the three independent business Mods")
-    for role, name in MODS.items():
-        key = "org.example." + name
+    roles = dict.fromkeys(STATE_VARIANTS, STATE_OWNER) if state else MODS
+    if set(mods) != set(roles):
+        raise RuntimeError("Independent Mod roles differ")
+    for role, name in roles.items():
+        key = STATE_OWNER if state else "org.example." + name
         mod = mods[role]
         relative = f"{role}/{name}.cmod"
         package = directory / relative
@@ -36,6 +37,11 @@ def mod_packages(directory, receipt):
                 or host.sha(package) != mod["package_sha256"]
                 or host.sha(directory / role / "Cargo.lock") != mod["lock_sha256"]):
             raise RuntimeError("Independent Mod receipt differs: " + key)
+        if state:
+            version, schema_version = STATE_VARIANTS[role]
+            if (mod["version"] != version or mod["state"] !=
+                    {"owner": key, "schema": STATE_SCHEMA, "version": schema_version}):
+                raise RuntimeError("State variant declaration differs: " + role)
         with zipfile.ZipFile(package) as archive:
             if sorted(archive.namelist()) != ["mod.toml", "payload.dll"]:
                 raise RuntimeError("Unexpected Mod package members: " + key)
@@ -45,7 +51,7 @@ def mod_packages(directory, receipt):
                 if not 0 < item.file_size <= limit or host.digest(archive.read(item)) != digest:
                     raise RuntimeError("Mod member content differs: " + key + "/" + member)
         paths.update({relative, f"{role}/Cargo.lock", f"{role}/LICENSE"})
-        result[key] = (package, mod)
+        result[role if state else key] = (package, mod)
     if paths != {entry["path"] for entry in receipt["files"]}:
         raise RuntimeError("Independent Mod artifact inventory differs")
     return result
@@ -225,7 +231,7 @@ def self_check():
             for row in receipt["files"]:
                 archive.write(directory / row["path"], row["path"])
         with zipfile.ZipFile(bundle) as archive:
-            windows.extract(archive, restored, product_mods=True)
+            windows.extract(archive, restored, kind="product-mods")
         assert set(mod_packages(restored, receipt)) == {mod["id"] for mod in mods.values()}
         mods["a"]["payload"]["sha256"] = "0" * 64
         try:

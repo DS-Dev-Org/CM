@@ -33,8 +33,10 @@ on:
           - native-components
           - native-mods
           - native-host-composition
+          - native-state-mods
+          - native-host-state
       host_build_origin:
-        description: Exact successful Host origin JSON for reuse, TUI or composition
+        description: Exact successful Host origin JSON for reuse, TUI, composition or State
         required: false
         default: ""
         type: string
@@ -49,7 +51,7 @@ on:
         default: ""
         type: string
       mod_build_origin:
-        description: Exact successful independent Mod origin JSON for composition
+        description: Exact successful independent Mod origin JSON for composition or State
         required: false
         default: ""
         type: string
@@ -105,13 +107,14 @@ jobs:
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: |
-          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition')) { throw 'Unknown mechanism stage' }
-          if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-host-tui', 'native-host-composition') -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Unexpected Host origin' }
+          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state')) { throw 'Unknown mechanism stage' }
+          $modStages = @('native-host-composition', 'native-host-state')
+          if ($env:CM_PREFLIGHT_STAGE -notin (@('native-host', 'native-host-tui') + $modStages) -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Unexpected Host origin' }
           if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-components') -and $env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Native origin is only valid for native stages' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-host' -and [bool]$env:CM_PREFLIGHT_HOST_ORIGIN -eq [bool]$env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Host requires exactly one qualified origin' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-host-tui' -and -not $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Actual Host TUI requires a sealed Host origin' }
-          if ($env:CM_PREFLIGHT_STAGE -ne 'native-host-composition' -and $env:CM_PREFLIGHT_MOD_ORIGIN) { throw 'Unexpected Mod origin' }
-          if ($env:CM_PREFLIGHT_STAGE -eq 'native-host-composition' -and (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_MOD_ORIGIN)) { throw 'Composition requires sealed Host and Mod origins' }
+          if ($env:CM_PREFLIGHT_STAGE -notin $modStages -and $env:CM_PREFLIGHT_MOD_ORIGIN) { throw 'Unexpected Mod origin' }
+          if ($env:CM_PREFLIGHT_STAGE -in $modStages -and (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_MOD_ORIGIN)) { throw 'Composition and State require sealed Host and Mod origins' }
           if ($env:CM_PREFLIGHT_HOST_TESTS -and ($env:CM_PREFLIGHT_STAGE -ne 'native-host' -or $env:CM_PREFLIGHT_HOST_ORIGIN)) { throw 'Selected Host tests require a native-host run with native components' }
           python -B .github/scripts/worker_policy.py native-preflight-self-check
           if ($LASTEXITCODE -ne 0) { throw 'Native authority self-check failed' }
@@ -125,7 +128,7 @@ jobs:
           "CM_CI_LOG_DIR=$logs" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           "CM_SOURCE_DIR=$(Join-Path $env:GITHUB_WORKSPACE 'cm-source')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'cm-worker-preflight.json') -Destination (Join-Path $logs 'worker-preflight.json')
-          if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition')) {
+          if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state')) {
             @('GIT_CONFIG_COUNT=3', 'GIT_CONFIG_KEY_0=core.autocrlf', 'GIT_CONFIG_VALUE_0=false',
               'GIT_CONFIG_KEY_1=core.longpaths', 'GIT_CONFIG_VALUE_1=true',
               'GIT_CONFIG_KEY_2=core.hooksPath', 'GIT_CONFIG_VALUE_2=NUL') |
@@ -223,7 +226,7 @@ jobs:
 
       - name: Build independent native ARM64 Mods
         id: native-mods
-        if: env.CM_PREFLIGHT_STAGE == 'native-mods'
+        if: env.CM_PREFLIGHT_STAGE == 'native-mods' || env.CM_PREFLIGHT_STAGE == 'native-state-mods'
         run: python -B cm-source/ci/scripts/windows_mod_author.py
 
       - name: Exercise sealed ARM64 Host and independent Mods
@@ -232,12 +235,27 @@ jobs:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B cm-source/ci/scripts/windows_host_composition.py
 
+      - name: Exercise sealed ARM64 Host and native file State
+        if: env.CM_PREFLIGHT_STAGE == 'native-host-state'
+        env:
+          CM_POLICY_TOKEN: ${{ github.token }}
+        run: python -B cm-source/ci/scripts/windows_host_state.py
+
       - name: Retain the independent Mod packages
         if: env.CM_PREFLIGHT_STAGE == 'native-mods' && steps.native-mods.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cm-windows-arm64-product-mods-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cm-windows-arm64-product-mods
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Retain the independent State Mod variants
+        if: env.CM_PREFLIGHT_STAGE == 'native-state-mods' && steps.native-mods.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cm-windows-arm64-state-mods-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cm-windows-arm64-state-mods
           if-no-files-found: error
           retention-days: 14
 

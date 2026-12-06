@@ -1,8 +1,10 @@
 //! Shared implementation of the two independent native acceptance Mods.
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -77,6 +79,92 @@ fn code(result: Result<(), cm_sdk::Error>) -> u32 {
     result.err().map_or(0, |error| error.code)
 }
 
+#[cfg(unix)]
+fn state_output(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn state_output(path: &Path) -> std::io::Result<File> {
+    use std::ffi::c_void;
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        descriptor: *mut c_void,
+        inherit_handle: i32,
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetFileSecurityW(
+            name: *const u16,
+            requested: u32,
+            descriptor: *mut c_void,
+            size: u32,
+            required: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const SecurityAttributes,
+            disposition: u32,
+            attributes: u32,
+            template: *mut c_void,
+        ) -> *mut c_void;
+    }
+    const OWNER_AND_DACL: u32 = 0x0000_0005;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const CREATE_ALWAYS: u32 = 2;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (parent, name) = (wide(parent), wide(path));
+    // CM has already allocated and checked the protected, owner-only state directory.
+    let mut descriptor = [0_u32; 1024];
+    let mut required = 0;
+    let security = SecurityAttributes {
+        length: std::mem::size_of::<SecurityAttributes>() as u32,
+        descriptor: descriptor.as_mut_ptr().cast(),
+        inherit_handle: 0,
+    };
+    // SAFETY: both names are NUL-terminated and the descriptor is aligned and lives through CreateFileW.
+    unsafe {
+        if GetFileSecurityW(
+            parent.as_ptr(),
+            OWNER_AND_DACL,
+            security.descriptor,
+            std::mem::size_of_val(&descriptor) as u32,
+            &mut required,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let handle = CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &security,
+            CREATE_ALWAYS,
+            OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        );
+        if handle as isize == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(File::from_raw_handle(handle))
+    }
+}
+
 impl Fixture {
     fn file_state(&self, request: &Request) -> Result<Option<String>, String> {
         let Some(version) = option_env!("CM_FILE_STATE_VERSION") else {
@@ -102,13 +190,7 @@ impl Fixture {
             let value =
                 std::env::var("CM_FILE_STATE_VALUE").map_err(|_| "missing fixture state value")?;
             let value = format!("v{version}:{value}");
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&path)
-                .map_err(|error| error.to_string())?;
+            let mut file = state_output(&path).map_err(|error| error.to_string())?;
             file.write_all(value.as_bytes())
                 .and_then(|()| file.sync_all())
                 .map_err(|error| error.to_string())?;
@@ -117,12 +199,7 @@ impl Fixture {
                 if bytes > 64 * 1024 * 1024 {
                     return Err("fixture blob exceeds 64 MiB".into());
                 }
-                let mut blob = OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(path.with_file_name("bounded-blob"))
+                let mut blob = state_output(&path.with_file_name("bounded-blob"))
                     .map_err(|error| error.to_string())?;
                 let block = [0x5a_u8; 64 * 1024];
                 let mut remaining = bytes;
