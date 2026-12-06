@@ -137,6 +137,8 @@ jobs:
             if (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_RUNTIME_ORIGIN -or -not $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Isolated consumer requires all three sealed origins' }
           } elseif ($env:CM_PREFLIGHT_STAGE -in @('native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')) {
             if ($env:CM_PREFLIGHT_RUNTIME_ORIGIN -or -not $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Volume file controls require only the sealed isolation helper' }
+          } elseif ($env:CM_PREFLIGHT_STAGE -eq 'native-isolation-helper') {
+            if ($env:CM_PREFLIGHT_RUNTIME_ORIGIN) { throw 'Helper refresh accepts only the previous sealed helper' }
           } elseif ($env:CM_PREFLIGHT_RUNTIME_ORIGIN -or $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Unexpected isolated consumer origins' }
           if ($env:CM_PREFLIGHT_STAGE -notin $modStages -and $env:CM_PREFLIGHT_MOD_ORIGIN) { throw 'Unexpected Mod origin' }
           if ($env:CM_PREFLIGHT_STAGE -in $modStages -and (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_MOD_ORIGIN)) { throw 'Runtime cases require sealed Host and Mod origins' }
@@ -223,6 +225,8 @@ jobs:
       - name: Seal the fixed native consumer PSEC helper
         id: native-isolation-helper
         if: env.CM_PREFLIGHT_STAGE == 'native-isolation-helper'
+        env:
+          CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B -c "import sys; sys.path.insert(0, 'cm-source/ci/scripts'); import windows_isolation_preflight; windows_isolation_preflight.main(key='windows-arm64')"
 
       - name: Retain the sealed PSEC helper and SDK license
