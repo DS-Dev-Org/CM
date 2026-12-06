@@ -384,7 +384,7 @@ def restore_test_group(origin, group, native_origin, identity, command, temp, lo
             or check.get("return_code") != 0 or check.get("log_sha256") != hashlib.sha256(content).hexdigest()):
         raise RuntimeError("Host test result, recipe or log differs: " + group)
     (logs / log).write_bytes(content)
-    return check, {**origin, "job_id": job["id"], "selected_tests_passed": passed}
+    return check, {**origin, "job_id": job["job_id"], "selected_tests_passed": passed}
 
 
 def restore(origin, temp, kind="host-build"):
@@ -1165,6 +1165,25 @@ def self_check():
             restored, actual, original_job = restore(valid, temp)
             assert actual == receipt and original_job == {"job": "native-preflight", "job_id": 3,
                 "job_conclusion": "success"} and files(restored) == files(fixture)
+        phase = "host-test-unit"
+        identity = receipt["identity"]
+        group_report = {"schema_version": 1, "stage": "native-host", "platform": KEY, "target": TARGET,
+            "status": "pass", "cache_mode": "none", "cache_writes": 0, "source_inputs_unchanged": True,
+            "host_test_group": "unit", "host_test_packages": list(PACKAGES), "host_test_targets": [],
+            "native_origin": valid, "selected_tests_passed": 1, "quality": {phase: quality[phase]},
+            **{name: valid[name] for name in ("run_id", "run_attempt", "source_sha", "workflow_sha")}}
+        group_archive = temp / "unit.zip"
+        group_log = fixture / "quality" / (phase + ".log")
+        with zipfile.ZipFile(group_archive, "w") as stream:
+            stream.writestr("host-identity.json", json.dumps(identity))
+            stream.writestr("windows-host-build.json", json.dumps(group_report))
+            stream.write(group_log, group_log.name)
+        with patch.dict(artifact, {"name": f"cm-{KEY}-mechanisms-1-1"}), \
+                patch.object(worker_policy, "api", side_effect=api), patch.object(worker_policy,
+                    "download_origin_archive", side_effect=lambda *args, **kwargs: zipfile.ZipFile(group_archive)):
+            check, origin = restore_test_group(valid, "unit", valid, identity, quality[phase]["command"], temp, temp)
+        assert check == quality[phase] and origin == {**valid, "job_id": 3, "selected_tests_passed": 1}
+        assert (temp / group_log.name).read_bytes() == group_log.read_bytes()
         legacy_log = fixture / "quality/host-test.log"
         (fixture / "quality/host-test-unit.log").rename(legacy_log)
         for name in ("host-test-integration", "host-test-doc", "host-build-examples"):
