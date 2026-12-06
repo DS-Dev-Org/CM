@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify direct tool concurrency on a sealed Windows ARM64 Host and C."""
+"""Verify tool concurrency on a sealed Windows ARM64 Host and C."""
 import importlib.util
 import json
 import os
@@ -18,6 +18,7 @@ import windows_host_tui as tui
 from windows_x64_preflight import authority
 
 STAGE = "native-host-concurrency"
+CODE_MODE_STAGE = "native-host-code-mode"
 OWNER = "org.example.tool-concurrency"
 CELLS = 4
 MODEL = "gpt-5.5"
@@ -43,8 +44,43 @@ def permits(trace, limit, expected):
         else:
             raise RuntimeError("Unexpected permit transition: " + event + " " + call)
     if running or released != expected or len(turns) != 1 or peak != limit:
-        raise RuntimeError(f"Direct leaf permits: expected peak {limit}, observed {peak}, completed {len(released)}")
+        raise RuntimeError(f"Leaf permits: expected peak {limit}, observed {peak}, completed {len(released)}")
     return peak, turns.pop()
+
+
+def leaf_markers(leaves, expected_names):
+    markers = list(leaves.glob("*.entered"))
+    for path in markers:
+        info = path.lstat()
+        if (path.name not in expected_names or not stat.S_ISREG(info.st_mode) or info.st_size
+                or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & 0x400):
+            raise RuntimeError("Unexpected MCP leaf marker: " + path.name)
+    return {path.name for path in markers}
+
+
+def configure_mcp(profile, project, endpoint, catalog, leaves, limit):
+    python_args = ["-B", os.fspath(tui.ROOT / "fixtures/tool-concurrency/driver.py"), "mcp", str(leaves)]
+    config = tui.configuration(project, endpoint) + (
+        f"tool_concurrency={limit}\nmodel_catalog_json={json.dumps(str(catalog))}\n"
+        f"mcp_servers.g03.command={json.dumps(sys.executable)}\n"
+        f"mcp_servers.g03.args={json.dumps(python_args)}\n"
+        "mcp_servers.g03.required=true\n"
+        "mcp_servers.g03.startup_timeout_sec=30\nmcp_servers.g03.tool_timeout_sec=90\n")
+    tomllib.loads(config)
+    (profile / "config.toml").write_text(config, encoding="utf-8")
+    return python_args
+
+
+def verify_turn(rows, verified, mod, turn, limit):
+    ready = [row["detail"] for row in rows if row["event"] == "ready"]
+    settings = [row["detail"] for row in rows if row["event"] == "tool-concurrency-turn"
+        and row["detail"]["turn"] == turn]
+    if (len(ready) != 1 or ready[0]["mod_count"] != 1
+            or ready[0]["plan"]["host"]["executable_sha256"] != verified
+            or ready[0]["plan"]["mods"][OWNER]["payload_sha256"] != mod["payload"]["sha256"]
+            or len(settings) != 1 or settings[0]["configured"] != limit or settings[0]["effective"] != limit
+            or rows[-1]["event"] != "stopped"):
+        raise RuntimeError("The sealed Host did not apply the selected C Mod and stop cleanly")
 
 
 def direct_case(fixture, cli, profile, project, catalog, env, work, logs, verified, mod, limit):
@@ -60,24 +96,10 @@ def direct_case(fixture, cli, profile, project, catalog, env, work, logs, verifi
     provider = fixture.Provider(cells=CELLS)
 
     def entered():
-        markers = list(leaves.glob("*.entered"))
-        for path in markers:
-            info = path.lstat()
-            if (path.name not in expected_names or not stat.S_ISREG(info.st_mode) or info.st_size
-                    or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & 0x400):
-                raise RuntimeError("Unexpected MCP leaf marker: " + path.name)
-        return {path.name for path in markers}
+        return leaf_markers(leaves, expected_names)
 
     try:
-        python_args = ["-B", os.fspath(tui.ROOT / "fixtures/tool-concurrency/driver.py"), "mcp", str(leaves)]
-        config = tui.configuration(project, provider.endpoint) + (
-            f"tool_concurrency={limit}\nmodel_catalog_json={json.dumps(str(catalog))}\n"
-            f"mcp_servers.g03.command={json.dumps(sys.executable)}\n"
-            f"mcp_servers.g03.args={json.dumps(python_args)}\n"
-            "mcp_servers.g03.required=true\n"
-            "mcp_servers.g03.startup_timeout_sec=30\nmcp_servers.g03.tool_timeout_sec=90\n")
-        tomllib.loads(config)
-        (profile / "config.toml").write_text(config, encoding="utf-8")
+        python_args = configure_mcp(profile, project, provider.endpoint, catalog, leaves, limit)
         args = tui.core.cli_arguments(cli, project, provider.endpoint, sandboxed=True)[1:]
         args[args.index("--sandbox") + 1] = "read-only"
         args[args.index("-m") + 1] = MODEL
@@ -116,22 +138,112 @@ def direct_case(fixture, cli, profile, project, catalog, env, work, logs, verifi
 
     rows = tui.core.trace_rows(trace_path)
     peak, turn = permits(rows, limit, call_ids)
-    ready = [row["detail"] for row in rows if row["event"] == "ready"]
-    settings = [row["detail"] for row in rows if row["event"] == "tool-concurrency-turn"
-        and row["detail"]["turn"] == turn]
+    verify_turn(rows, verified, mod, turn, limit)
     outputs = {item["call_id"]: item["output"] for request in provider.requests
         for item in request["outputs"] if item["call_id"] in call_ids}
     observed = fixture.module("runtime-sdk/driver.py").text_values
     if (provider.errors or len(held) != limit or entered() != expected_names or set(outputs) != call_ids
-            or any(f"leaf complete {name}-{i}" not in observed(outputs[f"g03-leaf-{i}"]) for i in range(CELLS))
-            or len(ready) != 1 or ready[0]["mod_count"] != 1
-            or ready[0]["plan"]["host"]["executable_sha256"] != verified
-            or ready[0]["plan"]["mods"][OWNER]["payload_sha256"] != mod["payload"]["sha256"]
-            or len(settings) != 1 or settings[0]["configured"] != limit or settings[0]["effective"] != limit
-            or rows[-1]["event"] != "stopped"):
+            or any(f"leaf complete {name}-{i}" not in observed(outputs[f"g03-leaf-{i}"]) for i in range(CELLS))):
         raise RuntimeError("Actual direct tool concurrency proof differs: " + name)
     return {"limit": limit, "peak": peak, "turn": turn, "held_before_release": held,
         "completed_leaf_count": len(outputs), "native_stopped": True}
+
+
+def cancelled_permit(rows, turn):
+    wait_rows = [row["detail"] for row in rows if row["event"] == "tool-concurrency-wait"]
+    if any(detail["turn"] != turn for detail in wait_rows):
+        raise RuntimeError("Interruption evidence contains a different turn")
+    waiting = {detail["call_id"] for detail in wait_rows}
+    acquired = {row["detail"]["call_id"] for row in rows if row["event"] == "tool-concurrency-acquired"}
+    if len(acquired) != 1 or not waiting - acquired:
+        raise RuntimeError("Interruption did not settle one held permit with a real queued call")
+    settled = [row for row in rows if row["event"] != "tool-concurrency-wait" or row["detail"]["call_id"] in acquired]
+    if permits(settled, 1, acquired) != (1, turn):
+        raise RuntimeError("The interrupted turn left an owned permit")
+    return len(waiting - acquired)
+
+
+def app_server_case(fixture, cli, profile, project, catalog, env, work, logs, verified, mod, name, limit):
+    interrupted = name == "interrupt"
+    cells = 3 if interrupted else 2
+    leaves = work / name
+    leaves.mkdir()
+    release = leaves / "release"
+    names = ({f"{name}-{i}.entered" for i in range(cells)} if interrupted else
+        {f"{name}-{cell}-{i}.entered" for cell in range(cells) for i in range(2)})
+    evidence = logs / name
+    trace = evidence / "native.jsonl"
+    sdk = fixture.module("runtime-sdk/driver.py")
+    provider = fixture.Provider(cells=cells, code_mode=not interrupted)
+    client = None
+
+    def rows():
+        return tui.core.trace_rows(trace, waiting=True)
+
+    try:
+        mcp_args = configure_mcp(profile, project, provider.endpoint, catalog, leaves, limit)
+        flags = tui.core.cli_arguments(cli, project, provider.endpoint, sandboxed=True)
+        command = flags[:flags.index("exec")] + ["app-server", "--listen", "stdio://"]
+        if not interrupted:
+            command[command.index("features.code_mode=false")] = "features.code_mode=true"
+        sdk.command = lambda _directory, _endpoint: command.copy()
+        sdk.environment = lambda *_args: env | {"CM_NATIVE_TRACE": str(trace)}
+
+        with ci_progress.stage(name):
+            client = sdk.Client(evidence, profile, provider, launch_home=profile, binary=cli)
+            host.write(evidence / "command.json", {"command": client.command, "mcp_args": mcp_args})
+            thread = client.call("thread/start", {"cwd": str(project), "model": MODEL,
+                "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": False})["thread"]["id"]
+            turn = fixture.begin(client, thread, name)
+
+            def queued():
+                active = len(leaf_markers(leaves, names))
+                return active == limit and sum(row["event"] == "tool-concurrency-wait" for row in rows()) > limit
+
+            tui.core.await_barrier(queued, client.process, "held leaves and another actual waiter", timeout=65)
+            held = sorted(leaf_markers(leaves, names))
+            if interrupted:
+                client.call("turn/interrupt", {"threadId": thread, "turnId": turn})
+            else:
+                tui.core.await_barrier(lambda: any(row["event"] == "tool-concurrency-role"
+                    and row["detail"]["role"] == "orchestration" and row["detail"]["tool"].endswith("wait")
+                    for row in rows()), client.process, "Code Mode wait does not occupy a leaf permit")
+            release.touch()
+            fixture.complete(client, turn, "interrupted" if interrupted else "completed")
+    finally:
+        release.touch(exist_ok=True)
+        provider.release.set()
+        try:
+            if client is not None:
+                client.close()
+        finally:
+            provider.close()
+
+    actual = tui.core.trace_rows(trace)
+    verify_turn(actual, verified, mod, turn, limit)
+    if client.reader_error or client.reader.is_alive():
+        raise RuntimeError("App Server did not drain its stdio transport")
+    if interrupted:
+        if sorted(leaf_markers(leaves, names)) != held:
+            raise RuntimeError("An already queued MCP leaf ran after the turn was interrupted")
+        return {"turn": turn, "limit": limit, "held": held, "interrupted": True,
+            "cancelled_waiters": cancelled_permit(actual, turn), "native_stopped": True}
+
+    roles = [row["detail"] for row in actual if row["event"] == "tool-concurrency-role"]
+    cell_ids = {row["detail"]["cell_id"] for row in actual if row["event"] == "code-mode-cell"}
+    leaf_roles = [role for role in roles if role["role"] == "leaf"]
+    call_ids = {role["call_id"] for role in leaf_roles}
+    orchestration = {row["call_id"] for row in roles if row["role"] == "orchestration"}
+    if (len(call_ids) != cells * 2 or len(cell_ids) != cells or not orchestration or orchestration & call_ids
+            or any((row.get("parent") or {}).get("cell_id") not in cell_ids for row in leaf_roles)
+            or any(row["detail"]["source"] != "code-mode" for row in actual
+                if row["event"] == "tool-concurrency-acquired")
+            or not any(item["call_id"].startswith("g03-wait-") for request in provider.requests
+                for item in request["outputs"])
+            or leaf_markers(leaves, names) != names or permits(actual, limit, call_ids) != (limit, turn)):
+        raise RuntimeError("Nested Code Mode did not use exactly the expected leaf permits")
+    return {"turn": turn, "limit": limit, "peak": limit, "held": held, "cells": sorted(cell_ids),
+        "orchestration_calls": sorted(orchestration), "completed_leaf_count": len(call_ids), "native_stopped": True}
 
 
 def main():
@@ -141,7 +253,8 @@ def main():
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     host_origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_HOST_ORIGIN"))
     mod_origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_MOD_ORIGIN"))
-    if (os.environ["CM_PREFLIGHT_STAGE"] != STAGE or Path(os.environ["CM_SOURCE_DIR"]).resolve() != tui.ROOT
+    stage = os.environ["CM_PREFLIGHT_STAGE"]
+    if (stage not in (STAGE, CODE_MODE_STAGE) or Path(os.environ["CM_SOURCE_DIR"]).resolve() != tui.ROOT
             or not logs.is_relative_to(runner) or not host_origin or not mod_origin
             or any(os.environ.get(name) for name in ("CM_PREFLIGHT_NATIVE_ORIGIN", "CM_PREFLIGHT_HOST_TESTS"))):
         raise RuntimeError("Native tool concurrency requires its stage and sealed origins")
@@ -149,7 +262,7 @@ def main():
     fixture_spec = importlib.util.spec_from_file_location("cm_tool_concurrency_fixture", fixture_path)
     fixture = importlib.util.module_from_spec(fixture_spec)
     fixture_spec.loader.exec_module(fixture)
-    report = {"schema_version": 1, "status": "running", "stage": STAGE,
+    report = {"schema_version": 1, "status": "running", "stage": stage,
         "host_origin": host_origin, "mod_origin": mod_origin, "source_sha": os.environ["CM_SOURCE_SHA"],
         "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"], "request_id": os.environ["CM_REQUEST_ID"],
         "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
@@ -202,9 +315,15 @@ def main():
             host.write(catalog, models)
             report.update(model=MODEL, pinned_model_catalog_sha256=host.sha(pinned_catalog),
                 model_catalog_sha256=host.sha(catalog))
-            for limit in (1, 2):
-                report["cases"][f"direct-{limit}"] = direct_case(fixture, cli, profile, project, catalog,
-                    env, work, logs, verified, mod, limit)
+            if stage == CODE_MODE_STAGE:
+                report["code_mode_helper"] = binaries["codex-code-mode-host.exe"]
+                for name, limit in (("nested-1", 1), ("nested-2", 2), ("interrupt", 1)):
+                    report["cases"][name] = app_server_case(fixture, cli, profile, project, catalog,
+                        env, work, logs, verified, mod, name, limit)
+            else:
+                for limit in (1, 2):
+                    report["cases"][f"direct-{limit}"] = direct_case(fixture, cli, profile, project, catalog,
+                        env, work, logs, verified, mod, limit)
             if (composition.generation(profile, selection, {OWNER}) != report["selection"]
                     or any(host.sha(package / path) != binaries[name]["sha256"]
                         for path, name in zip(tui.PACKAGE_PATHS, windows.BINS, strict=True))):
@@ -227,6 +346,13 @@ def self_check():
         for event, call in (("wait", "a"), ("wait", "b"), ("acquired", "a"), ("acquired", "b"),
                             ("released", "b"), ("released", "a"))]
     assert permits(trace, 2, {"a", "b"}) == (2, "x")
+    assert cancelled_permit([trace[0], trace[1], trace[2], trace[-1]], "x") == 1
+    try:
+        cancelled_permit(trace, "x")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("A fully admitted trace was mistaken for cancellation")
     for bad, limit in ((trace, 1), (trace[:-1], 2)):
         try:
             permits(bad, limit, {"a", "b"})
