@@ -209,7 +209,7 @@ jobs:
           assert "if: env.CM_PREFLIGHT_STAGE == 'native-runtime-support' && steps.native-runtime-support.outcome == 'success'" in win_arm_recipe
           assert "python -B cm-source/ci/scripts/windows_runtime_support.py" in win_arm_recipe
           assert "ci/scripts/windows_runtime_support.py" in paths
-          assert "if: env.CM_PREFLIGHT_STAGE == 'native-isolation-helper' && steps.native-isolation-helper.outcome == 'success'" in win_arm_recipe
+          assert "if: env.CM_PREFLIGHT_STAGE == 'native-isolation-helper' && steps.native-isolation-helper.outcome == 'success' && steps.native-isolation-helper.outputs.helper_reused != 'true'" in win_arm_recipe
           assert "path: $" + "{{ runner.temp }}/cm-windows-arm64-isolation-helper" in win_arm_recipe
           assert "if: env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolated-host-tui' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-system-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-enumerate-files'" in win_arm_recipe
           assert "(env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files' && steps.consumer-volume.outcome == 'success') || ((env.CM_PREFLIGHT_STAGE == 'native-isolation-system-files' || env.CM_PREFLIGHT_STAGE == 'native-isolation-enumerate-files') && steps.consumer-harness.outcome == 'success')" in win_arm_recipe

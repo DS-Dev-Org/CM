@@ -245,7 +245,7 @@ jobs:
         run: python -B -c "import sys; sys.path.insert(0, 'cm-source/ci/scripts'); import windows_isolation_preflight; windows_isolation_preflight.main(key='windows-arm64')"
 
       - name: Retain the sealed PSEC helper and SDK license
-        if: env.CM_PREFLIGHT_STAGE == 'native-isolation-helper' && steps.native-isolation-helper.outcome == 'success'
+        if: env.CM_PREFLIGHT_STAGE == 'native-isolation-helper' && steps.native-isolation-helper.outcome == 'success' && steps.native-isolation-helper.outputs.helper_reused != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cm-windows-arm64-isolation-helper-${{ github.run_id }}-${{ github.run_attempt }}

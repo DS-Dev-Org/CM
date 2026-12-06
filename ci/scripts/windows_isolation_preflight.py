@@ -376,16 +376,28 @@ def diagnose_exports():
     return value
 
 
+def profile_probe_sources(root):
+    return {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in (
+        "fixtures/native-loader/windows-profile-probe.c", "crates/cm/native/windows-loader.c",
+        "crates/cm/native/windows-loader.h")}
+
+
+def helper_reuse(receipt, sdk_revision, lock_sha, toolchain, rust_source_sha, profile_sources):
+    sdk = receipt["sdk"]
+    rust_unchanged = (sdk["commit"], sdk["lock_sha256"], sdk["toolchain"], sdk["example_sha256"]) == (
+        sdk_revision, lock_sha, toolchain, rust_source_sha)
+    return rust_unchanged, receipt.get("profile_probe_sources") == profile_sources
+
+
 def compile_profile_probe(root, temp, cl, report, run):
     source = root / "fixtures/native-loader/windows-profile-probe.c"
     probe = temp / "windows-profile-probe.exe"
-    report["profile_probe_sources"] = {path.relative_to(root).as_posix():
-        hashlib.sha256(path.read_bytes()).hexdigest() for path in (source,
-            root / "crates/cm/native/windows-loader.c", root / "crates/cm/native/windows-loader.h")}
+    report["profile_probe_sources"] = profile_probe_sources(root)
     run("compile-native-profile-probe", [cl, "/nologo", "/std:c11", "/W4", "/WX", "/O2",
         "/MT", "/utf-8", "/TC", source, "/Fo" + str(temp / "profile-probe.obj"),
         "/Fe" + str(probe), "/link", "/INCREMENTAL:NO", "bcrypt.lib"], 120)
     report["native_profile_probe"] = pe_fixture(probe.read_bytes(), False, expected_machine=0xAA64)
+    report["profile_probe_compiled"] = True
     return probe
 
 
@@ -407,8 +419,9 @@ def seal_helper(temp, license_path, probe, profile_probe, report):
         "target": report["target"], "job": os.environ["GITHUB_JOB"],
         "repository": os.environ["GITHUB_REPOSITORY"], "source_repository": os.environ["CM_SOURCE_REPOSITORY"],
         **{name: report[name] for name in ("source_sha", "workflow_sha", "run_id", "run_attempt", "request_id")}}
-    if "psec_probe_origin" in report:
-        receipt["psec_probe_origin"] = report["psec_probe_origin"]
+    for role in ("psec_probe_origin", "profile_probe_origin"):
+        if role in report:
+            receipt[role] = report[role]
     (output / "build.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     output.rename(Path(os.environ["RUNNER_TEMP"]) / "cm-windows-arm64-isolation-helper")
     return receipt
@@ -478,9 +491,13 @@ def main(*, key=KEY):
             raise RuntimeError("SDK probe requires recorded MSVC/Windows SDK identity")
         sdk_revision = PROCESS_SDK_REV if process_probe else SDK_REV
         lock_sha = PROCESS_SDK_LOCK_SHA if process_probe else SDK_LOCK_SHA
+        cfg = json.loads((root / ".github/cm-ci.json").read_text())
+        toolchain = cfg["rust_toolchain"] + "-" + target
         with tempfile.TemporaryDirectory(prefix="cm-" + key + "-isolation-", dir=os.environ["RUNNER_TEMP"]) as directory:
             temp = Path(directory).resolve()
+            profile_probe = None
             if stage == HELPER_STAGE:
+                report["profile_probe_compiled"] = False
                 raw_origin = os.environ.get("CM_PREFLIGHT_ISOLATION_ORIGIN")
                 if raw_origin:
                     from windows_host_preflight import read_origin, restore
@@ -488,20 +505,37 @@ def main(*, key=KEY):
                     origin = read_origin(raw_origin)
                     bundle, old, report["original_probe_job"] = restore(origin, temp, "isolation-helper")
                     probe = bundle / "psec-probe.exe"
+                    candidate = bundle / "windows-profile-probe.exe"
+                    old_profile = old.get("native_profile_probe")
+                    if (old["image_version"] != os.environ["ImageVersion"]
+                            or pe_fixture(probe.read_bytes(), False, expected_machine=0xAA64) != old["native_probe"]
+                            or candidate.is_file() != (old_profile is not None)
+                            or (old_profile is not None
+                                and pe_fixture(candidate.read_bytes(), False, expected_machine=0xAA64) != old_profile)):
+                        raise RuntimeError("The sealed helper PE or hosted image differs")
+                    report["input_helper_origin"] = origin
                     fixture = root / "fixtures/native-loader/windows-psec-child.rs"
-                    sdk_record = old["sdk"]
-                    if (old["image_version"] != os.environ["ImageVersion"] or sdk_record["commit"] != sdk_revision
-                            or sdk_record["lock_sha256"] != lock_sha
-                            or sdk_record["example_sha256"] != hashlib.sha256(fixture.read_bytes()).hexdigest()
-                            or pe_fixture(probe.read_bytes(), False, expected_machine=0xAA64) != old["native_probe"]):
-                        raise RuntimeError("The sealed PSEC probe does not match the current native Rust fixture")
-                    os.environ.pop("CM_POLICY_TOKEN", None)
-                    report.update(sdk=sdk_record, native_probe=old["native_probe"],
-                        psec_probe_origin=old.get("psec_probe_origin", origin), input_helper_origin=origin)
-                    profile_probe = compile_profile_probe(root, temp, cl, report, run)
-                    report["sealed_helper"] = seal_helper(temp, bundle / "SDK-LICENSE", probe, profile_probe, report)
-                    report["status"] = "passed_isolation_helper_seal"
-                    return
+                    rust_sha = hashlib.sha256(fixture.read_bytes()).hexdigest()
+                    sources = profile_probe_sources(root)
+                    reuse_rust, reuse_profile = helper_reuse(old, sdk_revision, lock_sha, toolchain, rust_sha, sources)
+                    if reuse_profile and old_profile is not None:
+                        profile_probe = candidate
+                        report.update(profile_probe_sources=sources, native_profile_probe=old_profile,
+                            profile_probe_origin=old.get("profile_probe_origin", origin))
+                    if reuse_rust:
+                        os.environ.pop("CM_POLICY_TOKEN", None)
+                        report.update(sdk=old["sdk"], native_probe=old["native_probe"],
+                            psec_probe_origin=old.get("psec_probe_origin", origin))
+                        if profile_probe is not None:
+                            from worker_policy import output
+
+                            output({"helper_reused": "true"})
+                            report.update(status="reused_isolation_helper", reused_helper_origin=origin)
+                        else:
+                            profile_probe = compile_profile_probe(root, temp, cl, report, run)
+                            report.update(status="passed_isolation_helper_seal", sealed_helper=seal_helper(
+                                temp, bundle / "SDK-LICENSE", probe, profile_probe, report))
+                        return
                 os.environ.pop("CM_POLICY_TOKEN", None)
             sdk = temp / "mxc"
             backend = sdk / "src/backends" / ("process_container" if process_probe else "appcontainer") / "common"
@@ -513,8 +547,6 @@ def main(*, key=KEY):
             lock = sdk / "src/Cargo.lock"
             if head != sdk_revision or hashlib.sha256(lock.read_bytes()).hexdigest() != lock_sha:
                 raise RuntimeError("Fixed SDK commit or original lockfile mismatch")
-            cfg = json.loads((root / ".github/cm-ci.json").read_text())
-            toolchain = cfg["rust_toolchain"] + "-" + target
             name = "cm_native_psec_child" if process_probe else "cm_native_availability"
             fixture = root / "fixtures/native-loader" / (
                 "windows-psec-child.rs" if process_probe else "windows-isolation-probe.rs")
@@ -629,7 +661,8 @@ def main(*, key=KEY):
                 report["native_process_file_controls"] = process_record(text)
                 report["status"] = "passed_process_file_controls_only"
                 if stage == HELPER_STAGE:
-                    profile_probe = compile_profile_probe(root, temp, cl, report, run)
+                    if profile_probe is None:
+                        profile_probe = compile_profile_probe(root, temp, cl, report, run)
                     report["sealed_helper"] = seal_helper(temp, sdk / "LICENSE.md", probe, profile_probe, report)
                     report["status"] = "passed_isolation_helper_seal"
             else:
@@ -651,6 +684,14 @@ def main(*, key=KEY):
 def self_check():
     from types import SimpleNamespace
     from unittest.mock import Mock, patch
+
+    sources = {"probe.c": "unchanged"}
+    receipt = {"sdk": {"commit": "sdk", "lock_sha256": "lock", "toolchain": "rust", "example_sha256": "fixture"},
+        "profile_probe_sources": sources}
+    assert helper_reuse(receipt, "sdk", "lock", "rust", "fixture", sources) == (True, True)
+    assert helper_reuse(receipt, "sdk", "lock", "rust", "new", sources) == (False, True)
+    assert helper_reuse(receipt, "sdk", "lock", "rust", "fixture", {"probe.c": "new"}) == (True, False)
+    assert helper_reuse({"sdk": receipt["sdk"]}, "sdk", "lock", "rust", "fixture", sources) == (True, False)
 
     good = {"api_set": True, "dll_loaded": True, "exports": dict.fromkeys(EXPORTS, True),
             "query_hresult": 0, "support_flags": 1, "winerror": None}
