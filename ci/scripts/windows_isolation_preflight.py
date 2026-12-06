@@ -192,7 +192,25 @@ def controlled_probe(directory, expected_sha):
     return {"path": str(path), "sha256": expected_sha, "bytes": info.st_size, "link_count": 1, "entry_count": 1}
 
 
-def network_controls(run, probe, root, logs, *, inputs=None):
+def consumer_record(text, action):
+    if len(text) > 8192:
+        raise RuntimeError("Oversized PSEC consumer record")
+    value = json.loads(text)
+    if value.get("gate") != "native-psec-runtime-consumer" or value.get("inherited_handle_count") != 3:
+        raise RuntimeError("Actual PSEC consumer lacks its fixed pipe or gate evidence")
+    launch = value["application"]
+    pid = launch.get("pid")
+    if (launch.get("action") != action or type(pid) is not int or not 1 <= pid <= 0xFFFFFFFF
+            or pid in (value["broker_pid"], value["child_pid"], value["descendant_pid"])
+            or launch.get("exit_code") != 0 or value["job"].get("active_processes") != 0
+            or type(value["job"].get("total_processes")) is not int or value["job"]["total_processes"] < 3):
+        raise RuntimeError("Actual PSEC consumer did not finish and drain its process tree")
+    base = {key: field for key, field in value.items() if key not in ("application", "job")}
+    input_record(json.dumps({**base, "gate": "native-psec-precompiled-input-control", "inherited_handle_count": 0}))
+    return value
+
+
+def network_controls(run, probe, root, logs, *, inputs=None, consumer_action=None):
     response = b"HTTP/1.0 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\ncm-provider-ok"
     events, lock = [], threading.Lock()
     observer = {"status": "running"}
@@ -258,7 +276,9 @@ def network_controls(run, probe, root, logs, *, inputs=None):
                 if config["provider_port"] == config["outside_port"]:
                     raise RuntimeError("Provider and canary ports must differ")
                 observer["config"] = config
-                root.mkdir()
+                root.mkdir(exist_ok=consumer_action is not None)
+                if consumer_action is not None:
+                    config["action"] = consumer_action
                 if inputs is not None:
                     config["inputs"] = inputs
                     work = root / "work"
@@ -303,8 +323,12 @@ def network_controls(run, probe, root, logs, *, inputs=None):
 
                 baseline("before")
                 try:
-                    _, text = run("native-psec-provider-network-controls", [probe, "--network", root], 25)
-                    value = (input_record if inputs is not None else network_record)(text)
+                    if consumer_action is None:
+                        _, text = run("native-psec-provider-network-controls", [probe, "--network", root], 25)
+                        value = (input_record if inputs is not None else network_record)(text)
+                    else:
+                        _, text = run("native-psec-runtime-consumer", [probe, "--consumer", root], 200)
+                        value = consumer_record(text, consumer_action)
                 finally:
                     baseline("after")
             observer.update(network_observation(events, config, value), status="passed", audit_bytes_preserved=True)

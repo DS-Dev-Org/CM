@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Run the sealed Windows ARM64 Host under the native PSEC consumer."""
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+
+import ci_progress
+import host
+import record_run
+import windows_host_preflight as windows
+import windows_isolation_preflight as isolation
+import windows_runtime_support as support
+from windows_x64_preflight import authority
+
+STAGE = "native-isolated-consumer"
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def closed_tree(directory, expected):
+    paths = {Path(name) for name in expected}
+    parents = {parent for path in paths for parent in path.parents if parent != Path(".")}
+    seen = set()
+    for path in directory.rglob("*"):
+        relative = path.relative_to(directory)
+        info = path.lstat()
+        if getattr(info, "st_file_attributes", 0) & 0x400 or not (
+                relative in parents and stat.S_ISDIR(info.st_mode)
+                or relative in paths and stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
+            raise RuntimeError("Unsealed Windows runtime input: " + relative.as_posix())
+        seen.add(relative)
+    if seen != paths | parents:
+        raise RuntimeError("Incomplete Windows runtime input tree")
+
+
+def protected_inputs(base, workspace):
+    program_files = [Path(os.environ[name]) for name in ("ProgramFiles", "ProgramFiles(x86)")]
+    compiler_dirs = sorted({path.parent.resolve() for root in program_files
+        for path in (root / "Microsoft Visual Studio").glob("*/*/VC/Tools/MSVC/*/bin/Hostarm64/arm64/cl.exe")},
+        key=lambda path: (tuple(map(int, path.parents[2].name.split("."))), str(path)))
+    if not compiler_dirs:
+        raise RuntimeError("No actual native ARM64 MSVC canaries on the consumer image")
+    tools = [compiler_dirs[-1] / name for name in ("cl.exe", "link.exe", "lib.exe")]
+    cache = base / "forbidden-cache"
+    cache.mkdir()
+    cache_file = cache / "cache-input.bin"
+    cache_file.write_bytes(b"precompiled consumer cache control\n")
+    reads = [workspace / ".github/scripts/worker_policy.py", Path(__file__).resolve(), cache_file]
+    if any(not path.is_file() or not path.stat().st_size for path in reads + tools):
+        raise RuntimeError("Missing actual ordinary file/tool control input")
+    os.environ["PATH"] = str(compiler_dirs[-1]) + os.pathsep + os.environ["PATH"]
+    roots = [workspace, ROOT, cache, *program_files, Path(os.environ["SystemRoot"]) / "Microsoft.NET",
+        Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo"),
+        Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")]
+    if os.environ.get("RUNNER_TOOL_CACHE"):
+        roots.append(Path(os.environ["RUNNER_TOOL_CACHE"]))
+    denied = []
+    for path in sorted({path.resolve() for path in roots if path.exists()}, key=lambda path: (len(path.parts), str(path))):
+        if not any(path.is_relative_to(parent) for parent in denied):
+            denied.append(path)
+    identities = [{"path": str(path), "sha256": host.sha(path)} for path in reads + tools]
+    return {"reads": list(map(str, reads)), "tools": list(map(str, tools)),
+        "deny_roots": list(map(str, denied))}, identities
+
+
+def run_version(label, args, timeout, *, root, logs):
+    with ci_progress.stage(label):
+        env = {**os.environ, "RUST_BACKTRACE": "0"}
+        result = subprocess.run(args, cwd=root, env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, input=b"", timeout=timeout, check=False)
+        (logs / "isolated-host-stdout.log").write_bytes(result.stdout)
+        (logs / "isolated-host-stderr.log").write_bytes(result.stderr)
+        if result.returncode or not re.fullmatch(rb"codex-cli [^\r\n]{1,100}[\r\n]*", result.stdout):
+            raise RuntimeError("Isolated managed Host did not report its version with a normal exit")
+    evidence = root / "work/psec-broker.json"
+    if not 0 < evidence.stat().st_size <= 8192:
+        raise RuntimeError("Unexpected PSEC broker evidence size")
+    return result.returncode, evidence.read_text(encoding="utf-8")
+
+
+def main():
+    entry = record_run.require_hosted_worker(enabled=False)
+    runner = Path(os.environ["RUNNER_TEMP"]).resolve()
+    authority(host.read(runner / "cm-worker-preflight.json"), entry, os.environ, key=windows.KEY)
+    workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+    logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
+    if (os.environ["CM_PREFLIGHT_STAGE"] != STAGE or os.environ.get("CM_SOURCE_DIR") is not None
+            or (workspace / "cm-source").exists() or ROOT != runner / "cm-windows-consumer-harness"
+            or not logs.is_relative_to(runner)):
+        raise RuntimeError("The PSEC consumer requires a source-less named native job and an exact harness")
+    origins = {kind: windows.read_origin(os.environ.get(name)) for kind, name in (
+        ("host-build", "CM_PREFLIGHT_HOST_ORIGIN"), ("runtime-support", "CM_PREFLIGHT_RUNTIME_ORIGIN"),
+        ("isolation-helper", "CM_PREFLIGHT_ISOLATION_ORIGIN"))}
+    if not all(origins.values()):
+        raise RuntimeError("The PSEC consumer requires the three explicitly reviewed runtime origins")
+    report = {"schema_version": 1, "status": "running", "stage": STAGE, "origins": origins,
+        "source_sha": os.environ["CM_SOURCE_SHA"], "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"],
+        "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        "request_id": os.environ["CM_REQUEST_ID"], "job": os.environ["GITHUB_JOB"], "target": windows.TARGET,
+        "runner": {key: os.environ[key] for key in ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion",
+            "RUNNER_ENVIRONMENT", "ACTIONS_CACHE_MODE")},
+        "source_checkout": False, "host_builds": 0, "mod_builds": 0, "helper_builds": 0, "cache_writes": 0,
+        "platform_enabled": False, "release_ready": False}
+    try:
+        with windows.host_workspace(report) as base:
+            bundle, sealed, report["host_job"] = windows.restore(origins["host-build"], base)
+            supplement, runtime, report["runtime_job"] = windows.restore(origins["runtime-support"], base, "runtime-support")
+            helper, psec, report["helper_job"] = windows.restore(origins["isolation-helper"], base, "isolation-helper")
+            os.environ.pop("CM_POLICY_TOKEN", None)
+            if (runtime["host_origin"] != origins["host-build"] or runtime["host_id"] != sealed["identity"]["host_build_id"]
+                    or psec["image_version"] != os.environ["ImageVersion"]):
+                raise RuntimeError("Runtime support and isolation helper must match the exact Host/image")
+            report["host_id"] = runtime["host_id"]
+            root = base / "consumer"
+            root.mkdir()
+            package = root / "runtime"
+            support.assemble(supplement / "support", bundle, package, runtime["runtime_files"])
+            bridge = root / "terminal/windows-host-tui.exe"
+            support.copy_file(supplement / bridge.name, bridge)
+            probe = root / "helper/psec-probe.exe"
+            support.copy_file(helper / probe.name, probe)
+            expected = ["runtime/" + row["path"] for row in runtime["runtime_files"]] + [
+                bridge.relative_to(root).as_posix(), probe.relative_to(root).as_posix()]
+            closed_tree(root, expected)
+            executable = package / "bin/codex.exe"
+            fingerprint = windows.files(root)
+            if (windows.host_binary_pe(executable)["sha256"] != runtime["executable_sha256"]
+                    or windows.host_binary_pe(bridge) != runtime["terminal_fixture"]["bridge"]
+                    or isolation.controlled_probe(probe.parent, psec["native_probe"]["sha256"])["entry_count"] != 1
+                    or host.sha(package / "cm-runtime-files.json") != runtime["runtime_inventory_sha256"]):
+                raise RuntimeError("Independent consumer input PE or runtime inventory changed")
+            report["runtime_files"] = fingerprint
+            inputs, report["ordinary_input_identities"] = protected_inputs(base, workspace)
+            report["file_controls"] = {"worker_and_harness": "actual", "cache": "disposable_canary",
+                "compilers": "installed_msvc"}
+            report["controls"] = isolation.network_controls(
+                lambda label, args, timeout: run_version(label, args, timeout, root=root, logs=logs),
+                probe, root, logs, inputs=inputs, consumer_action="version")
+            snapshots = root / "work/temp/cm-snapshots"
+            if (report["controls"]["job"]["total_processes"] < 4
+                    or (snapshots.is_dir() and any(snapshots.iterdir()))
+                    or any(host.sha(Path(row["path"])) != row["sha256"] for row in report["ordinary_input_identities"])
+                    or any(host.sha(root / row["path"]) != row["sha256"] for row in fingerprint)):
+                raise RuntimeError("Managed Host did not stop cleanly or did not preserve its frozen inputs")
+            for path in [package, probe.parent, bridge.parent]:
+                closed_tree(path, [relative.relative_to(path).as_posix()
+                    for name in expected if (relative := root / name).is_relative_to(path)])
+            report.update(snapshot_cleanup=True, protected_inputs_unchanged=True, frozen_runtime_unchanged=True)
+        report.update(status="pass", managed_version=True, isolated_provider_tui="not_run")
+    except BaseException as error:
+        report.update(status="failed", error=repr(error))
+        raise
+    finally:
+        host.write(logs / "windows-isolated-consumer.json", report)
+
+
+def self_check():
+    record_run.require_hosted_linux()
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        expected = root / "input"
+        expected.write_bytes(b"closed")
+        closed_tree(root, ["input"])
+        alias = root / "alias"
+        os.link(expected, alias)
+        try:
+            closed_tree(root, ["input", "alias"])
+        except RuntimeError as error:
+            assert "Unsealed Windows runtime input" in str(error)
+        else:
+            raise AssertionError("Runtime admitted a file with more than one link")
+
+
+if __name__ == "__main__":
+    main()

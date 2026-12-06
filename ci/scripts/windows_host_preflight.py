@@ -249,7 +249,9 @@ def files(directory):
 def archive_path(name, *, kind="host-build"):
     path = PurePosixPath(name)
     reserved = {"CON", "PRN", "AUX", "NUL", *(prefix + str(n) for prefix in ("COM", "LPT") for n in range(1, 10))}
-    roots = {"product-mods": ("a", "b", "c"), "state-mods": ("v1", "compatible", "v2")}.get(
+    roots = {"product-mods": ("a", "b", "c"), "state-mods": ("v1", "compatible", "v2"),
+        "runtime-support": ("support", "windows-host-tui.exe"),
+        "isolation-helper": ("psec-probe.exe", "SDK-LICENSE")}.get(
         kind, ("bin", "native", "quality", "materials", "generated"))
     if (not name or path.is_absolute() or path.as_posix() != name or len(name) > 240
             or any(not part or part in (".", "..") or part != part.rstrip(" .")
@@ -313,7 +315,8 @@ def read_origin(raw):
 
 def restore(origin, temp, kind="host-build"):
     domains = {"host-build": "cm.windows-host-build.v2", "native-inputs": "cm.windows-native-inputs.v1",
-        "product-mods": "cm.windows-product-mods.v1", "state-mods": "cm.windows-state-mods.v1"}
+        "product-mods": "cm.windows-product-mods.v1", "state-mods": "cm.windows-state-mods.v1",
+        "runtime-support": "cm.windows-runtime-support.v1", "isolation-helper": "cm.windows-isolation-helper.v1"}
     if kind not in domains:
         raise RuntimeError("Unknown native artifact role")
     repo = "DSLZL/CM-build-" + KEY
@@ -334,18 +337,22 @@ def restore(origin, temp, kind="host-build"):
         f"cm-{KEY}-{kind}-{origin['run_id']}-{origin['run_attempt']}", origin["artifact_sha256"], origin["run_id"])
     destination = temp / ("restored-" + kind)
     mods = kind in ("product-mods", "state-mods")
-    maximum = 128 * 1024 * 1024 if mods else MAXIMUM
+    supplemental = kind in ("runtime-support", "isolation-helper")
+    maximum = 16 * 1024 ** 2 if supplemental else 128 * 1024 ** 2 if mods else MAXIMUM
     with worker_policy.download_origin_archive(repo, artifact, temp / (kind + "-origin.zip"), maximum=maximum) as archive:
         extract(archive, destination, kind=kind)
     receipt = host.read(destination / "build.json")
     expected = {"source_sha": origin["source_sha"], "workflow_sha": origin["workflow_sha"],
         "run_id": origin["run_id"], "run_attempt": origin["run_attempt"], "job": "native-preflight",
         "repository": repo, "source_repository": "DSLZL/CM", "target": TARGET}
+    receipt_origin = receipt if kind == "isolation-helper" else receipt.get("origin", {})
+    if supplemental:
+        receipt_origin = {key: receipt_origin.get(key) for key in expected}
     if (receipt.get("schema_version") != (2 if kind == "host-build" else 1)
             or receipt.get("domain") != domains[kind]
-            or receipt.get("origin") != expected or receipt.get("files") != [row for row in files(destination) if row["path"] != "build.json"]):
+            or receipt_origin != expected or receipt.get("files") != [row for row in files(destination) if row["path"] != "build.json"]):
         raise RuntimeError("Host producer receipt or complete file inventory differs")
-    if mods:
+    if mods or supplemental:
         return destination, receipt, job
     if kind == "host-build":
         checks = (*quality_commands(receipt.get("quality")), *SCHEMA_CHECKS)
