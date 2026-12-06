@@ -365,7 +365,8 @@ fn broker(root: &Path, network_probe: bool, consumer: bool) {
         ] {
             assert!(!protected.starts_with(volume));
         }
-        spec.fs_read_only.as_mut().unwrap().push(text(volume));
+        spec.fs_read_write = Some(vec![text(volume)]);
+        spec.fs_read_only.as_mut().unwrap().extend([text(&root.join("runtime")), text(&root.join("terminal"))]);
     }
     spec.fs_deny = Some(vec![text(&protected)]);
     let mut egress = EndpointPolicyT::default();
@@ -590,7 +591,9 @@ fn main() {
         let failure = root.join("work").join(format!("{role}.failure.log"));
         std::panic::set_hook(Box::new(move |info| {
             let detail: String = info.to_string().chars().take(4096).collect();
-            let _ = fs::write(&failure, detail);
+            if fs::write(&failure, &detail).is_err() {
+                eprintln!("{detail}");
+            }
         }));
     }
     match args[1].as_str() {
