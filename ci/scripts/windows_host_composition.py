@@ -40,7 +40,7 @@ def mod_packages(directory, receipt, *, state=False):
         if state:
             version, schema_version = STATE_VARIANTS[role]
             if (mod["version"] != version or mod["state"] !=
-                    {"owner": key, "schema": STATE_SCHEMA, "version": schema_version}):
+                    {"owner": key, "schema": STATE_SCHEMA, "version": schema_version, "preserve": True}):
                 raise RuntimeError("State variant declaration differs: " + role)
         with zipfile.ZipFile(package) as archive:
             if sorted(archive.namelist()) != ["mod.toml", "payload.dll"]:

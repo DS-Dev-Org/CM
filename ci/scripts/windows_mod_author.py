@@ -84,6 +84,7 @@ resource = "{STATE_OWNER}__context"
 owner = "{STATE_OWNER}"
 schema = "{STATE_SCHEMA}"
 version = {schema_version}
+preserve = true
 
 [provenance]
 repository = "https://github.com/DSLZL/CM"
@@ -246,7 +247,7 @@ def self_check():
     for role, (version, schema_version) in STATE_VARIANTS.items():
         fields = tomllib.loads(state_manifest(role, {"size": 1728, "sha256": "a" * 64}, "c" * 40))
         assert fields["id"] == STATE_OWNER and fields["version"] == version
-        assert fields["state"] == {"owner": STATE_OWNER, "schema": STATE_SCHEMA, "version": schema_version}
+        assert fields["state"] == {"owner": STATE_OWNER, "schema": STATE_SCHEMA, "version": schema_version, "preserve": True}
         assert fields["binary"]["target"] == windows.TARGET and fields["binary"]["sha256"] == "a" * 64
 
 
