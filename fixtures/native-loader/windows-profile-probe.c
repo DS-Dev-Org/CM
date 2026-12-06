@@ -67,6 +67,70 @@ static DWORD file_pin_probe(const wchar_t *parent) {
     return error;
 }
 
+static DWORD child_status(const CmWindowsPin *parent, const wchar_t *name, int directory) {
+    CmWindowsPin *child = cm_windows_child_open(parent, name, directory);
+    DWORD error = child ? ERROR_SUCCESS : GetLastError();
+    if (child) cm_windows_pin_free(child);
+    return error;
+}
+
+static DWORD generation_entries(const CmWindowsPin *store, DWORD *count) {
+    CmWindowsPin *directory = cm_windows_child_open(store, L"generations", 1);
+    if (!directory) return GetLastError();
+    wchar_t pattern[4096];
+    DWORD error = ERROR_BUFFER_OVERFLOW;
+    if (swprintf_s(pattern, 4096, L"%ls\\*", directory->path) > 0) {
+        WIN32_FIND_DATAW data;
+        HANDLE find = FindFirstFileW(pattern, &data);
+        error = find == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                if (wcscmp(data.cFileName, L".") && wcscmp(data.cFileName, L"..")) ++*count;
+            } while (*count < 32 && FindNextFileW(find, &data));
+            FindClose(find);
+        }
+    }
+    cm_windows_pin_free(directory);
+    return error;
+}
+
+static void managed_progress(const CmWindowsPin *parent) {
+    CmWindowsPin *home = cm_windows_child_open(parent, L"profile", 1);
+    if (!home) {
+        printf("\"managed_progress\":{\"home_error\":%lu},", GetLastError());
+        return;
+    }
+    DWORD private_error = cm_windows_private_check(home) ? ERROR_SUCCESS : GetLastError();
+    DWORD marker = child_status(home, L".cm-owner", 0);
+    DWORD active = child_status(home, L"cm-profile.json", 0);
+    DWORD inbox = child_status(home, L"mods", 1);
+    CmWindowsPin *writer = cm_windows_lock_open(home, L".cm-write.lock", 0);
+    DWORD writer_error = writer ? ERROR_SUCCESS : GetLastError();
+    DWORD lock_error = ERROR_NOT_FOUND;
+    if (writer) {
+        OVERLAPPED range = {0};
+        if (LockFileEx(writer->file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                        0, MAXDWORD, MAXDWORD, &range)) {
+            lock_error = ERROR_SUCCESS;
+            UnlockFileEx(writer->file, 0, MAXDWORD, MAXDWORD, &range);
+        } else lock_error = GetLastError();
+        cm_windows_pin_free(writer);
+    }
+    CmWindowsPin *store = cm_windows_child_open(home, L"store", 1);
+    DWORD store_error = store ? ERROR_SUCCESS : GetLastError();
+    DWORD objects = ERROR_PATH_NOT_FOUND, generations = ERROR_PATH_NOT_FOUND, entries = 0;
+    if (store) {
+        objects = child_status(store, L"objects", 1);
+        generations = generation_entries(store, &entries);
+        cm_windows_pin_free(store);
+    }
+    printf("\"managed_progress\":{\"home_error\":0,\"private_error\":%lu,\"owner_error\":%lu,"
+           "\"writer_error\":%lu,\"lock_error\":%lu,\"store_error\":%lu,\"objects_error\":%lu,"
+           "\"generations_error\":%lu,\"generation_entries\":%lu,\"inbox_error\":%lu,\"active_error\":%lu},",
+           private_error, marker, writer_error, lock_error, store_error, objects, generations, entries, inbox, active);
+    cm_windows_pin_free(home);
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc != 2) return 2;
     const wchar_t *leaf = wcsrchr(argv[1], L'\\');
@@ -80,6 +144,7 @@ int wmain(int argc, wchar_t **argv) {
         printf("\"parent_open_error\":%lu}\n", GetLastError());
         return 0;
     }
+    managed_progress(parent);
     size_t last = wcslen(parent->path) - 1;
     wchar_t saved = parent->path[last];
     parent->path[last] = saved == L'x' ? L'y' : L'x';
