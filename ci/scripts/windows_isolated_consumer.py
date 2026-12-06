@@ -168,8 +168,6 @@ def run_tui(probe, root, logs, inputs, executable, identity, mod_directory, mod_
     result = composition.verify_business(cases, terminal, requests, errors, identity, host.sha(executable), set(mods))
     if composition.generation(profile, mods, set(mods)) != installed:
         raise RuntimeError("PSEC interaction changed the installed Mod selection or payload")
-    if result["reviews_ready"] != 3:
-        raise RuntimeError("Controlled V05 failure in the Windows ARM64 isolated TUI case")
     return {"controls": controls, "installed_selection": installed, "isolated_provider_tui": result}
 
 
