@@ -22,6 +22,9 @@ from windows_x64_preflight import KEY, authority, exact_record, pe_fixture
 
 SDK_REV = "6cd3d58f05d3447e67109cfb75e042803b843ca4"
 SDK_LOCK_SHA = "60fce5417115280ff1ecf0a17934c2799d8e99a3a8d5c7d4cda56c8d3fb7dde9"
+HELPER_STAGE = "native-isolation-helper"
+HELPER_DOMAIN = "cm.windows-isolation-helper.v1"
+HELPER_FILES = ("psec-probe.exe", "SDK-LICENSE")
 EXPORTS = ("CreateProcessSecurityEnvironment", "QueryProcessSecurityEnvironmentSupport",
            "CloseProcessSecurityEnvironment")
 
@@ -329,18 +332,38 @@ def diagnose_exports():
     return value
 
 
+def seal_helper(temp, sdk, probe, report):
+    output = temp / "sealed-isolation-helper"
+    output.mkdir()
+    paths = [output / name for name in HELPER_FILES]
+    for source, destination in zip((probe, sdk / "LICENSE.md"), paths, strict=True):
+        shutil.copyfile(source, destination)
+    files = [{"path": path.name, "size": path.stat().st_size,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in paths]
+    if files[0]["sha256"] != report["native_probe"]["sha256"] or not all(row["size"] for row in files):
+        raise RuntimeError("Sealed PSEC helper differs from its reviewed native input")
+    receipt = {"schema_version": 1, "domain": HELPER_DOMAIN, "files": files, "sdk": report["sdk"],
+        "native_probe": report["native_probe"], "image_version": report["environment"]["image_version"],
+        "target": report["target"], "job": os.environ["GITHUB_JOB"],
+        "repository": os.environ["GITHUB_REPOSITORY"], "source_repository": os.environ["CM_SOURCE_REPOSITORY"],
+        **{name: report[name] for name in ("source_sha", "workflow_sha", "run_id", "run_attempt", "request_id")}}
+    (output / "build.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    output.rename(Path(os.environ["RUNNER_TEMP"]) / "cm-windows-arm64-isolation-helper")
+    return receipt
+
+
 def main(*, key=KEY):
     root = Path(__file__).resolve().parents[2]
     entry = record_run.require_hosted_worker(enabled=False)
     authority(json.loads((Path(os.environ["RUNNER_TEMP"]) / "cm-worker-preflight.json").read_text()), entry, os.environ, key=key)
     target = entry["target"]
     stage = os.environ.get("CM_PREFLIGHT_STAGE")
-    if stage not in ("isolation-availability", "isolation-process", "isolation-network", "isolation-inputs") or \
+    if stage not in ("isolation-availability", "isolation-process", "isolation-network", "isolation-inputs", HELPER_STAGE) or \
             Path(os.environ["CM_SOURCE_DIR"]).resolve() != root:
         raise RuntimeError("Isolation probe requires its fixed stage and recorded source checkout")
     input_probe = stage == "isolation-inputs"
     network_probe = stage in ("isolation-network", "isolation-inputs")
-    process_probe = stage in ("isolation-process", "isolation-network", "isolation-inputs")
+    process_probe = stage in ("isolation-process", "isolation-network", "isolation-inputs", HELPER_STAGE)
     if process_probe and key != "windows-arm64":
         raise RuntimeError("Real PSEC process fixture requires native Windows ARM64")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
@@ -517,6 +540,9 @@ def main(*, key=KEY):
                 _, text = run("native-psec-process-file-controls", [probe, "--broker", temp / "process-controls"], 25)
                 report["native_process_file_controls"] = process_record(text)
                 report["status"] = "passed_process_file_controls_only"
+                if stage == HELPER_STAGE:
+                    report["sealed_helper"] = seal_helper(temp, sdk, probe, report)
+                    report["status"] = "passed_isolation_helper_seal"
             else:
                 code, text = run("native-psec-create-close", [probe], 20, codes=(0, 2))
                 report["native_availability"] = json.loads(text)

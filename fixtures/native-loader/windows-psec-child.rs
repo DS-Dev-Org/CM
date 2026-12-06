@@ -18,15 +18,18 @@ use std::path::Path;
 use std::process::{self, Command};
 use std::time::Duration;
 use windows_core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
+use windows::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    JobObjectBasicAccountingInformation, QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::{
     CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject,
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-    PROCESS_INFORMATION, STARTUPINFOW,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 
 // The pinned SDK's TraceLogging dependency needs the ETW import library.
@@ -196,7 +199,56 @@ fn network_controls(work: &Path, role: &str) -> Value {
     result
 }
 
-fn child(root: &Path, role: &str, network_probe: bool) -> ! {
+fn run_consumer(root: &Path, work: &Path) -> Value {
+    let bytes = fs::read(work.join("network.json")).unwrap();
+    assert!(bytes.len() <= 4096);
+    let config: Value = serde_json::from_slice(&bytes).unwrap();
+    let action = config["action"].as_str().unwrap();
+    let package = root.join("runtime");
+    let cli = package.join("bin/codex.exe");
+    let profile = work.join("profile");
+    let project = work.join("project");
+    let user = work.join("user");
+    let local = user.join("Local");
+    let roaming = user.join("Roaming");
+    let temp = work.join("temp");
+    for dir in [&project, &local, &roaming, &temp] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let system = std::env::var("SystemRoot").unwrap();
+    let path = std::env::join_paths([package.join("codex-path"), Path::new(&system).join("System32")]).unwrap();
+    let mut command = match action {
+        "identity" => {
+            let mut command = Command::new(&cli);
+            command.arg("cm-host-identity");
+            command
+        }
+        "version" => {
+            let mut command = Command::new(&cli);
+            command.args(["cm", "--home"]).arg(&profile).args(["launch", "--", "--version"]);
+            command
+        }
+        "tui" => {
+            let mut command = Command::new(root.join("terminal/windows-host-tui.exe"));
+            command.arg(&cli).arg(&profile);
+            command
+        }
+        _ => panic!("unknown fixed PSEC consumer action"),
+    };
+    let mut process = command.current_dir(project)
+        .env("HOME", &user).env("USERPROFILE", &user).env("APPDATA", roaming)
+        .env("LOCALAPPDATA", local).env("TEMP", &temp).env("TMP", &temp)
+        .env("CODEX_HOME", &profile).env("CODEX_SQLITE_HOME", &profile)
+        .env("PATH", path).env("TERM", "xterm-256color").env("NO_PROXY", "127.0.0.1,localhost")
+        .env("CM_NATIVE_TRACE", work.join("native.jsonl"))
+        .spawn().expect("launch fixed consumer inside the inherited PSEC");
+    let pid = process.id();
+    let exit = process.wait().unwrap().code();
+    assert_eq!(exit, Some(0), "fixed consumer process did not exit normally");
+    json!({"action": action, "pid": pid, "exit_code": exit})
+}
+
+fn child(root: &Path, role: &str, network_probe: bool, consumer: bool) -> ! {
     let work = root.join("work");
     let protected = root.join("protected/canary");
     assert_eq!(fs::read(work.join("input")).unwrap(), b"psec-positive");
@@ -230,19 +282,18 @@ fn child(root: &Path, role: &str, network_probe: bool) -> ! {
         record["descendant_pid"] = json!(descendant.id());
         assert_eq!(descendant.wait().unwrap().code(), Some(38));
     }
-    fs::write(
-        work.join(format!("{role}.json")),
-        serde_json::to_vec(&record).unwrap(),
-    )
-    .unwrap();
+    if consumer {
+        record["application"] = run_consumer(root, &work);
+    }
+    fs::write(work.join(format!("{role}.json")), serde_json::to_vec(&record).unwrap()).unwrap();
     process::exit(if role == "child" { 37 } else { 38 });
 }
 
-fn broker(root: &Path, network_probe: bool) {
+fn broker(root: &Path, network_probe: bool, consumer: bool) {
     let exe = std::env::current_exe().unwrap();
     let system = std::env::var("SystemRoot").unwrap();
-    assert!(std::env::var_os("CM_SOURCE_DIR").is_some());
     assert!(std::env::var_os("GITHUB_WORKSPACE").is_some());
+    assert_eq!(std::env::var_os("CM_SOURCE_DIR").is_none(), consumer);
     let work = root.join("work");
     let protected = root.join("protected");
     fs::create_dir_all(&work).unwrap();
@@ -263,6 +314,9 @@ fn broker(root: &Path, network_probe: bool) {
     spec.version = SchemaVersionT { major: 1, minor: 0 };
     spec.fs_read_write = Some(vec![text(&work)]);
     spec.fs_read_only = Some(vec![system.clone(), text(exe.parent().unwrap())]);
+    if consumer {
+        spec.fs_read_only.as_mut().unwrap().extend([text(&root.join("runtime")), text(&root.join("terminal"))]);
+    }
     spec.fs_deny = Some(vec![text(&protected)]);
     let mut egress = EndpointPolicyT::default();
     egress.default_action = FilterAction::deny;
@@ -294,12 +348,25 @@ fn broker(root: &Path, network_probe: bool) {
     let environment = api
         .create(builder.finished_data(), PROCESS_SECURITY_ENVIRONMENT_FLAG_NONE)
         .expect("create real PSEC with fixed file and network policy");
-    let startup = SecurityEnvironmentStartupInfo::new(
-        STARTUPINFOW::default(),
-        environment.raw(),
-        &[],
-    )
-    .expect("attach PSEC with zero inherited handles");
+    let mut standard = STARTUPINFOW::default();
+    let handles = if consumer {
+        let handles = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|kind| unsafe {
+            let handle = GetStdHandle(kind).expect("open broker standard pipe");
+            assert_eq!(GetFileType(handle), FILE_TYPE_PIPE);
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                .expect("mark broker standard pipe inheritable for the explicit list");
+            handle
+        });
+        standard.dwFlags = STARTF_USESTDHANDLES;
+        standard.hStdInput = handles[0];
+        standard.hStdOutput = handles[1];
+        standard.hStdError = handles[2];
+        handles.to_vec()
+    } else {
+        Vec::new()
+    };
+    let startup = SecurityEnvironmentStartupInfo::new(standard, environment.raw(), &handles)
+        .expect("attach PSEC with the exact inherited handles");
 
     let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.unwrap();
     let job_owner = unsafe { OwnedHandle::from_raw_handle(job.0) };
@@ -327,7 +394,13 @@ fn broker(root: &Path, network_probe: bool) {
     let inputs_before = network_config.as_ref().and_then(|config| config.get("inputs"))
         .map(|inputs| input_controls(&work, inputs, false, Some(compiler_job.as_ref().unwrap().0), "outside-before"));
     let exe_wide: Vec<u16> = text(&exe).encode_utf16().chain([0]).collect();
-    let child_mode = if network_probe { "--network-child" } else { "--child" };
+    let child_mode = if consumer {
+        "--consumer-child"
+    } else if network_probe {
+        "--network-child"
+    } else {
+        "--child"
+    };
     let mut command: Vec<u16> = format!("\"{}\" {child_mode} \"{}\"", text(&exe), text(root))
         .encode_utf16()
         .chain([0])
@@ -348,7 +421,7 @@ fn broker(root: &Path, network_probe: bool) {
             Some(PWSTR(command.as_mut_ptr())),
             None,
             None,
-            false,
+            consumer,
             CREATE_SUSPENDED
                 | CREATE_NO_WINDOW
                 | CREATE_UNICODE_ENVIRONMENT
@@ -369,7 +442,7 @@ fn broker(root: &Path, network_probe: bool) {
     }
     assert_eq!(unsafe { ResumeThread(pi.hThread) }, 1);
     assert_eq!(
-        unsafe { WaitForSingleObject(pi.hProcess, 15000) },
+        unsafe { WaitForSingleObject(pi.hProcess, if consumer { 180000 } else { 15000 }) },
         WAIT_OBJECT_0,
         "bounded child/descendant deadline"
     );
@@ -387,6 +460,17 @@ fn broker(root: &Path, network_probe: bool) {
     assert_eq!(exit, 37, "real PSEC child did not finish file controls");
     let inputs_after = network_config.as_ref().and_then(|config| config.get("inputs"))
         .map(|inputs| input_controls(&work, inputs, false, Some(compiler_job.as_ref().unwrap().0), "outside-after"));
+    let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    if consumer {
+        unsafe {
+            QueryInformationJobObject(
+                Some(job), JobObjectBasicAccountingInformation, (&raw mut accounting).cast(),
+                std::mem::size_of_val(&accounting) as u32, None,
+            )
+        }.expect("query actual PSEC consumer process-tree accounting");
+        assert_eq!(accounting.ActiveProcesses, 0);
+        assert!(accounting.TotalProcesses >= 3);
+    }
     drop(compiler_job);
     drop(thread_owner);
     drop(process_owner);
@@ -425,7 +509,7 @@ fn broker(root: &Path, network_probe: bool) {
             "descendant_read_error": 5, "descendant_write_open_error": 5,
             "protected_bytes_preserved": true, "ordinary_file_baselines": 2,
             "environment_allowlist_count": 5, "environment_canaries_absent": true,
-            "inherited_handle_count": 0, "suspended_job_assignment_checked": true,
+            "inherited_handle_count": handles.len(), "suspended_job_assignment_checked": true,
             "legacy_fallback": false, "network": "not_run", "full_isolation": "not_run",
         });
     if network_probe {
@@ -437,14 +521,21 @@ fn broker(root: &Path, network_probe: bool) {
             result["input_baselines"] = json!({"before": before, "after": inputs_after.unwrap()});
         }
     }
-    println!("{result}");
+    if consumer {
+        result["gate"] = json!("native-psec-runtime-consumer");
+        result["application"] = child["application"].clone();
+        result["job"] = json!({"active_processes": accounting.ActiveProcesses, "total_processes": accounting.TotalProcesses});
+        fs::write(work.join("psec-broker.json"), serde_json::to_vec(&result).unwrap()).unwrap();
+    } else {
+        println!("{result}");
+    }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     assert!(args.len() == 3);
     let root = Path::new(&args[2]);
-    if matches!(args[1].as_str(), "--child" | "--descendant" | "--network-child" | "--network-descendant") {
+    if matches!(args[1].as_str(), "--child" | "--descendant" | "--network-child" | "--network-descendant" | "--consumer-child") {
         let role = if args[1].ends_with("descendant") { "descendant" } else { "child" };
         let failure = root.join("work").join(format!("{role}.failure.log"));
         std::panic::set_hook(Box::new(move |info| {
@@ -453,12 +544,14 @@ fn main() {
         }));
     }
     match args[1].as_str() {
-        "--broker" => broker(root, false),
-        "--network" => broker(root, true),
-        "--child" => child(root, "child", false),
-        "--descendant" => child(root, "descendant", false),
-        "--network-child" => child(root, "child", true),
-        "--network-descendant" => child(root, "descendant", true),
+        "--broker" => broker(root, false, false),
+        "--network" => broker(root, true, false),
+        "--consumer" => broker(root, true, true),
+        "--child" => child(root, "child", false, false),
+        "--descendant" => child(root, "descendant", false, false),
+        "--network-child" => child(root, "child", true, false),
+        "--network-descendant" => child(root, "descendant", true, false),
+        "--consumer-child" => child(root, "child", true, true),
         _ => panic!("unknown fixed PSEC fixture role"),
     }
 }

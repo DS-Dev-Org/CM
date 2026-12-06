@@ -167,7 +167,7 @@ jobs:
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-availability'") == 1
           assert "if: env.CM_PREFLIGHT_STAGE != 'isolation-surface'" in win_arm_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'loader-terminal'" in win_arm_recipe
-          assert "-notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-runtime-support')" in win_arm_recipe
+          assert "-notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-runtime-support', 'native-isolation-helper')" in win_arm_recipe
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-process'") == 1
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-network'") == 1
           assert win_arm_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'isolation-inputs'") == 1
@@ -207,6 +207,8 @@ jobs:
           assert "if: env.CM_PREFLIGHT_STAGE == 'native-runtime-support' && steps.native-runtime-support.outcome == 'success'" in win_arm_recipe
           assert "python -B cm-source/ci/scripts/windows_runtime_support.py" in win_arm_recipe
           assert "ci/scripts/windows_runtime_support.py" in paths
+          assert "if: env.CM_PREFLIGHT_STAGE == 'native-isolation-helper' && steps.native-isolation-helper.outcome == 'success'" in win_arm_recipe
+          assert "path: $" + "{{ runner.temp }}/cm-windows-arm64-isolation-helper" in win_arm_recipe
           assert "CM_PREFLIGHT_HOST_ORIGIN: $" + "{{ inputs.host_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_NATIVE_ORIGIN: $" + "{{ inputs.native_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_HOST_TESTS: $" + "{{ inputs.host_tests }}" in win_arm_recipe

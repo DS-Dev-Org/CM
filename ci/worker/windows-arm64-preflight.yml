@@ -37,6 +37,7 @@ on:
           - native-host-state
           - native-host-concurrency
           - native-runtime-support
+          - native-isolation-helper
       host_build_origin:
         description: Exact successful Host origin JSON for reuse, assembly or a runtime case
         required: false
@@ -109,7 +110,7 @@ jobs:
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: |
-          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-runtime-support')) { throw 'Unknown mechanism stage' }
+          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-runtime-support', 'native-isolation-helper')) { throw 'Unknown mechanism stage' }
           $modStages = @('native-host-composition', 'native-host-state', 'native-host-concurrency')
           if ($env:CM_PREFLIGHT_STAGE -notin (@('native-host', 'native-host-tui', 'native-runtime-support') + $modStages) -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Unexpected Host origin' }
           if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-components') -and $env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Native origin is only valid for native stages' }
@@ -193,6 +194,20 @@ jobs:
       - name: Probe real PSEC source cache compiler and alias controls
         if: env.CM_PREFLIGHT_STAGE == 'isolation-inputs'
         run: python -B -c "import sys; sys.path.insert(0, 'cm-source/ci/scripts'); import windows_isolation_preflight; windows_isolation_preflight.main(key='windows-arm64')"
+
+      - name: Seal the fixed native consumer PSEC helper
+        id: native-isolation-helper
+        if: env.CM_PREFLIGHT_STAGE == 'native-isolation-helper'
+        run: python -B -c "import sys; sys.path.insert(0, 'cm-source/ci/scripts'); import windows_isolation_preflight; windows_isolation_preflight.main(key='windows-arm64')"
+
+      - name: Retain the sealed PSEC helper and SDK license
+        if: env.CM_PREFLIGHT_STAGE == 'native-isolation-helper' && steps.native-isolation-helper.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cm-windows-arm64-isolation-helper-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cm-windows-arm64-isolation-helper
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Verify fixed native tool V8 protoc and existing ABI inputs
         if: env.CM_PREFLIGHT_STAGE == 'native-inputs'
