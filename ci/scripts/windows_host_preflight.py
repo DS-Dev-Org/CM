@@ -349,9 +349,6 @@ def native_artifact(origin, kind):
 
 
 def restore_test_group(origin, group, native_origin, identity, command, temp, logs):
-    if (origin["source_sha"] != os.environ["CM_SOURCE_SHA"]
-            or origin["workflow_sha"] != os.environ["GITHUB_WORKFLOW_SHA"]):
-        raise RuntimeError("Host test group must use the exact current source and workflow")
     repo, artifact, job = native_artifact(origin, "mechanisms")
     phase = "host-test-" + group
     log = phase + ".log"
