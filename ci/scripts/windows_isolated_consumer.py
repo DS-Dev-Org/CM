@@ -20,6 +20,7 @@ from windows_x64_preflight import authority
 STAGE = "native-isolated-consumer"
 VOLUME_FILES_STAGE = "native-isolation-volume-files"
 SYSTEM_FILES_STAGE = "native-isolation-system-files"
+ENUMERATE_FILES_STAGE = "native-isolation-enumerate-files"
 ROOT = Path(__file__).resolve().parents[2]
 VOLUME_LINE = "PSEC volume: "
 
@@ -116,6 +117,7 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
             if psec["image_version"] != os.environ["ImageVersion"] or windows.host_binary_pe(probe) != psec["native_probe"]:
                 raise RuntimeError("Volume controls require the exact same-image native PSEC helper")
             system_only = stage == SYSTEM_FILES_STAGE
+            enumerate_only = stage == ENUMERATE_FILES_STAGE
             parent = Path(os.environ["SystemRoot"]).resolve(strict=True) if system_only else runner
             drive = Path(parent.anchor).resolve(strict=True)
             if system_only and drive == Path(runner.anchor):
@@ -130,12 +132,15 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
                 with sibling.open("xb") as stream:
                     temporary.callback(sibling.unlink)
                     stream.write(b"psec-ungranted")
-                roots = {"runner-volume": base / "file-control", "matched-acl": volume / "file-control-matched",
-                    "readonly-root": direct}
+                roots = {"runner-volume": base / "file-control"}
+                if enumerate_only:
+                    roots["enumerate-root"] = direct
+                else:
+                    roots.update({"matched-acl": volume / "file-control-matched", "readonly-root": direct})
             for name, root in roots.items():
                 with ci_progress.stage(name):
                     env = {**os.environ, "CM_SOURCE_DIR": str(ROOT)}
-                    if name in ("matched-acl", "readonly-root"):
+                    if name in ("matched-acl", "readonly-root", "enumerate-root"):
                         if name == "matched-acl":
                             root.mkdir()
                         copy_acl = (
@@ -146,13 +151,14 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
                         )
                         reference = roots["runner-volume"]
                         pairs = [(reference, root)]
-                        if name == "readonly-root":
+                        if name in ("readonly-root", "enumerate-root"):
                             pairs.append((reference / "work/input", sibling))
                         for source, target in pairs:
                             subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", copy_acl],
                                 cwd=base, env={**env, "CM_VOLUME_ACL_REFERENCE": str(source),
                                     "CM_VOLUME_ACL_TARGET": str(target)}, timeout=30, check=True)
-                    mode = "--volume-root" if name == "readonly-root" else "--volume-broker"
+                    mode = {"readonly-root": "--volume-root", "enumerate-root": "--volume-enumerate"}.get(
+                        name, "--volume-broker")
                     result = subprocess.run([probe, mode, root], cwd=base, env=env, input=b"",
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25, check=False)
                     (logs / (name + "-stdout.log")).write_bytes(result.stdout)
@@ -165,17 +171,23 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
                             controls["broker_pid"], controls["child_pid"]
                         ):
                             raise RuntimeError("Volume diagnostics did not come from the recorded PSEC tree")
-            if system_only:
-                case = report["cases"]["system-volume"]
+            if system_only or enumerate_only:
+                name = "enumerate-root" if enumerate_only else "system-volume"
+                case = report["cases"][name]
                 child = case["observations"]["child"]
                 ancestors = child["ancestors"]
-                report["system_volume_ready"] = (
+                ready = (
                     case["returncode"] == 0 and child["drive"] == str(drive) and child["input_error"] == 0
                     and [Path(row["path"]) for row in ancestors] == [drive, direct, direct / "work"]
                     and all(row["generic_read_hresult"] == 0 for row in ancestors)
                 )
-                if not report["system_volume_ready"]:
-                    raise RuntimeError("System volume did not meet the existing directory access requirement")
+                if enumerate_only:
+                    ready = (ready and report["cases"]["runner-volume"]["returncode"] == 0
+                        and case["observations"]["broker"]["outside_error"] == 0
+                        and child["outside_error"] == 5 and child["root_add_file_hresult"] == -2147024891)
+                report[name.replace("-", "_") + "_ready"] = ready
+                if not ready:
+                    raise RuntimeError(f"{name} did not meet the directory access and isolation requirements")
                 report["status"] = "pass"
                 return
             paths = [runner.anchor, volume.anchor, str(sibling)]
@@ -219,13 +231,14 @@ def main():
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     stage = os.environ["CM_PREFLIGHT_STAGE"]
-    if (stage not in (STAGE, VOLUME_FILES_STAGE, SYSTEM_FILES_STAGE) or os.environ.get("CM_SOURCE_DIR") is not None
+    if (stage not in (STAGE, VOLUME_FILES_STAGE, SYSTEM_FILES_STAGE, ENUMERATE_FILES_STAGE)
+            or os.environ.get("CM_SOURCE_DIR") is not None
             or (workspace / "cm-source").exists() or ROOT != runner / "cm-windows-consumer-harness"
             or not logs.is_relative_to(runner)):
         raise RuntimeError("The PSEC consumer requires a source-less named native job and an exact harness")
-    if stage == SYSTEM_FILES_STAGE:
+    if stage in (SYSTEM_FILES_STAGE, ENUMERATE_FILES_STAGE):
         if os.environ.get("CM_PREFLIGHT_RUNTIME_VOLUME"):
-            raise RuntimeError("System-volume file controls require the original runner filesystem")
+            raise RuntimeError("These volume file controls require the original runner filesystem")
         volume_files(stage, runner, None, logs, None)
         return
     volume = Path(os.environ["CM_PREFLIGHT_RUNTIME_VOLUME"])

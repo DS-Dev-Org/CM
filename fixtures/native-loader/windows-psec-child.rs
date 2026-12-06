@@ -2,8 +2,9 @@
 compile_error!("This fixture requires native Windows ARM64");
 
 use flatbuffers::FlatBufferBuilder;
-use learning_mode_windows::{
-    SecurityEnvironmentApi, SecurityEnvironmentStartupInfo, PROCESS_SECURITY_ENVIRONMENT_FLAG_NONE,
+use appcontainer_common::{
+    ProcessSecurityEnvironmentApi as SecurityEnvironmentApi, SecurityEnvironmentStartupInfo,
+    PROCESS_SECURITY_ENVIRONMENT_FLAG_NONE,
 };
 use process_security_environment_spec::process_security_environment_layout::{
     finish_process_security_environment_buffer, EndpointPolicyT, FilterAction, NetworkPolicyT,
@@ -419,12 +420,14 @@ enum BrokerMode {
     Consumer,
     Volume,
     ReadonlyRoot,
+    EnumerateRoot,
 }
 
 fn broker(root: &Path, mode: BrokerMode) {
     let consumer = mode == BrokerMode::Consumer;
     let network_probe = consumer || mode == BrokerMode::Network;
-    let root_probe = mode == BrokerMode::ReadonlyRoot;
+    let enumerate = mode == BrokerMode::EnumerateRoot;
+    let root_probe = enumerate || mode == BrokerMode::ReadonlyRoot;
     let volume_probe = root_probe || mode == BrokerMode::Volume;
     let standard_pipes = consumer || volume_probe;
     let exe = std::env::current_exe().unwrap();
@@ -454,7 +457,12 @@ fn broker(root: &Path, mode: BrokerMode) {
     if root_probe {
         let drive = root.parent().expect("direct owned directory");
         assert!(drive.parent().is_none() && root.file_name().unwrap().to_str().unwrap().starts_with("cm-psec-root-"));
-        spec.fs_read_only.as_mut().unwrap().extend([text(drive), text(root)]);
+        if enumerate {
+            spec.version.minor = 1;
+            spec.fs_enumerate = Some(vec![text(drive), text(root)]);
+        } else {
+            spec.fs_read_only.as_mut().unwrap().extend([text(drive), text(root)]);
+        }
     }
     if volume_probe {
         volume_observation(root, "broker", root_probe);
@@ -501,6 +509,10 @@ fn broker(root: &Path, mode: BrokerMode) {
     assert_eq!(&builder.finished_data()[4..8], b"PSEC");
     let api = SecurityEnvironmentApi::load().expect("load fixed PSEC API");
     assert!(api.supports_deny_paths().unwrap());
+    if enumerate {
+        assert!(api.supports_version(1, 1).unwrap());
+        assert!(api.supports_enumerate_paths().unwrap());
+    }
     let environment = api
         .create(builder.finished_data(), PROCESS_SECURITY_ENVIRONMENT_FLAG_NONE)
         .expect("create real PSEC with fixed file and network policy");
@@ -554,7 +566,7 @@ fn broker(root: &Path, mode: BrokerMode) {
         BrokerMode::Consumer => "--consumer-child",
         BrokerMode::Network => "--network-child",
         BrokerMode::Volume => "--volume-child",
-        BrokerMode::ReadonlyRoot => "--volume-root-child",
+        BrokerMode::ReadonlyRoot | BrokerMode::EnumerateRoot => "--volume-root-child",
         BrokerMode::Files => "--child",
     };
     let mut command: Vec<u16> = format!("\"{}\" {child_mode} \"{}\"", text(&exe), text(root))
@@ -708,6 +720,7 @@ fn main() {
         "--consumer" => broker(root, BrokerMode::Consumer),
         "--volume-broker" => broker(root, BrokerMode::Volume),
         "--volume-root" => broker(root, BrokerMode::ReadonlyRoot),
+        "--volume-enumerate" => broker(root, BrokerMode::EnumerateRoot),
         "--child" => child(root, "child", false, false),
         "--descendant" => child(root, "descendant", false, false),
         "--network-child" => child(root, "child", true, false),

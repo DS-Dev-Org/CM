@@ -22,6 +22,8 @@ from windows_x64_preflight import KEY, authority, exact_record, pe_fixture
 
 SDK_REV = "6cd3d58f05d3447e67109cfb75e042803b843ca4"
 SDK_LOCK_SHA = "60fce5417115280ff1ecf0a17934c2799d8e99a3a8d5c7d4cda56c8d3fb7dde9"
+PROCESS_SDK_REV = "6c1f7b6f05780b2e2d877472ae7f795e325b60a3"
+PROCESS_SDK_LOCK_SHA = "8866956f5d350e5b5e2a5d71b049dff2f32d90efd8ac8de7dcb547d40b7df8be"
 HELPER_STAGE = "native-isolation-helper"
 HELPER_DOMAIN = "cm.windows-isolation-helper.v1"
 HELPER_FILES = ("psec-probe.exe", "SDK-LICENSE")
@@ -444,28 +446,31 @@ def main(*, key=KEY):
         report["environment"].update(cl=str(cl), **tool_identity)
         if not all(tool_identity.values()):
             raise RuntimeError("SDK probe requires recorded MSVC/Windows SDK identity")
+        sdk_revision = PROCESS_SDK_REV if process_probe else SDK_REV
+        lock_sha = PROCESS_SDK_LOCK_SHA if process_probe else SDK_LOCK_SHA
         with tempfile.TemporaryDirectory(prefix="cm-" + key + "-isolation-", dir=os.environ["RUNNER_TEMP"]) as directory:
             temp = Path(directory).resolve()
             sdk = temp / "mxc"
+            backend = sdk / "src/backends" / ("process_container" if process_probe else "appcontainer") / "common"
             run("sdk-init", ["git", "init", "--quiet", sdk])
             git = ["git", "-c", "core.autocrlf=false", "-C", sdk]
-            run("sdk-fetch", [*git, "fetch", "--no-tags", "--depth=1", "https://github.com/microsoft/mxc.git", SDK_REV], 120)
+            run("sdk-fetch", [*git, "fetch", "--no-tags", "--depth=1", "https://github.com/microsoft/mxc.git", sdk_revision], 120)
             run("sdk-checkout", [*git, "checkout", "--quiet", "--detach", "FETCH_HEAD"])
             _, head = run("sdk-head", [*git, "rev-parse", "HEAD"])
             lock = sdk / "src/Cargo.lock"
-            if head != SDK_REV or hashlib.sha256(lock.read_bytes()).hexdigest() != SDK_LOCK_SHA:
+            if head != sdk_revision or hashlib.sha256(lock.read_bytes()).hexdigest() != lock_sha:
                 raise RuntimeError("Fixed SDK commit or original lockfile mismatch")
             cfg = json.loads((root / ".github/cm-ci.json").read_text())
             toolchain = cfg["rust_toolchain"] + "-" + target
             name = "cm_native_psec_child" if process_probe else "cm_native_availability"
             fixture = root / "fixtures/native-loader" / (
                 "windows-psec-child.rs" if process_probe else "windows-isolation-probe.rs")
-            example = sdk / "src/backends/appcontainer/common/examples" / (name + ".rs")
+            example = backend / "examples" / (name + ".rs")
             if example.exists():
                 raise RuntimeError("Private SDK example name already exists upstream")
             example.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(fixture, example)
-            report["sdk"] = {"repository": "microsoft/mxc", "commit": head, "lock_sha256": SDK_LOCK_SHA,
+            report["sdk"] = {"repository": "microsoft/mxc", "commit": head, "lock_sha256": lock_sha,
                 "cargo_config_sha256": hashlib.sha256((sdk / ".cargo/config.toml").read_bytes()).hexdigest(),
                 "example_sha256": hashlib.sha256(fixture.read_bytes()).hexdigest(), "declared_license": "MIT",
                 "toolchain": toolchain, "package": "appcontainer_common", "example": name}
@@ -489,7 +494,7 @@ def main(*, key=KEY):
                     "--example", name, "--target", target, "--target-dir", temp / "target"], 360)
             finally:
                 os.chdir(previous)
-            if hashlib.sha256(lock.read_bytes()).hexdigest() != SDK_LOCK_SHA or \
+            if hashlib.sha256(lock.read_bytes()).hexdigest() != lock_sha or \
                     hashlib.sha256(example.read_bytes()).hexdigest() != report["sdk"]["compiled_example_sha256"]:
                 raise RuntimeError("SDK build changed the pinned lockfile or reviewed example")
             run("sdk-original-tree", [*git, "diff", "--exit-code"])
@@ -509,7 +514,7 @@ def main(*, key=KEY):
                 cached = list(cargo_home.glob("registry/src/*/serde-1.0.228/Cargo.toml"))
                 if len(cached) != 1:
                     raise RuntimeError("Missing unique actual downloaded Cargo cache canary")
-                reads = [root / "crates/cm/src/lib.rs", cached[0], sdk / "src/backends/appcontainer/common/Cargo.toml"]
+                    reads = [root / "crates/cm/src/lib.rs", cached[0], backend / "Cargo.toml"]
                 denied = [Path(os.environ["GITHUB_WORKSPACE"]), sdk, cargo_home,
                     Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"),
                     Path(os.environ["ProgramFiles"]), Path(os.environ["ProgramFiles(x86)"]),
