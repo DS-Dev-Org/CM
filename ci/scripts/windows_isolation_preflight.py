@@ -213,8 +213,7 @@ def consumer_record(text, action):
             or type(value["job"].get("total_processes")) is not int or value["job"]["total_processes"] < 3):
         raise RuntimeError("Actual PSEC consumer did not finish and drain its process tree")
     base = {key: field for key, field in value.items() if key not in ("application", "job")}
-    input_record(json.dumps({**base, "gate": "native-psec-precompiled-input-control", "inherited_handle_count": 0}),
-        cross_volume=True)
+    input_record(json.dumps({**base, "gate": "native-psec-precompiled-input-control", "inherited_handle_count": 0}))
     return value
 
 

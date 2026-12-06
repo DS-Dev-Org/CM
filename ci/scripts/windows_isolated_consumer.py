@@ -7,7 +7,7 @@ import re
 import stat
 import subprocess
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 import ci_progress
 import host
@@ -23,6 +23,27 @@ SYSTEM_FILES_STAGE = "native-isolation-system-files"
 ENUMERATE_FILES_STAGE = "native-isolation-enumerate-files"
 ROOT = Path(__file__).resolve().parents[2]
 VOLUME_LINE = "PSEC volume: "
+
+
+@contextmanager
+def owned_volume_root(drive):
+    with tempfile.TemporaryDirectory(prefix="cm-psec-root-", dir=drive) as directory:
+        root = Path(directory)
+        if root.parent != drive or root.resolve(strict=True) != root:
+            raise RuntimeError("The file fixture requires a direct owned directory on the selected volume")
+        yield root
+
+
+def copy_acl(source, target, cwd):
+    command = (
+        '$acl=Get-Acl -LiteralPath $env:CM_VOLUME_ACL_REFERENCE; '
+        'if (-not $acl.AreAccessRulesCanonical) { throw "Noncanonical reference ACL" }; '
+        '$acl.SetAccessRuleProtection($true,$true); '
+        'Set-Acl -LiteralPath $env:CM_VOLUME_ACL_TARGET -AclObject $acl -ErrorAction Stop'
+    )
+    subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+        cwd=cwd, env={**os.environ, "CM_VOLUME_ACL_REFERENCE": str(source),
+            "CM_VOLUME_ACL_TARGET": str(target)}, timeout=30, check=True)
 
 
 def closed_tree(directory, expected):
@@ -122,9 +143,7 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
             drive = Path(parent.anchor).resolve(strict=True)
             if system_only and drive == Path(runner.anchor):
                 raise RuntimeError("The runner and system volumes are the same on this image")
-            direct = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="cm-psec-root-", dir=drive)))
-            if direct.parent != drive or direct.resolve(strict=True) != direct:
-                raise RuntimeError("The file fixture must own its direct directory on the selected volume")
+            direct = temporary.enter_context(owned_volume_root(drive))
             if system_only:
                 roots = {"system-volume": direct}
             else:
@@ -143,20 +162,12 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
                     if name in ("matched-acl", "readonly-root", "enumerate-root"):
                         if name == "matched-acl":
                             root.mkdir()
-                        copy_acl = (
-                            '$acl=Get-Acl -LiteralPath $env:CM_VOLUME_ACL_REFERENCE; '
-                            'if (-not $acl.AreAccessRulesCanonical) { throw "Noncanonical reference ACL" }; '
-                            '$acl.SetAccessRuleProtection($true,$true); '
-                            'Set-Acl -LiteralPath $env:CM_VOLUME_ACL_TARGET -AclObject $acl -ErrorAction Stop'
-                        )
                         reference = roots["runner-volume"]
                         pairs = [(reference, root)]
                         if name in ("readonly-root", "enumerate-root"):
                             pairs.append((reference / "work/input", sibling))
                         for source, target in pairs:
-                            subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", copy_acl],
-                                cwd=base, env={**env, "CM_VOLUME_ACL_REFERENCE": str(source),
-                                    "CM_VOLUME_ACL_TARGET": str(target)}, timeout=30, check=True)
+                            copy_acl(source, target, base)
                     mode = {"readonly-root": "--volume-root", "enumerate-root": "--volume-enumerate"}.get(
                         name, "--volume-broker")
                     result = subprocess.run([probe, mode, root], cwd=base, env=env, input=b"",
@@ -241,16 +252,19 @@ def main():
             raise RuntimeError("These volume file controls require the original runner filesystem")
         volume_files(stage, runner, None, logs, None)
         return
-    volume = Path(os.environ["CM_PREFLIGHT_RUNTIME_VOLUME"])
-    volume_receipt = host.read(logs / "consumer-volume.json")
-    if (not volume.is_absolute() or volume.parent != volume or volume != Path(volume_receipt["root"])
-            or volume_receipt["filesystem"] != "NTFS"
-            or any(path.drive.casefold() == volume.drive.casefold()
-                for path in (runner, workspace, Path(os.environ["SystemRoot"])))):
-        raise RuntimeError("The consumer filesystem must be its dedicated NTFS volume")
     if stage == VOLUME_FILES_STAGE:
+        volume = Path(os.environ["CM_PREFLIGHT_RUNTIME_VOLUME"])
+        volume_receipt = host.read(logs / "consumer-volume.json")
+        if (not volume.is_absolute() or volume.parent != volume or volume != Path(volume_receipt["root"])
+                or volume_receipt["filesystem"] != "NTFS"
+                or any(path.drive.casefold() == volume.drive.casefold()
+                    for path in (runner, workspace, Path(os.environ["SystemRoot"])))):
+            raise RuntimeError("The attached-volume comparison requires its dedicated NTFS volume")
         volume_files(stage, runner, volume, logs, volume_receipt)
         return
+    if os.environ.get("CM_PREFLIGHT_RUNTIME_VOLUME"):
+        raise RuntimeError("The isolated Host requires its owned directory on the original runner volume")
+    drive = Path(runner.anchor).resolve(strict=True)
     origins = {kind: windows.read_origin(os.environ.get(name)) for kind, name in (
         ("host-build", "CM_PREFLIGHT_HOST_ORIGIN"), ("runtime-support", "CM_PREFLIGHT_RUNTIME_ORIGIN"),
         ("isolation-helper", "CM_PREFLIGHT_ISOLATION_ORIGIN"))}
@@ -263,19 +277,20 @@ def main():
         "runner": {key: os.environ[key] for key in ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion",
             "RUNNER_ENVIRONMENT", "ACTIONS_CACHE_MODE")},
         "source_checkout": False, "host_builds": 0, "mod_builds": 0, "helper_builds": 0, "cache_writes": 0,
-        "platform_enabled": False, "release_ready": False, "volume": volume_receipt}
+        "platform_enabled": False, "release_ready": False,
+        "volume": {"root": str(drive), "directory_access": "psec-enumerate"}}
     try:
-        with windows.host_workspace(report) as base:
+        with windows.host_workspace(report) as base, owned_volume_root(drive) as root:
+            report["runtime_directory"] = str(root)
             bundle, sealed, report["host_job"] = windows.restore(origins["host-build"], base)
             supplement, runtime, report["runtime_job"] = windows.restore(origins["runtime-support"], base, "runtime-support")
             helper, psec, report["helper_job"] = windows.restore(origins["isolation-helper"], base, "isolation-helper")
             os.environ.pop("CM_POLICY_TOKEN", None)
+            copy_acl(base, root, base)
             if (runtime["host_origin"] != origins["host-build"] or runtime["host_id"] != sealed["identity"]["host_build_id"]
                     or psec["image_version"] != os.environ["ImageVersion"]):
                 raise RuntimeError("Runtime support and isolation helper must match the exact Host/image")
             report["host_id"] = runtime["host_id"]
-            root = volume / "consumer"
-            root.mkdir()
             package = root / "runtime"
             support.assemble(supplement / "support", bundle, package, runtime["runtime_files"])
             bridge = root / "terminal/windows-host-tui.exe"
@@ -294,11 +309,10 @@ def main():
                 raise RuntimeError("Independent consumer input PE or runtime inventory changed")
             report["runtime_files"] = fingerprint
             inputs, report["ordinary_input_identities"] = protected_inputs(base, workspace)
-            if any(Path(path).drive.casefold() == volume.drive.casefold() for path in inputs["reads"]):
-                raise RuntimeError("Protected input files must remain on the original runner volume")
-            inputs["cross_volume"] = True
+            if any(Path(path).drive.casefold() != drive.drive.casefold() for path in inputs["reads"]):
+                raise RuntimeError("Protected file and hardlink controls must share the runner volume")
             report["file_controls"] = {"worker_and_harness": "actual", "cache": "disposable_canary",
-                "compilers": "installed_msvc", "hardlink_controls": "cross_volume"}
+                "compilers": "installed_msvc", "hardlink_controls": "same_volume"}
             report["controls"] = isolation.network_controls(
                 lambda label, args, timeout: run_version(label, args, timeout, root=root, logs=logs),
                 probe, root, logs, inputs=inputs, consumer_action="version")
@@ -317,6 +331,8 @@ def main():
         report.update(status="failed", error=repr(error))
         raise
     finally:
+        if "runtime_directory" in report:
+            report["runtime_directory_removed"] = not Path(report["runtime_directory"]).exists()
         host.write(logs / "windows-isolated-consumer.json", report)
 
 

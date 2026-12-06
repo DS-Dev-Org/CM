@@ -265,7 +265,7 @@ jobs:
 
       - name: Prepare a dedicated NTFS volume for the sealed runtime
         id: consumer-volume
-        if: (env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' || env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files') && steps.consumer-harness.outcome == 'success'
+        if: env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files' && steps.consumer-harness.outcome == 'success'
         run: |
           $directory = Join-Path $env:RUNNER_TEMP 'cm-windows-consumer-disk'
           New-Item -ItemType Directory -Path $directory -ErrorAction Stop | Out-Null
@@ -305,7 +305,7 @@ jobs:
           "CM_PREFLIGHT_RUNTIME_VOLUME=$root" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
 
       - name: Run the sealed Host version under PSEC without a source checkout
-        if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' && steps.consumer-volume.outcome == 'success'
+        if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' && steps.consumer-harness.outcome == 'success'
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B "$env:RUNNER_TEMP/cm-windows-consumer-harness/ci/scripts/windows_isolated_consumer.py"

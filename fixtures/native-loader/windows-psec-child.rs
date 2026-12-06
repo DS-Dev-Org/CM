@@ -426,8 +426,8 @@ enum BrokerMode {
 fn broker(root: &Path, mode: BrokerMode) {
     let consumer = mode == BrokerMode::Consumer;
     let network_probe = consumer || mode == BrokerMode::Network;
-    let enumerate = mode == BrokerMode::EnumerateRoot;
-    let root_probe = enumerate || mode == BrokerMode::ReadonlyRoot;
+    let root_probe = matches!(mode, BrokerMode::EnumerateRoot | BrokerMode::ReadonlyRoot);
+    let enumerate = consumer || mode == BrokerMode::EnumerateRoot;
     let volume_probe = root_probe || mode == BrokerMode::Volume;
     let standard_pipes = consumer || volume_probe;
     let exe = std::env::current_exe().unwrap();
@@ -454,7 +454,7 @@ fn broker(root: &Path, mode: BrokerMode) {
     spec.version = SchemaVersionT { major: 1, minor: 0 };
     spec.fs_read_write = Some(vec![text(&work)]);
     spec.fs_read_only = Some(vec![system.clone(), text(exe.parent().unwrap())]);
-    if root_probe {
+    if root_probe || consumer {
         let drive = root.parent().expect("direct owned directory");
         assert!(drive.parent().is_none() && root.file_name().unwrap().to_str().unwrap().starts_with("cm-psec-root-"));
         if enumerate {
@@ -468,17 +468,16 @@ fn broker(root: &Path, mode: BrokerMode) {
         volume_observation(root, "broker", root_probe);
     }
     if consumer {
-        let volume = root.parent().expect("owned consumer volume");
-        assert!(volume.parent().is_none() && root.ends_with("consumer"));
-        assert_eq!(std::env::var_os("CM_PREFLIGHT_RUNTIME_VOLUME").as_deref(), Some(volume.as_os_str()));
+        let runner = std::env::var_os("RUNNER_TEMP").unwrap();
+        assert_eq!(Path::new(&runner).ancestors().last(), root.parent());
+        assert!(std::env::var_os("CM_PREFLIGHT_RUNTIME_VOLUME").is_none());
         for protected in [
             Path::new(&system).to_owned(),
             std::env::var_os("GITHUB_WORKSPACE").unwrap().into(),
             std::env::var_os("RUNNER_TEMP").unwrap().into(),
         ] {
-            assert!(!protected.starts_with(volume));
+            assert!(!protected.starts_with(root));
         }
-        spec.fs_read_write.as_mut().unwrap().extend([text(volume), text(root)]);
         spec.fs_read_only.as_mut().unwrap().extend([text(&root.join("runtime")), text(&root.join("terminal"))]);
     }
     spec.fs_deny = Some(vec![text(&protected)]);
