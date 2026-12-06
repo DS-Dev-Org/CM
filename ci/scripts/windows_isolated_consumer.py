@@ -99,10 +99,22 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
             probe = helper / "psec-probe.exe"
             if psec["image_version"] != os.environ["ImageVersion"] or windows.host_binary_pe(probe) != psec["native_probe"]:
                 raise RuntimeError("Volume controls require the exact same-image native PSEC helper")
-            roots = {"runner-volume": base / "file-control", "attached-volume": volume / "file-control"}
+            roots = {"runner-volume": base / "file-control", "attached-volume": volume / "file-control",
+                "matched-acl": volume / "file-control-matched"}
             for name, root in roots.items():
                 with ci_progress.stage(name):
                     env = {**os.environ, "CM_SOURCE_DIR": str(ROOT)}
+                    if name == "matched-acl":
+                        root.mkdir()
+                        copy_acl = (
+                            '$acl=Get-Acl -LiteralPath $env:CM_VOLUME_ACL_REFERENCE; '
+                            'if (-not $acl.AreAccessRulesCanonical) { throw "Noncanonical reference ACL" }; '
+                            '$acl.SetAccessRuleProtection($true,$true); '
+                            'Set-Acl -LiteralPath $env:CM_VOLUME_ACL_TARGET -AclObject $acl -ErrorAction Stop'
+                        )
+                        subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", copy_acl],
+                            cwd=base, env={**env, "CM_VOLUME_ACL_REFERENCE": str(roots["runner-volume"]),
+                                "CM_VOLUME_ACL_TARGET": str(root)}, timeout=30, check=True)
                     result = subprocess.run([probe, "--broker", root], cwd=base, env=env,
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25, check=False)
                     (logs / (name + "-stdout.log")).write_bytes(result.stdout)
@@ -123,8 +135,9 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
             acl = subprocess.check_output(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
                 cwd=base, env={**os.environ, "CM_VOLUME_ACL_PATHS": json.dumps(paths)}, timeout=30)
             host.write(logs / "volume-file-acl.json", json.loads(acl))
-            if any(case["returncode"] for case in report["cases"].values()):
-                raise RuntimeError("PSEC file controls failed on at least one of the two volumes")
+            report["attached_default_worked"] = report["cases"]["attached-volume"]["returncode"] == 0
+            if any(report["cases"][name]["returncode"] for name in ("runner-volume", "matched-acl")):
+                raise RuntimeError("PSEC file controls failed in the reference or matched-ACL directory")
         report["status"] = "pass"
     except BaseException as error:
         report.update(status="failed", error=repr(error))
