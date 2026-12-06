@@ -274,8 +274,8 @@ def extract(archive, destination, *, kind="host-build"):
         name = row.filename.removesuffix("/") if row.is_dir() else row.filename
         archive_path(name, kind=kind)
         key = name.casefold()
-        kind = (row.external_attr >> 16) & 0o170000
-        if key in seen or kind not in ((0, 0o040000) if row.is_dir() else (0, 0o100000)):
+        file_kind = (row.external_attr >> 16) & 0o170000
+        if key in seen or file_kind not in ((0, 0o040000) if row.is_dir() else (0, 0o100000)):
             raise RuntimeError("Duplicate, aliased or special Host archive member")
         seen.add(key)
         total += row.file_size
