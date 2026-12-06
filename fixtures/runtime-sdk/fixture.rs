@@ -127,7 +127,12 @@ fn state_output(path: &Path) -> std::io::Result<File> {
     const CREATE_ALWAYS: u32 = 2;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
     let (parent, name) = (wide(parent), wide(path));
     // CM has already allocated and checked the protected, owner-only state directory.
     let mut descriptor = [0_u32; 1024];
