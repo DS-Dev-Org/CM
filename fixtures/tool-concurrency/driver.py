@@ -17,7 +17,6 @@ import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci/scripts"))
 import ci_progress
-import mod_manifest
 
 INPUTS = Path("/inputs")
 BINARY = INPUTS / "host/bin/codex"
@@ -46,6 +45,8 @@ def rows(directory):
 
 
 def install(home, *, enabled=True, budget=None, configured=None, code_mode=False, leaf_dir=None):
+    import mod_manifest
+
     sdk = module("runtime-sdk/driver.py")
     sdk.install(home)
     owners = ["lifecycle-audit", "example-tool"]
@@ -494,6 +495,8 @@ def backend_scope():
 
 @ci_progress.case()
 def plug_and_play():
+    import mod_manifest
+
     sdk = module("runtime-sdk/driver.py")
     budget = module("turn-budget/driver.py")
     sha = sdk.core.sha

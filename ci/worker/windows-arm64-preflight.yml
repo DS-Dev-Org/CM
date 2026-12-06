@@ -35,8 +35,9 @@ on:
           - native-host-composition
           - native-state-mods
           - native-host-state
+          - native-host-concurrency
       host_build_origin:
-        description: Exact successful Host origin JSON for reuse, TUI, composition or State
+        description: Exact successful Host origin JSON for reuse or a runtime case
         required: false
         default: ""
         type: string
@@ -51,7 +52,7 @@ on:
         default: ""
         type: string
       mod_build_origin:
-        description: Exact successful independent Mod origin JSON for composition or State
+        description: Exact successful independent Mod origin JSON for a runtime case
         required: false
         default: ""
         type: string
@@ -107,14 +108,14 @@ jobs:
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: |
-          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state')) { throw 'Unknown mechanism stage' }
-          $modStages = @('native-host-composition', 'native-host-state')
+          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency')) { throw 'Unknown mechanism stage' }
+          $modStages = @('native-host-composition', 'native-host-state', 'native-host-concurrency')
           if ($env:CM_PREFLIGHT_STAGE -notin (@('native-host', 'native-host-tui') + $modStages) -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Unexpected Host origin' }
           if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-components') -and $env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Native origin is only valid for native stages' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-host' -and [bool]$env:CM_PREFLIGHT_HOST_ORIGIN -eq [bool]$env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Host requires exactly one qualified origin' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-host-tui' -and -not $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Actual Host TUI requires a sealed Host origin' }
           if ($env:CM_PREFLIGHT_STAGE -notin $modStages -and $env:CM_PREFLIGHT_MOD_ORIGIN) { throw 'Unexpected Mod origin' }
-          if ($env:CM_PREFLIGHT_STAGE -in $modStages -and (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_MOD_ORIGIN)) { throw 'Composition and State require sealed Host and Mod origins' }
+          if ($env:CM_PREFLIGHT_STAGE -in $modStages -and (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_MOD_ORIGIN)) { throw 'Runtime cases require sealed Host and Mod origins' }
           if ($env:CM_PREFLIGHT_HOST_TESTS -and ($env:CM_PREFLIGHT_STAGE -ne 'native-host' -or $env:CM_PREFLIGHT_HOST_ORIGIN)) { throw 'Selected Host tests require a native-host run with native components' }
           python -B .github/scripts/worker_policy.py native-preflight-self-check
           if ($LASTEXITCODE -ne 0) { throw 'Native authority self-check failed' }
@@ -128,7 +129,7 @@ jobs:
           "CM_CI_LOG_DIR=$logs" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           "CM_SOURCE_DIR=$(Join-Path $env:GITHUB_WORKSPACE 'cm-source')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'cm-worker-preflight.json') -Destination (Join-Path $logs 'worker-preflight.json')
-          if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state')) {
+          if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency')) {
             @('GIT_CONFIG_COUNT=3', 'GIT_CONFIG_KEY_0=core.autocrlf', 'GIT_CONFIG_VALUE_0=false',
               'GIT_CONFIG_KEY_1=core.longpaths', 'GIT_CONFIG_VALUE_1=true',
               'GIT_CONFIG_KEY_2=core.hooksPath', 'GIT_CONFIG_VALUE_2=NUL') |
@@ -240,6 +241,12 @@ jobs:
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B cm-source/ci/scripts/windows_host_state.py
+
+      - name: Exercise direct tool concurrency on the sealed ARM64 Host
+        if: env.CM_PREFLIGHT_STAGE == 'native-host-concurrency'
+        env:
+          CM_POLICY_TOKEN: ${{ github.token }}
+        run: python -B cm-source/ci/scripts/windows_host_concurrency.py
 
       - name: Retain the independent Mod packages
         if: env.CM_PREFLIGHT_STAGE == 'native-mods' && steps.native-mods.outcome == 'success'
