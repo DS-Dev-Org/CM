@@ -217,7 +217,7 @@ def consumer_record(text, action):
     return value
 
 
-def network_controls(run, probe, root, logs, *, inputs=None, consumer_action=None):
+def network_controls(run, probe, root, logs, *, inputs=None, consumer_action=None, provider_factory=None):
     response = b"HTTP/1.0 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\ncm-provider-ok"
     events, lock = [], threading.Lock()
     observer = {"status": "running"}
@@ -235,10 +235,21 @@ def network_controls(run, probe, root, logs, *, inputs=None, consumer_action=Non
                 stream.flush()
                 print("PSEC network observer: " + json.dumps(event, sort_keys=True), flush=True)
 
+        def tcp_accept(connection, role):
+            host, port = connection.getsockname()
+            note({"event": "tcp_accept", "listener": role, "local_host": host, "local_port": port})
+
+        def provider_canary(handler):
+            tcp_accept(handler.connection, "provider")
+            if (len(handler.raw_requestline) > 1024 or not handler.raw_requestline.endswith(b"\r\n")
+                    or handler.headers):
+                raise RuntimeError("Invalid bounded provider canary")
+            note({"event": "tcp_request", "listener": "provider", "request": handler.requestline})
+            handler.connection.sendall(response)
+
         class Tcp(socketserver.BaseRequestHandler):
             def handle(self):
-                note({"event": "tcp_accept", "listener": self.server.role,
-                    "local_host": self.request.getsockname()[0], "local_port": self.request.getsockname()[1]})
+                tcp_accept(self.request, self.server.role)
                 self.request.settimeout(1)
                 with self.request.makefile("rb") as source:
                     request = source.readline(1025)
@@ -272,7 +283,9 @@ def network_controls(run, probe, root, logs, *, inputs=None, consumer_action=Non
             with ExitStack() as stack:
                 servers = []
                 for role in ("provider", "outside"):
-                    tcp = stack.enter_context(socketserver.TCPServer(("0.0.0.0", 0), Tcp))
+                    tcp = stack.enter_context(provider_factory(provider_canary)
+                        if provider_factory is not None and role == "provider"
+                        else socketserver.TCPServer(("0.0.0.0", 0), Tcp))
                     tcp.role = role
                     udp = stack.enter_context(socketserver.UDPServer(("0.0.0.0", tcp.server_address[1]), Udp))
                     udp.role = role

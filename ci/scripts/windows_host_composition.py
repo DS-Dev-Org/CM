@@ -77,6 +77,17 @@ def generation(profile, mods, enabled):
     return {"generation": digest, "installed": current["installed"], "enabled": sorted(enabled)}
 
 
+def install_enabled(profile, mods, run):
+    for key, (path, _) in mods.items():
+        run("install-" + key, ["install", path])
+    active = generation(profile, mods, set(mods))
+    (profile / "cm-runtime.toml").write_text('format_version = 2\nenabled = []\n'
+        '[mods."org.example.turn-budget".policy]\nmax_main_samples = 1\n'
+        'session_sources = ["cli"]\nrequest_kinds = ["turn"]\n', encoding="utf-8")
+    run("lock-product-profile", ["lock"])
+    return active
+
+
 def business(label, bridge, cli, profile, directory, env, logs, identity, executable_sha256, selected):
     cases = logs / label
     cases.mkdir()
@@ -92,14 +103,18 @@ def business(label, bridge, cli, profile, directory, env, logs, identity, execut
             thread.start()
             try:
                 with ci_progress.stage(label):
-                    terminal = tui.terminal(bridge, cli, profile, directory, env | {"CM_NATIVE_TRACE": str(native)},
+                    terminal = tui.terminal([bridge, cli, profile], directory, env | {"CM_NATIVE_TRACE": str(native)},
                         cases, requests, requires_review=bool(selected))
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
     finally:
         host.write(cases / "provider.json", {"requests": requests, "errors": errors})
-    trace = tui.core.trace_rows(native)
+    return verify_business(cases, terminal, requests, errors, identity, executable_sha256, selected)
+
+
+def verify_business(cases, terminal, requests, errors, identity, executable_sha256, selected):
+    trace = tui.core.trace_rows(cases / "native.jsonl")
     ready = [row["detail"] for row in trace if row["event"] == "ready"]
     budget = [row["detail"] for row in trace if row["event"] == "sampling-budget-admission"]
     concurrency = [row["detail"] for row in trace if row["event"] == "tool-concurrency-turn"]
@@ -112,11 +127,11 @@ def business(label, bridge, cli, profile, directory, env, logs, identity, execut
             or reviews != (2 if selected else 0)
             or not any(row["event"] == "backend-selected" and row["detail"]["transport"] == "InProcess" for row in trace)
             or trace[-1]["event"] != "stopped"):
-        raise RuntimeError("Actual composition trace differs: " + label)
+        raise RuntimeError("Actual composition trace differs: " + cases.name)
     budget_admitted = any(row.get("mod") == "org.example.turn-budget" for row in budget)
     concurrency_limited = any(row.get("effective") == 1 for row in concurrency)
     if budget_admitted != bool(selected) or concurrency_limited != bool(selected):
-        raise RuntimeError("Runtime budget or concurrency policy differs: " + label)
+        raise RuntimeError("Runtime budget or concurrency policy differs: " + cases.name)
     return {"terminal": terminal, "loaded": sorted(loaded), "sampling_budget_applied": budget_admitted,
         "configured_concurrency_effective": concurrency_limited, "provider_requests": len(requests),
         "reviews_ready": reviews}
@@ -168,13 +183,8 @@ def main():
                 raise RuntimeError("Restored composition Host differs")
             report.update(host_id=identity["host_build_id"], embedded_host_sha256=verified)
             cm = [cli, "cm", "--home", profile]
-            for key, (path, _) in mods.items():
-                run("install-" + key, [*cm, "install", path], 60, cwd=project, env=env)
-            active = report["installed_selection"] = generation(profile, mods, set(mods))
-            (profile / "cm-runtime.toml").write_text('format_version = 2\nenabled = []\n'
-                '[mods."org.example.turn-budget".policy]\nmax_main_samples = 1\n'
-                'session_sources = ["cli"]\nrequest_kinds = ["turn"]\n', encoding="utf-8")
-            run("lock-product-profile", [*cm, "lock"], 60, cwd=project, env=env)
+            active = report["installed_selection"] = install_enabled(profile, mods,
+                lambda label, args: run(label, [*cm, *args], 60, cwd=project, env=env))
 
             bridge = work / "windows-host-tui.exe"
             compiler = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64/cl.exe"

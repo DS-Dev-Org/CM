@@ -40,6 +40,7 @@ on:
           - native-runtime-support
           - native-isolation-helper
           - native-isolated-consumer
+          - native-isolated-host-tui
           - native-isolation-volume-files
           - native-isolation-system-files
           - native-isolation-enumerate-files
@@ -133,14 +134,14 @@ jobs:
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: |
-          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-runtime-support', 'native-isolation-helper', 'native-isolated-consumer', 'native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')) { throw 'Unknown mechanism stage' }
-          $modStages = @('native-host-composition', 'native-host-state', 'native-host-concurrency')
+          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-runtime-support', 'native-isolation-helper', 'native-isolated-consumer', 'native-isolated-host-tui', 'native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')) { throw 'Unknown mechanism stage' }
+          $modStages = @('native-host-composition', 'native-host-state', 'native-host-concurrency', 'native-isolated-host-tui')
           if ($env:CM_PREFLIGHT_STAGE -notin (@('native-host', 'native-host-tui', 'native-runtime-support', 'native-isolated-consumer') + $modStages) -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Unexpected Host origin' }
           if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-components') -and $env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Native origin is only valid for native stages' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-host' -and [bool]$env:CM_PREFLIGHT_HOST_ORIGIN -eq [bool]$env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Host requires exactly one qualified origin' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-host-tui' -and -not $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Actual Host TUI requires a sealed Host origin' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-runtime-support' -and -not $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Runtime support requires a sealed Host origin' }
-          if ($env:CM_PREFLIGHT_STAGE -eq 'native-isolated-consumer') {
+          if ($env:CM_PREFLIGHT_STAGE -in @('native-isolated-consumer', 'native-isolated-host-tui')) {
             if (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_RUNTIME_ORIGIN -or -not $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Isolated consumer requires all three sealed origins' }
           } elseif ($env:CM_PREFLIGHT_STAGE -in @('native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')) {
             if ($env:CM_PREFLIGHT_RUNTIME_ORIGIN -or -not $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Volume file controls require only the sealed isolation helper' }
@@ -161,7 +162,7 @@ jobs:
           $logs = Join-Path $env:RUNNER_TEMP 'cm-windows-arm64-preflight-evidence'
           New-Item -ItemType Directory -Path $logs -ErrorAction Stop | Out-Null
           "CM_CI_LOG_DIR=$logs" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
-          if ($env:CM_PREFLIGHT_STAGE -notin @('native-isolated-consumer', 'native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')) {
+          if ($env:CM_PREFLIGHT_STAGE -notin @('native-isolated-consumer', 'native-isolated-host-tui', 'native-isolation-volume-files', 'native-isolation-system-files', 'native-isolation-enumerate-files')) {
             "CM_SOURCE_DIR=$(Join-Path $env:GITHUB_WORKSPACE 'cm-source')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           }
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'cm-worker-preflight.json') -Destination (Join-Path $logs 'worker-preflight.json')
@@ -174,7 +175,7 @@ jobs:
 
       - name: Checkout verified CM source
         id: source
-        if: env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-system-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-enumerate-files'
+        if: env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolated-host-tui' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-system-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-enumerate-files'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: DSLZL/CM
@@ -192,7 +193,7 @@ jobs:
         run: python -B cm-source/ci/scripts/windows_arm64_preflight.py
 
       - name: Select installed native ARM64 MSVC and Windows SDK
-        if: env.CM_PREFLIGHT_STAGE != 'isolation-surface' && env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-system-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-enumerate-files'
+        if: env.CM_PREFLIGHT_STAGE != 'isolation-surface' && env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolated-host-tui' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-system-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-enumerate-files'
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
@@ -248,7 +249,7 @@ jobs:
 
       - name: Load only the pinned consumer harness from the reviewed source
         id: consumer-harness
-        if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' || env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files' || env.CM_PREFLIGHT_STAGE == 'native-isolation-system-files' || env.CM_PREFLIGHT_STAGE == 'native-isolation-enumerate-files'
+        if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' || env.CM_PREFLIGHT_STAGE == 'native-isolated-host-tui' || env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files' || env.CM_PREFLIGHT_STAGE == 'native-isolation-system-files' || env.CM_PREFLIGHT_STAGE == 'native-isolation-enumerate-files'
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: |
@@ -257,6 +258,7 @@ jobs:
           $names = @('ci_progress', 'cm_platforms', 'host', 'linux_arm64_preflight', 'linux_ci', 'record_run',
             'windows_host_preflight', 'windows_host_tui', 'windows_isolated_consumer', 'windows_isolation_preflight',
             'windows_native_inputs', 'windows_runtime_preflight', 'windows_runtime_support', 'windows_x64_preflight', 'worker_policy')
+          if ($env:CM_PREFLIGHT_STAGE -eq 'native-isolated-host-tui') { $names += @('windows_host_composition', 'windows_mod_author') }
           $paths = @('.github/cm-platforms.json', 'fixtures/native-loader/core_acceptance.py') +
             @($names | ForEach-Object { 'ci/scripts/' + $_ + '.py' })
           $headers = @{ Authorization = "Bearer $env:CM_POLICY_TOKEN"; Accept = 'application/vnd.github+json' }
@@ -316,8 +318,8 @@ jobs:
             ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $env:CM_CI_LOG_DIR 'consumer-volume.json') -Encoding utf8
           "CM_PREFLIGHT_RUNTIME_VOLUME=$root" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
 
-      - name: Run the sealed Host version under PSEC without a source checkout
-        if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' && steps.consumer-harness.outcome == 'success'
+      - name: Exercise the selected sealed workload under PSEC without a source checkout
+        if: (env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' || env.CM_PREFLIGHT_STAGE == 'native-isolated-host-tui') && steps.consumer-harness.outcome == 'success'
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B "$env:RUNNER_TEMP/cm-windows-consumer-harness/ci/scripts/windows_isolated_consumer.py"

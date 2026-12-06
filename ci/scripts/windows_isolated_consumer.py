@@ -7,17 +7,19 @@ import re
 import stat
 import subprocess
 import tempfile
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, chdir, contextmanager
 
 import ci_progress
 import host
 import record_run
 import windows_host_preflight as windows
+import windows_host_tui as tui
 import windows_isolation_preflight as isolation
 import windows_runtime_support as support
 from windows_x64_preflight import authority
 
 STAGE = "native-isolated-consumer"
+TUI_STAGE = "native-isolated-host-tui"
 VOLUME_FILES_STAGE = "native-isolation-volume-files"
 SYSTEM_FILES_STAGE = "native-isolation-system-files"
 ENUMERATE_FILES_STAGE = "native-isolation-enumerate-files"
@@ -108,10 +110,60 @@ def run_version(label, args, timeout, *, root, logs, ordinary=False):
             raise RuntimeError(f"{name} did not report its managed version with a normal exit")
         if ordinary:
             return result.returncode, result.stdout.decode("utf-8").strip()
+    return result.returncode, broker_evidence(root)
+
+
+def broker_evidence(root):
     evidence = root / "work/psec-broker.json"
     if not 0 < evidence.stat().st_size <= 8192:
         raise RuntimeError("Unexpected PSEC broker evidence size")
-    return result.returncode, evidence.read_text(encoding="utf-8")
+    return evidence.read_text(encoding="utf-8")
+
+
+def run_tui(probe, root, logs, inputs, executable, identity, mod_directory, mod_receipt):
+    import windows_host_composition as composition
+
+    mods = composition.mod_packages(mod_directory, mod_receipt)
+    cases = logs / "isolated-tui"
+    cases.mkdir()
+    work = root / "work"
+    profile, project, trace = work / "profile", work / "project", work / "native.jsonl"
+    requests, errors = [], []
+    terminal, installed = None, None
+
+    def run(label, args, _timeout):
+        nonlocal terminal, installed
+        project.mkdir()
+        env = tui.child_environment(work, profile)
+
+        def install(name, command):
+            values = [str(arg) for arg in (executable, "cm", "--home", profile, *command)]
+            if ci_progress.run(cases, name, values, 60, env=env).returncode:
+                raise RuntimeError(name + " failed; see " + name + ".log")
+
+        with chdir(project):
+            installed = composition.install_enabled(profile, mods, install)
+        port = host.read(root / "network.json")["provider_port"]
+        (profile / "config.toml").write_text(
+            tui.configuration(project, f"http://127.0.0.1:{port}") + "tool_concurrency=1\n", encoding="utf-8")
+        with ci_progress.stage(label):
+            terminal = tui.terminal(args, work, env | {"CM_NATIVE_TRACE": str(trace)},
+                cases, requests, requires_review=True)
+        evidence = broker_evidence(root)
+        (cases / "psec-broker.json").write_text(evidence, encoding="utf-8")
+        return 0, evidence
+
+    try:
+        controls = isolation.network_controls(run, probe, root, logs, inputs=inputs, consumer_action="tui",
+            provider_factory=lambda canary: tui.provider(requests, errors, bind="0.0.0.0", canary=canary))
+    finally:
+        host.write(cases / "provider.json", {"requests": requests, "errors": errors})
+        if trace.is_file() and 0 < trace.stat().st_size <= 4 * 1024 * 1024:
+            (cases / trace.name).write_bytes(trace.read_bytes())
+    result = composition.verify_business(cases, terminal, requests, errors, identity, host.sha(executable), set(mods))
+    if composition.generation(profile, mods, set(mods)) != installed:
+        raise RuntimeError("PSEC interaction changed the installed Mod selection or payload")
+    return {"controls": controls, "installed_selection": installed, "isolated_provider_tui": result}
 
 
 def volume_observations(stderr, root):
@@ -249,7 +301,7 @@ def main():
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     stage = os.environ["CM_PREFLIGHT_STAGE"]
-    if (stage not in (STAGE, VOLUME_FILES_STAGE, SYSTEM_FILES_STAGE, ENUMERATE_FILES_STAGE)
+    if (stage not in (STAGE, TUI_STAGE, VOLUME_FILES_STAGE, SYSTEM_FILES_STAGE, ENUMERATE_FILES_STAGE)
             or os.environ.get("CM_SOURCE_DIR") is not None
             or (workspace / "cm-source").exists() or ROOT != runner / "cm-windows-consumer-harness"
             or not logs.is_relative_to(runner)):
@@ -275,9 +327,12 @@ def main():
     origins = {kind: windows.read_origin(os.environ.get(name)) for kind, name in (
         ("host-build", "CM_PREFLIGHT_HOST_ORIGIN"), ("runtime-support", "CM_PREFLIGHT_RUNTIME_ORIGIN"),
         ("isolation-helper", "CM_PREFLIGHT_ISOLATION_ORIGIN"))}
+    interactive = stage == TUI_STAGE
+    if interactive:
+        origins["product-mods"] = windows.read_origin(os.environ.get("CM_PREFLIGHT_MOD_ORIGIN"))
     if not all(origins.values()):
-        raise RuntimeError("The PSEC consumer requires the three explicitly reviewed runtime origins")
-    report = {"schema_version": 1, "status": "running", "stage": STAGE, "origins": origins,
+        raise RuntimeError("The PSEC consumer requires the explicitly reviewed runtime and selected Mod origins")
+    report = {"schema_version": 1, "status": "running", "stage": stage, "origins": origins,
         "source_sha": os.environ["CM_SOURCE_SHA"], "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"],
         "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
         "request_id": os.environ["CM_REQUEST_ID"], "job": os.environ["GITHUB_JOB"], "target": windows.TARGET,
@@ -292,6 +347,9 @@ def main():
             bundle, sealed, report["host_job"] = windows.restore(origins["host-build"], base)
             supplement, runtime, report["runtime_job"] = windows.restore(origins["runtime-support"], base, "runtime-support")
             helper, psec, report["helper_job"] = windows.restore(origins["isolation-helper"], base, "isolation-helper")
+            if interactive:
+                mod_directory, mod_receipt, report["mod_job"] = windows.restore(
+                    origins["product-mods"], base, "product-mods")
             os.environ.pop("CM_POLICY_TOKEN", None)
             copy_acl(base, root, base)
             if (runtime["host_origin"] != origins["host-build"] or runtime["host_id"] != sealed["identity"]["host_build_id"]
@@ -327,13 +385,17 @@ def main():
                 raise RuntimeError("Protected file and hardlink controls must share the runner volume")
             report["file_controls"] = {"worker_and_harness": "actual", "cache": "disposable_canary",
                 "compilers": "installed_msvc", "hardlink_controls": "same_volume"}
-            _, report["ordinary_version"] = run_version("ordinary-managed-version",
-                [probe, "--ordinary-version", root], 45, root=root, logs=logs, ordinary=True)
-            report["controls"] = isolation.network_controls(
-                lambda label, args, timeout: run_version(label, args, timeout, root=root, logs=logs),
-                probe, root, logs, inputs=inputs, consumer_action="version")
+            if interactive:
+                report.update(run_tui(probe, root, logs, inputs, executable, sealed["identity"], mod_directory, mod_receipt))
+            else:
+                _, report["ordinary_version"] = run_version("ordinary-managed-version",
+                    [probe, "--ordinary-version", root], 45, root=root, logs=logs, ordinary=True)
+                report["controls"] = isolation.network_controls(
+                    lambda label, args, timeout: run_version(label, args, timeout, root=root, logs=logs),
+                    probe, root, logs, inputs=inputs, consumer_action="version")
+                report.update(managed_version=True, isolated_provider_tui="not_run")
             snapshots = root / "work/temp/cm-snapshots"
-            if (report["controls"]["job"]["total_processes"] < 4
+            if (report["controls"]["job"]["total_processes"] < (5 if interactive else 4)
                     or (snapshots.is_dir() and any(snapshots.iterdir()))
                     or any(host.sha(Path(row["path"])) != row["sha256"] for row in report["ordinary_input_identities"])
                     or any(host.sha(root / row["path"]) != row["sha256"] for row in fingerprint)):
@@ -342,7 +404,7 @@ def main():
                 closed_tree(path, [relative.relative_to(path).as_posix()
                     for name in expected if (relative := root / name).is_relative_to(path)])
             report.update(snapshot_cleanup=True, protected_inputs_unchanged=True, frozen_runtime_unchanged=True)
-        report.update(status="pass", managed_version=True, isolated_provider_tui="not_run")
+        report["status"] = "pass"
     except BaseException as error:
         report.update(status="failed", error=repr(error))
         raise

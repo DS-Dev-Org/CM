@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -139,17 +140,29 @@ def request_kind(data):
     return "unexpected"
 
 
-def provider(requests, errors):
+def provider(requests, errors, *, bind="127.0.0.1", canary=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, *_args):
             pass
 
+        def do_GET(self):
+            if canary is None:
+                self.send_error(501)
+                return
+            try:
+                canary(self)
+            except Exception as error:
+                errors.append(repr(error))
+            finally:
+                self.close_connection = True
+
         def do_POST(self):
             try:
                 self.connection.settimeout(10)
-                if self.path != "/v1/responses" or not 0 < int(self.headers["Content-Length"]) <= 2 ** 21:
+                if (self.client_address[0] != "127.0.0.1" or self.path != "/v1/responses"
+                        or not 0 < int(self.headers["Content-Length"]) <= 2 ** 21):
                     raise RuntimeError("Unexpected local TUI provider request")
                 data = core.decode_request(self)
                 kind = request_kind(data)
@@ -183,7 +196,7 @@ def provider(requests, errors):
             finally:
                 self.close_connection = True
 
-    return http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    return http.server.ThreadingHTTPServer((bind, 0), Handler)
 
 
 def visible(output, expected):
@@ -192,7 +205,7 @@ def visible(output, expected):
     return re.sub(rb"\s+", b"", expected.encode()) in re.sub(rb"\s+", b"", text)
 
 
-def terminal(bridge, cli, profile, directory, env, logs, requests, *, requires_review=False):
+def terminal(command, directory, env, logs, requests, *, requires_review=False):
     output, diagnostics = bytearray(), bytearray()
     overflow = threading.Event()
 
@@ -203,7 +216,7 @@ def terminal(bridge, cli, profile, directory, env, logs, requests, *, requires_r
             else:
                 destination.extend(block)
 
-    with subprocess.Popen([bridge, cli, profile], cwd=directory, env=env, stdin=subprocess.PIPE,
+    with subprocess.Popen(command, cwd=directory, env=env, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         threads = [threading.Thread(target=drain, args=(pipe, data, bound), daemon=True) for pipe, data, bound in
             ((process.stdout, output, MAX_OUTPUT), (process.stderr, diagnostics, 16384))]
@@ -386,7 +399,7 @@ def main():
                 thread.start()
                 try:
                     with ci_progress.stage("actual-host-tui"):
-                        report["terminal"] = terminal(bridge, cli, profile, directory,
+                        report["terminal"] = terminal([bridge, cli, profile], directory,
                             env | {"CM_NATIVE_TRACE": str(trace)}, logs, requests)
                 finally:
                     server.shutdown()
@@ -434,6 +447,25 @@ def self_check():
     assert request_kind(data) == "title"
     part["text"] = "/quit"
     assert request_kind(data) == "unexpected"
+
+    seen, errors = [], []
+    response = b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+    def canary(handler):
+        seen.append(handler.raw_requestline)
+        handler.connection.sendall(response)
+
+    with provider([], errors, canary=canary) as server:
+        server.timeout = 3
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        line = b"GET /control HTTP/1.0\r\n"
+        with socket.create_connection(server.server_address, timeout=3) as client:
+            client.sendall(line + b"\r\n")
+            with client.makefile("rb") as reply:
+                assert reply.read(len(response) + 1) == response
+        thread.join(timeout=3)
+    assert seen == [line] and not errors and not thread.is_alive()
 
 
 if __name__ == "__main__":
