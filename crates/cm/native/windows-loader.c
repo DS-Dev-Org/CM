@@ -12,6 +12,26 @@
 
 static void cm_windows_snapshot_discard(const CmWindowsPin *pin);
 
+static int cm_windows_final_name_matches(const CmWindowsPin *p) {
+    wchar_t final[4096];
+    DWORD length = GetFinalPathNameByHandleW(p->file, final, 4096, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (length) {
+        return length < 4096 && !wcsncmp(final, L"\\\\?\\", 4) && !_wcsicmp(final + 4, p->path);
+    }
+    if (GetLastError() != ERROR_ACCESS_DENIED) return 0;
+
+    /* PSEC can deny the DOS lookup. Bind the normalized NT name to the retained drive root. */
+    wchar_t volume[4096];
+    HANDLE root = p->count ? p->parents[0] : p->file;
+    DWORD prefix = GetFinalPathNameByHandleW(root, volume, 4096, FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+    if (prefix < 2 || prefix >= 4096) return 0;
+    length = GetFinalPathNameByHandleW(p->file, final, 4096, FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+    if (!length || length >= 4096) return 0;
+    if (!p->count) return !p->path[3] && !_wcsicmp(final, volume);
+    if (volume[prefix - 1] == L'\\') --prefix;
+    return length > prefix && !_wcsnicmp(final, volume, prefix) && !_wcsicmp(final + prefix, p->path + 2);
+}
+
 static int cm_windows_pin_limit(CmWindowsPin *p, const wchar_t *name, size_t limit) {
     ZeroMemory(p, sizeof(*p));
     p->file = INVALID_HANDLE_VALUE;
@@ -48,10 +68,7 @@ static int cm_windows_pin_limit(CmWindowsPin *p, const wchar_t *name, size_t lim
         || p->size.QuadPart < 1 || p->size.QuadPart > (LONGLONG)limit) {
         SetLastError(ERROR_INVALID_DATA); return 0;
     }
-    wchar_t final[4096];
-    length = GetFinalPathNameByHandleW(p->file, final, 4096, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (!length || length >= 4096 || wcsncmp(final, L"\\\\?\\", 4)
-        || _wcsicmp(final + 4, p->path)) { SetLastError(ERROR_INVALID_NAME); return 0; }
+    if (!cm_windows_final_name_matches(p)) { SetLastError(ERROR_INVALID_NAME); return 0; }
     return 1;
 }
 
@@ -278,16 +295,12 @@ int cm_windows_file_information(const CmWindowsPin *p, CmWindowsFileInformation 
 
 static CmWindowsPin *cm_windows_input_finish(CmWindowsPin *p, int directory, int created) {
     CmWindowsFileInformation info;
-    wchar_t final[4096];
-    DWORD length;
     if (!cm_windows_file_information(p, &info)) goto failed;
     if ((directory >= 0 && !!(info.attributes & FILE_ATTRIBUTE_DIRECTORY) != !!directory)
         || (!(info.attributes & FILE_ATTRIBUTE_DIRECTORY) && info.links != 1)) {
         SetLastError(ERROR_INVALID_DATA); goto failed;
     }
-    length = GetFinalPathNameByHandleW(p->file, final, 4096, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (!length || length >= 4096 || wcsncmp(final, L"\\\\?\\", 4)
-        || _wcsicmp(final + 4, p->path)) {
+    if (!cm_windows_final_name_matches(p)) {
         SetLastError(ERROR_INVALID_NAME); goto failed;
     }
     return p;

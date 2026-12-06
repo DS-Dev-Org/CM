@@ -51,6 +51,22 @@ static void path_checks(const wchar_t *name) {
            none_matches, root_error, nt_error, nt_matches);
 }
 
+static DWORD file_pin_probe(const wchar_t *parent) {
+    wchar_t path[4096];
+    if (swprintf_s(path, 4096, L"%ls\\cm-profile-pin-probe", parent) < 0) return ERROR_BUFFER_OVERFLOW;
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError();
+    DWORD written = 0;
+    DWORD error = WriteFile(file, "x", 1, &written, NULL) ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(file);
+    if (error) return error;
+    if (written != 1) return ERROR_WRITE_FAULT;
+    CmWindowsPin pin;
+    error = cm_windows_pin(&pin, path) ? ERROR_SUCCESS : GetLastError();
+    cm_windows_unpin(&pin);
+    return error;
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc != 2) return 2;
     const wchar_t *leaf = wcsrchr(argv[1], L'\\');
@@ -64,6 +80,16 @@ int wmain(int argc, wchar_t **argv) {
         printf("\"parent_open_error\":%lu}\n", GetLastError());
         return 0;
     }
+    size_t last = wcslen(parent->path) - 1;
+    wchar_t saved = parent->path[last];
+    parent->path[last] = saved == L'x' ? L'y' : L'x';
+    int wrong_name_rejected = !cm_windows_final_name_matches(parent);
+    parent->path[last] = saved;
+    HANDLE drive = parent->parents[0];
+    parent->parents[0] = parent->file;
+    int wrong_root_rejected = !cm_windows_final_name_matches(parent);
+    parent->parents[0] = drive;
+    DWORD file_pin_error = file_pin_probe(argv[1]);
     DWORD storage_error = cm_windows_storage_directory(parent) ? ERROR_SUCCESS : GetLastError();
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
     int system_module = ntdll && cm_windows_system_module(ntdll);
@@ -75,8 +101,10 @@ int wmain(int argc, wchar_t **argv) {
     int sync_attempted = directory != NULL;
     if (directory && !cm_windows_directory_sync(parent, 0)) sync_error = GetLastError();
     printf("\"parent_open_error\":0,\"storage_error\":%lu,\"system_module\":%d,"
+           "\"file_pin_error\":%lu,\"wrong_name_rejected\":%d,\"wrong_root_rejected\":%d,"
            "\"created\":%d,\"create_error\":%lu,\"sync_attempted\":%d,\"sync_error\":%lu}\n",
-           storage_error, system_module, created, create_error, sync_attempted, sync_error);
+           storage_error, system_module, file_pin_error, wrong_name_rejected, wrong_root_rejected,
+           created, create_error, sync_attempted, sync_error);
     if (directory) cm_windows_pin_free(directory);
     cm_windows_pin_free(parent);
     return 0;
