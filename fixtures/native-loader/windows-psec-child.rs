@@ -248,8 +248,14 @@ fn token_observation() -> Value {
             GetTokenInformation(token, class, Some((&raw mut value).cast()), std::mem::size_of::<u32>() as u32, &mut size)
         } {
             Ok(()) => {
-                assert_eq!(size as usize, std::mem::size_of::<u32>());
-                json!({"value": value, "hresult": 0})
+                if class == TokenHasRestrictions {
+                    // This class writes one BOOLEAN to DWORD-aligned storage.
+                    assert_eq!(size, 1, "TokenHasRestrictions payload size");
+                    value = u32::from(value.to_ne_bytes()[0]);
+                } else {
+                    assert_eq!(size as usize, std::mem::size_of::<u32>(), "token class {}", class.0);
+                }
+                json!({"value": value, "hresult": 0, "returned_bytes": size})
             }
             Err(error) => json!({"value": null, "hresult": error.code().0}),
         }
