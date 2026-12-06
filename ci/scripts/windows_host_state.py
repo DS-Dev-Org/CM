@@ -186,7 +186,7 @@ def main():
             action("state-replace-incompatible", "replace", STATE_OWNER, variants["v2"][0], "--from", new_object,
                 error="state_compatibility")
             action("state-rollback-unknown-checkpoint", "rollback", initial["generation"], "--restore", "0" * 64,
-                error="state_checkpoint")
+                error="state_ownership")
             rollback = action("state-rollback", "rollback", initial["generation"], "--restore", saved)
             restored = selected("restored", "v1")
             recovered = state_file("state-path-restored", 1)
