@@ -139,7 +139,7 @@ static void publication_probe(const CmWindowsPin *directory) {
         return;
     }
     CmWindowsPin *entry = cm_windows_child_open(directory, source, 0);
-    CmWindowsFileInformation before;
+    CmWindowsFileInformation before = {0};
     int known = entry && cm_windows_file_information(entry, &before);
     DWORD identity_error = known ? ERROR_SUCCESS : GetLastError();
     if (entry) cm_windows_pin_free(entry);
