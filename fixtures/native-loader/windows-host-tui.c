@@ -65,7 +65,7 @@ int wmain(int argc, wchar_t **argv) {
     HPCON console = NULL;
     Drain drain = {0};
     COORD initial = {96, 28}, resized = {120, 40};
-    DWORD code = STILL_ACTIVE, path_size = 4096;
+    DWORD code = STILL_ACTIVE, path_size = 4096, launch_error = ERROR_SUCCESS;
     USHORT process_machine = 0, native_machine = 0;
     SIZE_T attribute_size = 0;
     BOOL attributes = FALSE, assigned = FALSE, did_resize = FALSE, ok = FALSE;
@@ -93,16 +93,26 @@ int wmain(int argc, wchar_t **argv) {
     job = CreateJobObjectW(NULL, NULL);
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) goto done;
-    phase = "launch";
+    phase = "launch-create";
     if (!CreateProcessW(argv[1], command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
         NULL, NULL, &startup.StartupInfo, &child)) goto done;
+    phase = "launch-job";
     if (!AssignProcessToJobObject(job, child.hProcess)) goto done;
     assigned = TRUE;
-    if (!QueryFullProcessImageNameW(child.hProcess, 0, image, &path_size)
-        || CompareStringOrdinal(image, -1, argv[1], -1, TRUE) != CSTR_EQUAL
-        || !IsWow64Process2(child.hProcess, &process_machine, &native_machine)
-        || process_machine != IMAGE_FILE_MACHINE_UNKNOWN || native_machine != IMAGE_FILE_MACHINE_ARM64
-        || ResumeThread(child.hThread) == (DWORD)-1) goto done;
+    phase = "launch-image";
+    if (!QueryFullProcessImageNameW(child.hProcess, 0, image, &path_size)) goto done;
+    if (CompareStringOrdinal(image, -1, argv[1], -1, TRUE) != CSTR_EQUAL) {
+        SetLastError(ERROR_INVALID_NAME);
+        goto done;
+    }
+    phase = "launch-machine";
+    if (!IsWow64Process2(child.hProcess, &process_machine, &native_machine)) goto done;
+    if (process_machine != IMAGE_FILE_MACHINE_UNKNOWN || native_machine != IMAGE_FILE_MACHINE_ARM64) {
+        SetLastError(ERROR_BAD_EXE_FORMAT);
+        goto done;
+    }
+    phase = "launch-resume";
+    if (ResumeThread(child.hThread) == (DWORD)-1) goto done;
     phase = "input";
     char line[1027];
     while (fgets(line, (int)sizeof(line), stdin)) {
@@ -125,6 +135,7 @@ int wmain(int argc, wchar_t **argv) {
     phase = "drain";
     ok = TRUE;
 done:
+    if (!ok && !strncmp(phase, "launch-", 7)) launch_error = GetLastError();
     if (!ok && child.hProcess) {
         GetExitCodeProcess(child.hProcess, &code);
         if (assigned) TerminateJobObject(job, 2);
@@ -148,10 +159,10 @@ done:
     if (attributes) DeleteProcThreadAttributeList(startup.lpAttributeList);
     free(startup.lpAttributeList);
     ok = ok && drain.error == ERROR_BROKEN_PIPE && drain.bytes > 0;
-    fprintf(stderr, "{\"status\":\"%s\",\"phase\":\"%s\",\"root_pid\":%lu,\"native_machine\":%u,"
+    fprintf(stderr, "{\"status\":\"%s\",\"phase\":\"%s\",\"root_pid\":%lu,\"native_machine\":%u,\"launch_error\":%lu,"
         "\"initial_columns\":96,\"initial_rows\":28,\"resize_applied\":%s,\"resized_columns\":120,\"resized_rows\":40,"
         "\"child_exit_code\":%lu,\"active_processes\":%lu,\"total_processes\":%lu,\"output_bytes\":%lu,\"drain_error\":%lu}\n",
-        ok ? "pass" : "failed", phase, child.dwProcessId, (unsigned int)native_machine, did_resize ? "true" : "false",
+        ok ? "pass" : "failed", phase, child.dwProcessId, (unsigned int)native_machine, launch_error, did_resize ? "true" : "false",
         code, accounting.ActiveProcesses, accounting.TotalProcesses, drain.bytes, drain.error);
     return ok ? 0 : 2;
 }
