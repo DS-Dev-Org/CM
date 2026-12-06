@@ -40,6 +40,7 @@ on:
           - native-isolation-helper
           - native-isolated-consumer
           - native-isolation-volume-files
+          - native-isolation-system-files
       host_build_origin:
         description: Exact successful Host origin JSON for reuse, assembly or a runtime case
         required: false
@@ -124,7 +125,7 @@ jobs:
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: |
-          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-runtime-support', 'native-isolation-helper', 'native-isolated-consumer', 'native-isolation-volume-files')) { throw 'Unknown mechanism stage' }
+          if ($env:CM_PREFLIGHT_STAGE -notin @('isolation-surface', 'isolation-availability', 'loader-terminal', 'isolation-process', 'isolation-network', 'isolation-inputs', 'native-inputs', 'v8-link', 'native-protocol', 'native-pe', 'runtime-library', 'native-host', 'native-host-tui', 'native-components', 'native-mods', 'native-host-composition', 'native-state-mods', 'native-host-state', 'native-host-concurrency', 'native-runtime-support', 'native-isolation-helper', 'native-isolated-consumer', 'native-isolation-volume-files', 'native-isolation-system-files')) { throw 'Unknown mechanism stage' }
           $modStages = @('native-host-composition', 'native-host-state', 'native-host-concurrency')
           if ($env:CM_PREFLIGHT_STAGE -notin (@('native-host', 'native-host-tui', 'native-runtime-support', 'native-isolated-consumer') + $modStages) -and $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Unexpected Host origin' }
           if ($env:CM_PREFLIGHT_STAGE -notin @('native-host', 'native-components') -and $env:CM_PREFLIGHT_NATIVE_ORIGIN) { throw 'Native origin is only valid for native stages' }
@@ -133,7 +134,7 @@ jobs:
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-runtime-support' -and -not $env:CM_PREFLIGHT_HOST_ORIGIN) { throw 'Runtime support requires a sealed Host origin' }
           if ($env:CM_PREFLIGHT_STAGE -eq 'native-isolated-consumer') {
             if (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_RUNTIME_ORIGIN -or -not $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Isolated consumer requires all three sealed origins' }
-          } elseif ($env:CM_PREFLIGHT_STAGE -eq 'native-isolation-volume-files') {
+          } elseif ($env:CM_PREFLIGHT_STAGE -in @('native-isolation-volume-files', 'native-isolation-system-files')) {
             if ($env:CM_PREFLIGHT_RUNTIME_ORIGIN -or -not $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Volume file controls require only the sealed isolation helper' }
           } elseif ($env:CM_PREFLIGHT_RUNTIME_ORIGIN -or $env:CM_PREFLIGHT_ISOLATION_ORIGIN) { throw 'Unexpected isolated consumer origins' }
           if ($env:CM_PREFLIGHT_STAGE -notin $modStages -and $env:CM_PREFLIGHT_MOD_ORIGIN) { throw 'Unexpected Mod origin' }
@@ -149,7 +150,7 @@ jobs:
           $logs = Join-Path $env:RUNNER_TEMP 'cm-windows-arm64-preflight-evidence'
           New-Item -ItemType Directory -Path $logs -ErrorAction Stop | Out-Null
           "CM_CI_LOG_DIR=$logs" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
-          if ($env:CM_PREFLIGHT_STAGE -notin @('native-isolated-consumer', 'native-isolation-volume-files')) {
+          if ($env:CM_PREFLIGHT_STAGE -notin @('native-isolated-consumer', 'native-isolation-volume-files', 'native-isolation-system-files')) {
             "CM_SOURCE_DIR=$(Join-Path $env:GITHUB_WORKSPACE 'cm-source')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           }
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'cm-worker-preflight.json') -Destination (Join-Path $logs 'worker-preflight.json')
@@ -162,7 +163,7 @@ jobs:
 
       - name: Checkout verified CM source
         id: source
-        if: env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files'
+        if: env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-system-files'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: DSLZL/CM
@@ -180,7 +181,7 @@ jobs:
         run: python -B cm-source/ci/scripts/windows_arm64_preflight.py
 
       - name: Select installed native ARM64 MSVC and Windows SDK
-        if: env.CM_PREFLIGHT_STAGE != 'isolation-surface' && env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files'
+        if: env.CM_PREFLIGHT_STAGE != 'isolation-surface' && env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer' && env.CM_PREFLIGHT_STAGE != 'native-isolation-volume-files' && env.CM_PREFLIGHT_STAGE != 'native-isolation-system-files'
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
@@ -234,7 +235,7 @@ jobs:
 
       - name: Load only the pinned consumer harness from the reviewed source
         id: consumer-harness
-        if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' || env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files'
+        if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' || env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files' || env.CM_PREFLIGHT_STAGE == 'native-isolation-system-files'
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: |
@@ -308,8 +309,8 @@ jobs:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B "$env:RUNNER_TEMP/cm-windows-consumer-harness/ci/scripts/windows_isolated_consumer.py"
 
-      - name: Compare PSEC file controls on the runner and attached volumes
-        if: env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files' && steps.consumer-volume.outcome == 'success'
+      - name: Run the selected PSEC volume file controls
+        if: (env.CM_PREFLIGHT_STAGE == 'native-isolation-volume-files' && steps.consumer-volume.outcome == 'success') || (env.CM_PREFLIGHT_STAGE == 'native-isolation-system-files' && steps.consumer-harness.outcome == 'success')
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B "$env:RUNNER_TEMP/cm-windows-consumer-harness/ci/scripts/windows_isolated_consumer.py"

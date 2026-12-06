@@ -19,6 +19,7 @@ from windows_x64_preflight import authority
 
 STAGE = "native-isolated-consumer"
 VOLUME_FILES_STAGE = "native-isolation-volume-files"
+SYSTEM_FILES_STAGE = "native-isolation-system-files"
 ROOT = Path(__file__).resolve().parents[2]
 VOLUME_LINE = "PSEC volume: "
 
@@ -114,20 +115,27 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
             probe = helper / "psec-probe.exe"
             if psec["image_version"] != os.environ["ImageVersion"] or windows.host_binary_pe(probe) != psec["native_probe"]:
                 raise RuntimeError("Volume controls require the exact same-image native PSEC helper")
-            drive = Path(runner.anchor).resolve(strict=True)
+            system_only = stage == SYSTEM_FILES_STAGE
+            parent = Path(os.environ["SystemRoot"]).resolve(strict=True) if system_only else runner
+            drive = Path(parent.anchor).resolve(strict=True)
+            if system_only and drive == Path(runner.anchor):
+                raise RuntimeError("The runner and system volumes are the same on this image")
             direct = Path(temporary.enter_context(tempfile.TemporaryDirectory(prefix="cm-psec-root-", dir=drive)))
             if direct.parent != drive or direct.resolve(strict=True) != direct:
-                raise RuntimeError("The file fixture must own its direct directory on the runner volume")
-            sibling = direct.with_suffix(".outside")
-            with sibling.open("xb") as stream:
-                temporary.callback(sibling.unlink)
-                stream.write(b"psec-ungranted")
-            roots = {"runner-volume": base / "file-control", "matched-acl": volume / "file-control-matched",
-                "readonly-root": direct}
+                raise RuntimeError("The file fixture must own its direct directory on the selected volume")
+            if system_only:
+                roots = {"system-volume": direct}
+            else:
+                sibling = direct.with_suffix(".outside")
+                with sibling.open("xb") as stream:
+                    temporary.callback(sibling.unlink)
+                    stream.write(b"psec-ungranted")
+                roots = {"runner-volume": base / "file-control", "matched-acl": volume / "file-control-matched",
+                    "readonly-root": direct}
             for name, root in roots.items():
                 with ci_progress.stage(name):
                     env = {**os.environ, "CM_SOURCE_DIR": str(ROOT)}
-                    if name != "runner-volume":
+                    if name in ("matched-acl", "readonly-root"):
                         if name == "matched-acl":
                             root.mkdir()
                         copy_acl = (
@@ -157,6 +165,19 @@ def volume_files(stage, runner, volume, logs, volume_receipt):
                             controls["broker_pid"], controls["child_pid"]
                         ):
                             raise RuntimeError("Volume diagnostics did not come from the recorded PSEC tree")
+            if system_only:
+                case = report["cases"]["system-volume"]
+                child = case["observations"]["child"]
+                ancestors = child["ancestors"]
+                report["system_volume_ready"] = (
+                    case["returncode"] == 0 and child["drive"] == str(drive) and child["input_error"] == 0
+                    and [Path(row["path"]) for row in ancestors] == [drive, direct, direct / "work"]
+                    and all(row["generic_read_hresult"] == 0 for row in ancestors)
+                )
+                if not report["system_volume_ready"]:
+                    raise RuntimeError("System volume did not meet the existing directory access requirement")
+                report["status"] = "pass"
+                return
             paths = [runner.anchor, volume.anchor, str(sibling)]
             for root in roots.values():
                 paths.extend(str(path) for path in (root, root / "work", root / "work/input"))
@@ -197,13 +218,18 @@ def main():
     authority(host.read(runner / "cm-worker-preflight.json"), entry, os.environ, key=windows.KEY)
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
-    volume = Path(os.environ["CM_PREFLIGHT_RUNTIME_VOLUME"])
-    volume_receipt = host.read(logs / "consumer-volume.json")
     stage = os.environ["CM_PREFLIGHT_STAGE"]
-    if (stage not in (STAGE, VOLUME_FILES_STAGE) or os.environ.get("CM_SOURCE_DIR") is not None
+    if (stage not in (STAGE, VOLUME_FILES_STAGE, SYSTEM_FILES_STAGE) or os.environ.get("CM_SOURCE_DIR") is not None
             or (workspace / "cm-source").exists() or ROOT != runner / "cm-windows-consumer-harness"
             or not logs.is_relative_to(runner)):
         raise RuntimeError("The PSEC consumer requires a source-less named native job and an exact harness")
+    if stage == SYSTEM_FILES_STAGE:
+        if os.environ.get("CM_PREFLIGHT_RUNTIME_VOLUME"):
+            raise RuntimeError("System-volume file controls require the original runner filesystem")
+        volume_files(stage, runner, None, logs, None)
+        return
+    volume = Path(os.environ["CM_PREFLIGHT_RUNTIME_VOLUME"])
+    volume_receipt = host.read(logs / "consumer-volume.json")
     if (not volume.is_absolute() or volume.parent != volume or volume != Path(volume_receipt["root"])
             or volume_receipt["filesystem"] != "NTFS"
             or any(path.drive.casefold() == volume.drive.casefold()
