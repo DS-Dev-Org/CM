@@ -131,6 +131,31 @@ static void managed_progress(const CmWindowsPin *parent) {
     cm_windows_pin_free(home);
 }
 
+static void publication_probe(const CmWindowsPin *directory) {
+    const wchar_t source[] = L"pending-generation", target[] = L"published-generation";
+    static const unsigned char bytes[] = "generation-control";
+    if (!cm_windows_private_write(directory, source, bytes, sizeof(bytes) - 1)) {
+        printf("\"publication_probe\":{\"write_error\":%lu},", GetLastError());
+        return;
+    }
+    CmWindowsPin *entry = cm_windows_child_open(directory, source, 0);
+    CmWindowsFileInformation before;
+    int known = entry && cm_windows_file_information(entry, &before);
+    DWORD identity_error = known ? ERROR_SUCCESS : GetLastError();
+    if (entry) cm_windows_pin_free(entry);
+    int published = cm_windows_private_publish(directory, source, target);
+    DWORD publish_error = published == 1 ? ERROR_SUCCESS : GetLastError();
+    entry = cm_windows_child_open(directory, target, 0);
+    CmWindowsFileInformation after;
+    int same = known && entry && cm_windows_file_information(entry, &after)
+        && before.volume == after.volume && !memcmp(before.id, after.id, sizeof(before.id));
+    if (entry) cm_windows_pin_free(entry);
+    DWORD durable = cm_windows_directory_sync(directory, 1) ? ERROR_SUCCESS : GetLastError();
+    printf("\"publication_probe\":{\"write_error\":0,\"identity_error\":%lu,\"publish_result\":%d,"
+           "\"publish_error\":%lu,\"same_object\":%d,\"sync_error\":%lu},",
+           identity_error, published, publish_error, same, durable);
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc != 2) return 2;
     const wchar_t *leaf = wcsrchr(argv[1], L'\\');
@@ -165,6 +190,7 @@ int wmain(int argc, wchar_t **argv) {
     DWORD sync_error = ERROR_SUCCESS;
     int sync_attempted = directory != NULL;
     if (directory && !cm_windows_directory_sync(parent, 0)) sync_error = GetLastError();
+    if (directory) publication_probe(directory);
     printf("\"parent_open_error\":0,\"storage_error\":%lu,\"system_module\":%d,"
            "\"file_pin_error\":%lu,\"wrong_name_rejected\":%d,\"wrong_root_rejected\":%d,"
            "\"created\":%d,\"create_error\":%lu,\"sync_attempted\":%d,\"sync_error\":%lu}\n",
