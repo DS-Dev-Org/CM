@@ -1,4 +1,5 @@
 name: CM Windows ARM64 mechanism preflight
+run-name: ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
@@ -57,6 +58,11 @@ on:
         required: false
         default: ""
         type: string
+      host_test_origins:
+        description: Exact unit and integration test origin JSON for a new sealed Host
+        required: false
+        default: ""
+        type: string
       mod_build_origin:
         description: Exact successful independent Mod origin JSON for a runtime case
         required: false
@@ -106,6 +112,7 @@ jobs:
       CM_PREFLIGHT_HOST_ORIGIN: ${{ inputs.host_build_origin }}
       CM_PREFLIGHT_NATIVE_ORIGIN: ${{ inputs.native_build_origin }}
       CM_PREFLIGHT_HOST_TESTS: ${{ inputs.host_tests }}
+      CM_PREFLIGHT_HOST_TEST_ORIGINS: ${{ inputs.host_test_origins }}
       CM_PREFLIGHT_MOD_ORIGIN: ${{ inputs.mod_build_origin }}
       CM_PREFLIGHT_RUNTIME_ORIGIN: ${{ inputs.runtime_support_origin }}
       CM_PREFLIGHT_ISOLATION_ORIGIN: ${{ inputs.isolation_helper_origin }}
@@ -143,6 +150,7 @@ jobs:
           if ($env:CM_PREFLIGHT_STAGE -notin $modStages -and $env:CM_PREFLIGHT_MOD_ORIGIN) { throw 'Unexpected Mod origin' }
           if ($env:CM_PREFLIGHT_STAGE -in $modStages -and (-not $env:CM_PREFLIGHT_HOST_ORIGIN -or -not $env:CM_PREFLIGHT_MOD_ORIGIN)) { throw 'Runtime cases require sealed Host and Mod origins' }
           if ($env:CM_PREFLIGHT_HOST_TESTS -and ($env:CM_PREFLIGHT_STAGE -ne 'native-host' -or $env:CM_PREFLIGHT_HOST_ORIGIN)) { throw 'Selected Host tests require a native-host run with native components' }
+          if ($env:CM_PREFLIGHT_HOST_TEST_ORIGINS -and ($env:CM_PREFLIGHT_STAGE -ne 'native-host' -or $env:CM_PREFLIGHT_HOST_ORIGIN -or $env:CM_PREFLIGHT_HOST_TESTS)) { throw 'Host test origins require a new native-host build' }
           python -B .github/scripts/worker_policy.py native-preflight-self-check
           if ($LASTEXITCODE -ne 0) { throw 'Native authority self-check failed' }
           python -B .github/scripts/worker_policy.py native-preflight

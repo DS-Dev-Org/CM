@@ -219,6 +219,7 @@ jobs:
           assert "CM_PREFLIGHT_HOST_ORIGIN: $" + "{{ inputs.host_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_NATIVE_ORIGIN: $" + "{{ inputs.native_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_HOST_TESTS: $" + "{{ inputs.host_tests }}" in win_arm_recipe
+          assert "CM_PREFLIGHT_HOST_TEST_ORIGINS: $" + "{{ inputs.host_test_origins }}" in win_arm_recipe
           assert "env.CM_PREFLIGHT_HOST_TESTS == '' && steps.native-host.outcome" in win_arm_recipe
           assert "Host requires exactly one qualified origin" in win_arm_recipe
           assert "steps.native-host.outputs.native_reused != 'true'" in win_arm_recipe

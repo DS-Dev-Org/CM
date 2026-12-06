@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sealed native Windows Host build candidate; product qualification stays separate."""
 from contextlib import ExitStack, contextmanager
+import hashlib
 import inspect
 import json
 import mmap
@@ -313,12 +314,21 @@ def read_origin(raw):
     return value
 
 
-def restore(origin, temp, kind="host-build"):
-    domains = {"host-build": "cm.windows-host-build.v2", "native-inputs": "cm.windows-native-inputs.v1",
-        "product-mods": "cm.windows-product-mods.v1", "state-mods": "cm.windows-state-mods.v1",
-        "runtime-support": "cm.windows-runtime-support.v1", "isolation-helper": "cm.windows-isolation-helper.v1"}
-    if kind not in domains:
-        raise RuntimeError("Unknown native artifact role")
+def read_test_origins(raw):
+    if not raw:
+        return {}
+    if len(raw) > 8192:
+        raise RuntimeError("Oversized Host test origins")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or set(data) != {"unit", "integration"}:
+        raise RuntimeError("Host test origins must supply unit and integration runs")
+    result = {group: read_origin(json.dumps(data[group])) for group in ("unit", "integration")}
+    if result["unit"]["run_id"] == result["integration"]["run_id"]:
+        raise RuntimeError("Host test groups require independent runs")
+    return result
+
+
+def native_artifact(origin, kind):
     repo = "DSLZL/CM-build-" + KEY
     run = worker_policy.api(f"repos/{repo}/actions/runs/{origin['run_id']}")
     jobs = worker_policy.api(f"repos/{repo}/actions/runs/{origin['run_id']}/attempts/{origin['run_attempt']}/jobs?per_page=100")
@@ -335,6 +345,58 @@ def restore(origin, temp, kind="host-build"):
     artifact = worker_policy.api(f"repos/{repo}/actions/artifacts/{origin['artifact_id']}")
     worker_policy.artifact_binding(artifact, origin["artifact_id"],
         f"cm-{KEY}-{kind}-{origin['run_id']}-{origin['run_attempt']}", origin["artifact_sha256"], origin["run_id"])
+    return repo, artifact, job
+
+
+def restore_test_group(origin, group, native_origin, identity, command, temp, logs):
+    if (origin["source_sha"] != os.environ["CM_SOURCE_SHA"]
+            or origin["workflow_sha"] != os.environ["GITHUB_WORKFLOW_SHA"]):
+        raise RuntimeError("Host test group must use the exact current source and workflow")
+    repo, artifact, job = native_artifact(origin, "mechanisms")
+    phase = "host-test-" + group
+    log = phase + ".log"
+    names = {"windows-host-build.json", "host-identity.json", log}
+    with worker_policy.download_origin_archive(repo, artifact, temp / (phase + "-origin.zip"),
+            maximum=64 * 1024 ** 2) as archive:
+        members = {}
+        for row in archive.infolist():
+            if row.filename not in names:
+                continue
+            file_kind = (row.external_attr >> 16) & 0o170000
+            if (row.filename in members or row.is_dir() or not 0 < row.file_size <= 16 * 1024 ** 2
+                    or file_kind not in (0, 0o100000)):
+                raise RuntimeError("Invalid Host test evidence member: " + row.filename)
+            members[row.filename] = row
+        if set(members) != names:
+            raise RuntimeError("Missing Host test evidence for " + group)
+        observed = json.loads(archive.read(members["host-identity.json"]))
+        report = json.loads(archive.read(members["windows-host-build.json"]))
+        content = archive.read(members[log])
+    expected = {"schema_version": 1, "stage": "native-host", "platform": KEY, "target": TARGET,
+        "status": "pass", "cache_mode": "none", "cache_writes": 0, "source_inputs_unchanged": True,
+        "host_test_group": group, "host_test_packages": list(PACKAGES), "host_test_targets": [],
+        "native_origin": native_origin,
+        **{name: origin[name] for name in ("run_id", "run_attempt", "source_sha", "workflow_sha")}}
+    if (observed != identity or not isinstance(report, dict)
+            or any(report.get(name) != value for name, value in expected.items())):
+        raise RuntimeError("Host test group identity or full scope differs: " + group)
+    passed = report.get("selected_tests_passed")
+    quality = report.get("quality")
+    check = quality.get(phase) if isinstance(quality, dict) else None
+    if (type(passed) is not int or passed < 1 or not isinstance(check, dict) or check.get("command") != command
+            or check.get("return_code") != 0 or check.get("log_sha256") != hashlib.sha256(content).hexdigest()):
+        raise RuntimeError("Host test result, recipe or log differs: " + group)
+    (logs / log).write_bytes(content)
+    return check, {**origin, "job_id": job["id"], "selected_tests_passed": passed}
+
+
+def restore(origin, temp, kind="host-build"):
+    domains = {"host-build": "cm.windows-host-build.v2", "native-inputs": "cm.windows-native-inputs.v1",
+        "product-mods": "cm.windows-product-mods.v1", "state-mods": "cm.windows-state-mods.v1",
+        "runtime-support": "cm.windows-runtime-support.v1", "isolation-helper": "cm.windows-isolation-helper.v1"}
+    if kind not in domains:
+        raise RuntimeError("Unknown native artifact role")
+    repo, artifact, job = native_artifact(origin, kind)
     destination = temp / ("restored-" + kind)
     mods = kind in ("product-mods", "state-mods")
     supplemental = kind in ("runtime-support", "isolation-helper")
@@ -524,11 +586,14 @@ def main():
     origin = read_origin(os.environ.get("CM_PREFLIGHT_HOST_ORIGIN", ""))
     native_origin = read_origin(os.environ.get("CM_PREFLIGHT_NATIVE_ORIGIN", ""))
     selection = host_test_selection(os.environ.get("CM_PREFLIGHT_HOST_TESTS", ""))
+    test_origins = read_test_origins(os.environ.get("CM_PREFLIGHT_HOST_TEST_ORIGINS", ""))
     if ((stage == "native-components" and origin) or (origin and native_origin)
             or (stage == "native-host" and not (origin or native_origin))):
         raise RuntimeError("Host requires exactly one qualified Host or native-component origin; native stage forbids Host origins")
     if selection and (stage != "native-host" or origin):
         raise RuntimeError("Selected Host tests require the native-host stage with a native component origin")
+    if test_origins and (stage != "native-host" or origin or selection):
+        raise RuntimeError("Host test origins require a new Host build with independent native inputs")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     if not logs.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()):
         raise RuntimeError("Host evidence must remain in runner temporary storage")
@@ -773,6 +838,13 @@ def main():
                 identity = host.build_identity(pin, inputs, protocol)
                 host.write(logs / "host-identity.json", identity)
                 os.environ["CM_HOST_IDENTITY_JSON"] = str(logs / "host-identity.json")
+                for group, test_origin in test_origins.items():
+                    phase = "host-test-" + group
+                    check, original = restore_test_group(test_origin, group, native_origin, identity,
+                        full_commands[phase], temp, logs)
+                    report["quality"][phase] = check
+                    report.setdefault("test_group_origins", {})[group] = original
+                    print(f"{phase} reused from run {original['run_id']} job {original['job_id']}", flush=True)
                 os.environ.pop("CM_POLICY_TOKEN", None)
                 binaries = Path(os.environ["CARGO_TARGET_DIR"]) / TARGET / "dev-small"
                 if origin:
@@ -783,11 +855,14 @@ def main():
                     for name in BINS:
                         shutil.copyfile(restored / "bin" / name, binaries / name)
                     report["quality"] = receipt["quality"]
+                    if "test_group_origins" in receipt:
+                        report["test_group_origins"] = receipt["test_group_origins"]
                     report["host_compilation"] = "reused_original"
                 else:
                     commands = recipes(selection) if selection else full_commands
+                    reused_phases = {"host-test-" + group for group in test_origins}
                     for name, command in commands.items():
-                        if name == "host-build":
+                        if name == "host-build" or name in reused_phases:
                             continue
                         if name in HOST_TEST_PHASES and (not selection or "codex-cli" in selection[1]):
                             report["cli_builds"] = 1
@@ -839,6 +914,8 @@ def main():
                         "origin": {"source_sha": report["source_sha"], "workflow_sha": report["workflow_sha"],
                             "run_id": report["run_id"], "run_attempt": report["run_attempt"], "job": "native-preflight",
                             "repository": "DSLZL/CM-build-" + KEY, "source_repository": "DSLZL/CM", "target": TARGET}}
+                    if test_origins:
+                        receipt["test_group_origins"] = report["test_group_origins"]
                     host.write(output / "build.json", receipt)
                     checked_quality(receipt, output)
                 report.update(status="pass", source_inputs_unchanged=True, tools_unchanged=True)
@@ -939,6 +1016,15 @@ def self_check():
     valid = {"run_id": 1, "run_attempt": 1, "source_sha": "a" * 40, "workflow_sha": "b" * 40,
         "artifact_id": 2, "artifact_sha256": "c" * 64}
     assert read_origin(json.dumps(valid)) == valid
+    paired = {"unit": valid, "integration": {**valid, "run_id": 2}}
+    assert read_test_origins("") == {} and read_test_origins(json.dumps(paired)) == paired
+    for bad in ({"unit": valid}, {"unit": valid, "integration": valid}, {**paired, "doc": valid}):
+        try:
+            read_test_origins(json.dumps(bad))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Invalid independent Host test origins accepted")
     for bad in (None, [], {}, {**valid, "extra": 1}, {**valid, "run_id": True}, {**valid, "run_attempt": 0},
             {**valid, "source_sha": "main"}, {**valid, "artifact_sha256": "c" * 63}):
         try:
