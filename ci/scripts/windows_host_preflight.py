@@ -251,7 +251,7 @@ def archive_path(name, *, kind="host-build"):
     reserved = {"CON", "PRN", "AUX", "NUL", *(prefix + str(n) for prefix in ("COM", "LPT") for n in range(1, 10))}
     roots = {"product-mods": ("a", "b", "c"), "state-mods": ("v1", "compatible", "v2"),
         "runtime-support": ("support", "windows-host-tui.exe"),
-        "isolation-helper": ("psec-probe.exe", "SDK-LICENSE")}.get(
+        "isolation-helper": ("psec-probe.exe", "SDK-LICENSE", "windows-profile-probe.exe")}.get(
         kind, ("bin", "native", "quality", "materials", "generated"))
     if (not name or path.is_absolute() or path.as_posix() != name or len(name) > 240
             or any(not part or part in (".", "..") or part != part.rstrip(" .")

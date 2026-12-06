@@ -26,7 +26,7 @@ PROCESS_SDK_REV = "6c1f7b6f05780b2e2d877472ae7f795e325b60a3"
 PROCESS_SDK_LOCK_SHA = "8866956f5d350e5b5e2a5d71b049dff2f32d90efd8ac8de7dcb547d40b7df8be"
 HELPER_STAGE = "native-isolation-helper"
 HELPER_DOMAIN = "cm.windows-isolation-helper.v1"
-HELPER_FILES = ("psec-probe.exe", "SDK-LICENSE")
+HELPER_FILES = ("psec-probe.exe", "SDK-LICENSE", "windows-profile-probe.exe")
 EXPORTS = ("CreateProcessSecurityEnvironment", "QueryProcessSecurityEnvironmentSupport",
            "CloseProcessSecurityEnvironment")
 
@@ -363,18 +363,21 @@ def diagnose_exports():
     return value
 
 
-def seal_helper(temp, sdk, probe, report):
+def seal_helper(temp, sdk, probe, profile_probe, report):
     output = temp / "sealed-isolation-helper"
     output.mkdir()
     paths = [output / name for name in HELPER_FILES]
-    for source, destination in zip((probe, sdk / "LICENSE.md"), paths, strict=True):
+    for source, destination in zip((probe, sdk / "LICENSE.md", profile_probe), paths, strict=True):
         shutil.copyfile(source, destination)
     files = [{"path": path.name, "size": path.stat().st_size,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in paths]
-    if files[0]["sha256"] != report["native_probe"]["sha256"] or not all(row["size"] for row in files):
+    if (files[0]["sha256"] != report["native_probe"]["sha256"]
+            or files[2]["sha256"] != report["native_profile_probe"]["sha256"]
+            or not all(row["size"] for row in files)):
         raise RuntimeError("Sealed PSEC helper differs from its reviewed native input")
     receipt = {"schema_version": 1, "domain": HELPER_DOMAIN, "files": files, "sdk": report["sdk"],
-        "native_probe": report["native_probe"], "image_version": report["environment"]["image_version"],
+        "native_probe": report["native_probe"], "native_profile_probe": report["native_profile_probe"],
+        "profile_probe_sources": report["profile_probe_sources"], "image_version": report["environment"]["image_version"],
         "target": report["target"], "job": os.environ["GITHUB_JOB"],
         "repository": os.environ["GITHUB_REPOSITORY"], "source_repository": os.environ["CM_SOURCE_REPOSITORY"],
         **{name: report[name] for name in ("source_sha", "workflow_sha", "run_id", "run_attempt", "request_id")}}
@@ -575,7 +578,16 @@ def main(*, key=KEY):
                 report["native_process_file_controls"] = process_record(text)
                 report["status"] = "passed_process_file_controls_only"
                 if stage == HELPER_STAGE:
-                    report["sealed_helper"] = seal_helper(temp, sdk, probe, report)
+                    profile_source = root / "fixtures/native-loader/windows-profile-probe.c"
+                    profile_probe = temp / "windows-profile-probe.exe"
+                    report["profile_probe_sources"] = {path.relative_to(root).as_posix():
+                        hashlib.sha256(path.read_bytes()).hexdigest() for path in (profile_source,
+                            root / "crates/cm/native/windows-loader.c", root / "crates/cm/native/windows-loader.h")}
+                    run("compile-native-profile-probe", [cl, "/nologo", "/std:c11", "/W4", "/WX", "/O2",
+                        "/MT", "/utf-8", "/TC", profile_source, "/Fo" + str(temp / "profile-probe.obj"),
+                        "/Fe" + str(profile_probe), "/link", "/INCREMENTAL:NO", "bcrypt.lib"], 120)
+                    report["native_profile_probe"] = pe_fixture(profile_probe.read_bytes(), False, expected_machine=0xAA64)
+                    report["sealed_helper"] = seal_helper(temp, sdk, probe, profile_probe, report)
                     report["status"] = "passed_isolation_helper_seal"
             else:
                 code, text = run("native-psec-create-close", [probe], 20, codes=(0, 2))

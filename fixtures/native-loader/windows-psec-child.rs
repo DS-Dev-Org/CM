@@ -380,7 +380,7 @@ fn run_consumer(root: &Path, work: &Path, action: &str, isolated: bool) -> Value
     let pid = process.id();
     let exit = process.wait().unwrap().code();
     if !isolated || exit != Some(0) {
-        let layout = json!({
+        let mut layout = json!({
             "profile_created": profile.is_dir(),
             "profile_owner_exists": profile.join(".cm-owner").is_file(),
             "snapshot_directory_created": temp.join("cm-snapshots").is_dir(),
@@ -390,6 +390,16 @@ fn run_consumer(root: &Path, work: &Path, action: &str, isolated: bool) -> Value
             "temp_storage": storage_information(&temp),
             "work_add_subdirectory_hresult": directory_open_hresult(work, FILE_ADD_SUBDIRECTORY.0),
         });
+        let diagnostic = root.join("terminal/windows-profile-probe.exe");
+        if diagnostic.is_file() {
+            layout["native_profile_probe"] = match Command::new(diagnostic).arg(work).current_dir(work).output() {
+                Ok(output) if output.status.success() && output.stdout.len() <= 4096 => {
+                    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| json!({"invalid_output": true}))
+                }
+                Ok(output) => json!({"exit_code": output.status.code(), "unexpected_output": true}),
+                Err(error) => json!({"launch_error": error.raw_os_error()}),
+            };
+        }
         fs::write(work.join("child.paths.log"), serde_json::to_vec(&layout).unwrap()).unwrap();
     }
     assert_eq!(exit, Some(0), "fixed consumer process did not exit normally");

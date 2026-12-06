@@ -306,6 +306,13 @@ def main():
             support.copy_file(helper / probe.name, probe)
             expected = ["runtime/" + row["path"] for row in runtime["runtime_files"]] + [
                 bridge.relative_to(root).as_posix(), probe.relative_to(root).as_posix()]
+            if "native_profile_probe" in psec:
+                profile_probe = bridge.with_name("windows-profile-probe.exe")
+                support.copy_file(helper / profile_probe.name, profile_probe)
+                if windows.host_binary_pe(profile_probe) != psec["native_profile_probe"]:
+                    raise RuntimeError("Independent consumer profile diagnostic PE changed")
+                expected.append(profile_probe.relative_to(root).as_posix())
+                report["native_profile_probe"] = psec["native_profile_probe"]
             closed_tree(root, expected)
             executable = package / "bin/codex.exe"
             fingerprint = windows.files(root)

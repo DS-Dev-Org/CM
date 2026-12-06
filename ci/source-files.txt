@@ -279,6 +279,7 @@ ci/scripts/windows_x64_preflight.py
 ci/worker-files-windows-x64.json
 ci/worker/windows-x64-preflight.yml
 fixtures/native-loader/windows-preflight.c
+fixtures/native-loader/windows-profile-probe.c
 fixtures/native-loader/windows-host-tui.c
 ci/scripts/windows_isolation_preflight.py
 ci/scripts/windows_mod_author.py
