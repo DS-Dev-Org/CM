@@ -1,5 +1,4 @@
 name: CM Linux ARM64 native mechanism preflight
-# V04 control for the unrelated Windows ARM64 build identity.
 
 on:
   workflow_dispatch:
