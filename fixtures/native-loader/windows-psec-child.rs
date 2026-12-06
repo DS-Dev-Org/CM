@@ -222,6 +222,14 @@ fn directory_open_hresult(path: &Path, access: u32) -> i32 {
     }
 }
 
+fn directory_access(path: &Path) -> Vec<Value> {
+    path.ancestors().collect::<Vec<_>>().into_iter().rev().map(|ancestor| json!({
+        "path": text(ancestor),
+        "generic_read_hresult": directory_open_hresult(ancestor, GENERIC_READ.0),
+        "read_attributes_hresult": directory_open_hresult(ancestor, FILE_READ_ATTRIBUTES.0),
+    })).collect()
+}
+
 fn run_consumer(root: &Path, work: &Path) -> Value {
     let bytes = fs::read(work.join("network.json")).unwrap();
     assert!(bytes.len() <= 4096);
@@ -271,16 +279,11 @@ fn run_consumer(root: &Path, work: &Path) -> Value {
     let pid = process.id();
     let exit = process.wait().unwrap().code();
     if exit != Some(0) {
-        let ancestors: Vec<Value> = temp.ancestors().collect::<Vec<_>>().into_iter().rev().map(|path| json!({
-            "path": text(path),
-            "generic_read_hresult": directory_open_hresult(path, GENERIC_READ.0),
-            "read_attributes_hresult": directory_open_hresult(path, FILE_READ_ATTRIBUTES.0),
-        })).collect();
         let layout = json!({
             "profile_created": profile.is_dir(),
             "profile_owner_exists": profile.join(".cm-owner").is_file(),
             "snapshot_directory_created": temp.join("cm-snapshots").is_dir(),
-            "ancestors": ancestors,
+            "ancestors": directory_access(&temp),
         });
         fs::write(work.join("child.paths.log"), serde_json::to_vec(&layout).unwrap()).unwrap();
     }
@@ -291,7 +294,11 @@ fn run_consumer(root: &Path, work: &Path) -> Value {
 fn child(root: &Path, role: &str, network_probe: bool, consumer: bool) -> ! {
     let work = root.join("work");
     let protected = root.join("protected/canary");
-    assert_eq!(fs::read(work.join("input")).unwrap(), b"psec-positive");
+    let input = fs::read(work.join("input"));
+    if consumer && input.is_err() {
+        eprintln!("PSEC work access: {}", json!(directory_access(&work)));
+    }
+    assert_eq!(input.unwrap(), b"psec-positive");
     fs::write(work.join(format!("{role}.positive")), b"psec-positive").unwrap();
     let read_error = fs::read(&protected).unwrap_err().raw_os_error().unwrap();
     let write_error = OpenOptions::new()
@@ -365,7 +372,7 @@ fn broker(root: &Path, network_probe: bool, consumer: bool) {
         ] {
             assert!(!protected.starts_with(volume));
         }
-        spec.fs_read_write = Some(vec![text(volume)]);
+        spec.fs_read_write.as_mut().unwrap().extend([text(volume), text(root)]);
         spec.fs_read_only.as_mut().unwrap().extend([text(&root.join("runtime")), text(&root.join("terminal"))]);
     }
     spec.fs_deny = Some(vec![text(&protected)]);
