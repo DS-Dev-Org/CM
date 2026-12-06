@@ -17,6 +17,7 @@ import windows_runtime_support as support
 from windows_x64_preflight import authority
 
 STAGE = "native-isolated-consumer"
+VOLUME_FILES_STAGE = "native-isolation-volume-files"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -81,6 +82,57 @@ def run_version(label, args, timeout, *, root, logs):
     return result.returncode, evidence.read_text(encoding="utf-8")
 
 
+def volume_files(stage, runner, volume, logs, volume_receipt):
+    origin = windows.read_origin(os.environ.get("CM_PREFLIGHT_ISOLATION_ORIGIN"))
+    if not origin or any(os.environ.get(name) for name in ("CM_PREFLIGHT_HOST_ORIGIN", "CM_PREFLIGHT_RUNTIME_ORIGIN",
+            "CM_PREFLIGHT_MOD_ORIGIN", "CM_PREFLIGHT_NATIVE_ORIGIN", "CM_PREFLIGHT_HOST_TESTS")):
+        raise RuntimeError("The volume file comparison requires exactly the already sealed isolation helper")
+    report = {"schema_version": 1, "status": "running", "stage": stage, "helper_origin": origin,
+        "source_sha": os.environ["CM_SOURCE_SHA"], "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"],
+        "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        "request_id": os.environ["CM_REQUEST_ID"], "volume": volume_receipt, "cases": {},
+        "source_checkout": False, "host_builds": 0, "helper_builds": 0, "cache_writes": 0}
+    try:
+        with windows.host_workspace(report) as base:
+            helper, psec, report["helper_job"] = windows.restore(origin, base, "isolation-helper")
+            os.environ.pop("CM_POLICY_TOKEN", None)
+            probe = helper / "psec-probe.exe"
+            if psec["image_version"] != os.environ["ImageVersion"] or windows.host_binary_pe(probe) != psec["native_probe"]:
+                raise RuntimeError("Volume controls require the exact same-image native PSEC helper")
+            roots = {"runner-volume": base / "file-control", "attached-volume": volume / "file-control"}
+            for name, root in roots.items():
+                with ci_progress.stage(name):
+                    env = {**os.environ, "CM_SOURCE_DIR": str(ROOT)}
+                    result = subprocess.run([probe, "--broker", root], cwd=base, env=env,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25, check=False)
+                    (logs / (name + "-stdout.log")).write_bytes(result.stdout)
+                    (logs / (name + "-stderr.log")).write_bytes(result.stderr)
+                    report["cases"][name] = {"returncode": result.returncode, "root": str(root)}
+                    if not result.returncode:
+                        report["cases"][name]["controls"] = isolation.process_record(result.stdout.decode("utf-8"))
+            paths = [runner.anchor, volume.anchor]
+            for root in roots.values():
+                paths.extend(str(path) for path in (root, root / "work", root / "work/input"))
+            command = (
+                '$user=[Security.Principal.WindowsIdentity]::GetCurrent(); '
+                '$paths=ConvertFrom-Json $env:CM_VOLUME_ACL_PATHS; '
+                '@{observer_user_sid=$user.User.Value; observer_group_sids=@($user.Groups.Value); '
+                'files=@(foreach($path in $paths){if(Test-Path -LiteralPath $path){'
+                '@{path=$path;sddl=(Get-Acl -LiteralPath $path).Sddl}}})} | ConvertTo-Json -Depth 5 -Compress'
+            )
+            acl = subprocess.check_output(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+                cwd=base, env={**os.environ, "CM_VOLUME_ACL_PATHS": json.dumps(paths)}, timeout=30)
+            host.write(logs / "volume-file-acl.json", json.loads(acl))
+            if any(case["returncode"] for case in report["cases"].values()):
+                raise RuntimeError("PSEC file controls failed on at least one of the two volumes")
+        report["status"] = "pass"
+    except BaseException as error:
+        report.update(status="failed", error=repr(error))
+        raise
+    finally:
+        host.write(logs / "windows-volume-file-controls.json", report)
+
+
 def main():
     entry = record_run.require_hosted_worker(enabled=False)
     runner = Path(os.environ["RUNNER_TEMP"]).resolve()
@@ -89,7 +141,8 @@ def main():
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     volume = Path(os.environ["CM_PREFLIGHT_RUNTIME_VOLUME"])
     volume_receipt = host.read(logs / "consumer-volume.json")
-    if (os.environ["CM_PREFLIGHT_STAGE"] != STAGE or os.environ.get("CM_SOURCE_DIR") is not None
+    stage = os.environ["CM_PREFLIGHT_STAGE"]
+    if (stage not in (STAGE, VOLUME_FILES_STAGE) or os.environ.get("CM_SOURCE_DIR") is not None
             or (workspace / "cm-source").exists() or ROOT != runner / "cm-windows-consumer-harness"
             or not logs.is_relative_to(runner)):
         raise RuntimeError("The PSEC consumer requires a source-less named native job and an exact harness")
@@ -98,6 +151,9 @@ def main():
             or any(path.drive.casefold() == volume.drive.casefold()
                 for path in (runner, workspace, Path(os.environ["SystemRoot"])))):
         raise RuntimeError("The consumer filesystem must be its dedicated NTFS volume")
+    if stage == VOLUME_FILES_STAGE:
+        volume_files(stage, runner, volume, logs, volume_receipt)
+        return
     origins = {kind: windows.read_origin(os.environ.get(name)) for kind, name in (
         ("host-build", "CM_PREFLIGHT_HOST_ORIGIN"), ("runtime-support", "CM_PREFLIGHT_RUNTIME_ORIGIN"),
         ("isolation-helper", "CM_PREFLIGHT_ISOLATION_ORIGIN"))}
