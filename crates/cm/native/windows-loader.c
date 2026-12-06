@@ -841,7 +841,6 @@ static int cm_windows_private_rename(const CmWindowsPin *parent, const wchar_t *
     ZeroMemory(&buffer, sizeof(buffer));
     FILE_RENAME_INFO *rename = (FILE_RENAME_INFO *)buffer.bytes;
     rename->ReplaceIfExists = expected != NULL;
-    rename->RootDirectory = parent->file;
     rename->FileNameLength = (DWORD)(length * sizeof(wchar_t));
     memcpy(rename->FileName, target, length * sizeof(wchar_t));
     if (swprintf_s(p->path, 4096, L"%ls%ls%ls", parent->path,
@@ -857,7 +856,7 @@ static int cm_windows_private_rename(const CmWindowsPin *parent, const wchar_t *
     DosError dos_error = (DosError)(void *)GetProcAddress(ntdll, "RtlNtStatusToDosError");
     if (!rename_file || !dos_error) { SetLastError(ERROR_PROC_NOT_FOUND); goto done; }
     IO_STATUS_BLOCK status;
-    /* FileRenameInformation resolves the target against the retained parent handle. */
+    /* With a null root, the simple target stays in the pinned source file's directory. */
     NTSTATUS renamed = rename_file(p->file, &status, rename,
         (ULONG)(sizeof(FILE_RENAME_INFO) + length * sizeof(wchar_t)), (FILE_INFORMATION_CLASS)10);
     if (renamed < 0) {
