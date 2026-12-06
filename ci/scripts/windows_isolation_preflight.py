@@ -146,7 +146,7 @@ def network_observation(events, config, value):
         "exact_observation": True, "remote_internet": "not_run", "inbound_isolation": "not_run"}
 
 
-def input_record(text):
+def input_record(text, *, cross_volume=False):
     if len(text) > 8192:
         raise RuntimeError("Oversized PSEC input fixture record")
     value = json.loads(text)
@@ -157,15 +157,19 @@ def input_record(text):
 
     def check(record, expected):
         compiler_errors = record.get("compiler_creation_errors") if isinstance(record, dict) else None
+        link_errors = record.get("hardlink_creation_errors") if isinstance(record, dict) else None
+        allowed_links = (5, 17) if cross_volume and expected == 5 else (17 if cross_volume else expected,)
+        if (type(link_errors) is not list or len(link_errors) != 3
+                or any(type(error) is not int or error not in allowed_links for error in link_errors)):
+            raise RuntimeError("Invalid native input hardlink creation errors")
         if type(compiler_errors) is not list or len(compiler_errors) != 9 or any(
                 type(error) is not int or error not in ((2, 5) if expected == 5 and index % 3 == 1 else (expected,))
                 for index, error in enumerate(compiler_errors)):
             raise RuntimeError("Invalid native compiler creation errors")
         exact_record(json.dumps(record), {"read_count": 6, "read_errors": [expected] * 6,
-            "hardlink_creation_count": 3, "hardlink_creation_errors": [expected] * 3,
+            "hardlink_creation_count": 3, "hardlink_creation_errors": link_errors,
             "compiler_creation_count": 9, "compiler_creation_errors": compiler_errors, "compiler_executed": False})
-        if any(type(error) is not int for name in ("read_errors", "hardlink_creation_errors")
-                for error in record[name]):
+        if any(type(error) is not int for error in record["read_errors"]):
             raise RuntimeError("Invalid native input error type")
 
     stripped = {}
@@ -202,11 +206,13 @@ def consumer_record(text, action):
     pid = launch.get("pid")
     if (launch.get("action") != action or type(pid) is not int or not 1 <= pid <= 0xFFFFFFFF
             or pid in (value["broker_pid"], value["child_pid"], value["descendant_pid"])
-            or launch.get("exit_code") != 0 or value["job"].get("active_processes") != 0
+            or launch.get("exit_code") != 0 or launch.get("runtime_write_open_error") != 5
+            or value["job"].get("active_processes") != 0
             or type(value["job"].get("total_processes")) is not int or value["job"]["total_processes"] < 3):
         raise RuntimeError("Actual PSEC consumer did not finish and drain its process tree")
     base = {key: field for key, field in value.items() if key not in ("application", "job")}
-    input_record(json.dumps({**base, "gate": "native-psec-precompiled-input-control", "inherited_handle_count": 0}))
+    input_record(json.dumps({**base, "gate": "native-psec-precompiled-input-control", "inherited_handle_count": 0}),
+        cross_volume=True)
     return value
 
 
@@ -763,8 +769,16 @@ def self_check():
     path_value = {**input_value,
         "network_controls": {role: {**controls, "inputs": path_inputs} for role in ("child", "descendant")}}
     assert input_record(json.dumps(path_value)) == path_value
+    volume_inputs = {**ordinary_inputs, "hardlink_creation_errors": [17] * 3}
+    volume_value = {**path_value, "input_baselines": {"before": volume_inputs, "after": volume_inputs}}
+    assert input_record(json.dumps(volume_value), cross_volume=True) == volume_value
+    consumer = {**volume_value, "gate": "native-psec-runtime-consumer", "inherited_handle_count": 3,
+        "application": {"action": "version", "pid": 4, "exit_code": 0, "runtime_write_open_error": 5},
+        "job": {"active_processes": 0, "total_processes": 4}}
+    assert consumer_record(json.dumps(consumer), "version") == consumer
     for change in ({"gate": "native-psec-provider-network-control"}, {"input_baselines": {}},
             {"input_baselines": {"before": ordinary_inputs}}, {"child_pid": 3},
+            {"input_baselines": volume_value["input_baselines"]},
             {"input_baselines": {"before": {**ordinary_inputs, "read_errors": [False] * 6}, "after": ordinary_inputs}},
             {"input_baselines": {"before": {**ordinary_inputs, "compiler_creation_errors": [0, 2, 0] * 3},
                                  "after": ordinary_inputs}},

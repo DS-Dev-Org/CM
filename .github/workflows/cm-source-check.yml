@@ -211,6 +211,8 @@ jobs:
           assert "path: $" + "{{ runner.temp }}/cm-windows-arm64-isolation-helper" in win_arm_recipe
           assert "if: env.CM_PREFLIGHT_STAGE != 'native-isolated-consumer'" in win_arm_recipe
           assert "ci/scripts/windows_isolated_consumer.py" in paths
+          assert "Format-Volume -Partition $partition" in win_arm_recipe
+          assert "Dismount-DiskImage -ImagePath $image" in win_arm_recipe
           assert "CM_PREFLIGHT_HOST_ORIGIN: $" + "{{ inputs.host_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_NATIVE_ORIGIN: $" + "{{ inputs.native_build_origin }}" in win_arm_recipe
           assert "CM_PREFLIGHT_HOST_TESTS: $" + "{{ inputs.host_tests }}" in win_arm_recipe

@@ -87,10 +87,17 @@ def main():
     authority(host.read(runner / "cm-worker-preflight.json"), entry, os.environ, key=windows.KEY)
     workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
+    volume = Path(os.environ["CM_PREFLIGHT_RUNTIME_VOLUME"])
+    volume_receipt = host.read(logs / "consumer-volume.json")
     if (os.environ["CM_PREFLIGHT_STAGE"] != STAGE or os.environ.get("CM_SOURCE_DIR") is not None
             or (workspace / "cm-source").exists() or ROOT != runner / "cm-windows-consumer-harness"
             or not logs.is_relative_to(runner)):
         raise RuntimeError("The PSEC consumer requires a source-less named native job and an exact harness")
+    if (not volume.is_absolute() or volume.parent != volume or volume != Path(volume_receipt["root"])
+            or volume_receipt["filesystem"] != "NTFS"
+            or any(path.drive.casefold() == volume.drive.casefold()
+                for path in (runner, workspace, Path(os.environ["SystemRoot"])))):
+        raise RuntimeError("The consumer filesystem must be its dedicated NTFS volume")
     origins = {kind: windows.read_origin(os.environ.get(name)) for kind, name in (
         ("host-build", "CM_PREFLIGHT_HOST_ORIGIN"), ("runtime-support", "CM_PREFLIGHT_RUNTIME_ORIGIN"),
         ("isolation-helper", "CM_PREFLIGHT_ISOLATION_ORIGIN"))}
@@ -103,7 +110,7 @@ def main():
         "runner": {key: os.environ[key] for key in ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion",
             "RUNNER_ENVIRONMENT", "ACTIONS_CACHE_MODE")},
         "source_checkout": False, "host_builds": 0, "mod_builds": 0, "helper_builds": 0, "cache_writes": 0,
-        "platform_enabled": False, "release_ready": False}
+        "platform_enabled": False, "release_ready": False, "volume": volume_receipt}
     try:
         with windows.host_workspace(report) as base:
             bundle, sealed, report["host_job"] = windows.restore(origins["host-build"], base)
@@ -114,7 +121,7 @@ def main():
                     or psec["image_version"] != os.environ["ImageVersion"]):
                 raise RuntimeError("Runtime support and isolation helper must match the exact Host/image")
             report["host_id"] = runtime["host_id"]
-            root = base / "consumer"
+            root = volume / "consumer"
             root.mkdir()
             package = root / "runtime"
             support.assemble(supplement / "support", bundle, package, runtime["runtime_files"])
@@ -134,8 +141,11 @@ def main():
                 raise RuntimeError("Independent consumer input PE or runtime inventory changed")
             report["runtime_files"] = fingerprint
             inputs, report["ordinary_input_identities"] = protected_inputs(base, workspace)
+            if any(Path(path).drive.casefold() == volume.drive.casefold() for path in inputs["reads"]):
+                raise RuntimeError("Protected input files must remain on the original runner volume")
+            inputs["cross_volume"] = True
             report["file_controls"] = {"worker_and_harness": "actual", "cache": "disposable_canary",
-                "compilers": "installed_msvc"}
+                "compilers": "installed_msvc", "hardlink_controls": "cross_volume"}
             report["controls"] = isolation.network_controls(
                 lambda label, args, timeout: run_version(label, args, timeout, root=root, logs=logs),
                 probe, root, logs, inputs=inputs, consumer_action="version")

@@ -88,6 +88,7 @@ fn input_controls(work: &Path, inputs: &Value, denied: bool, job: Option<HANDLE>
     assert_eq!(reads.len(), 3);
     assert_eq!(tools.len(), 3);
     let expected = if denied { 5 } else { 0 };
+    let cross_volume = inputs["cross_volume"].as_bool().unwrap_or(false);
     let mut trace = fs::File::create(work.join(format!("{role}.inputs.log"))).unwrap();
     let mut read_errors = Vec::new();
     let mut hardlink_errors = Vec::new();
@@ -113,7 +114,12 @@ fn input_controls(work: &Path, inputs: &Value, denied: bool, job: Option<HANDLE>
             Err(error) => u32::try_from(error.raw_os_error().unwrap_or(-1)).unwrap_or(u32::MAX),
         };
         writeln!(trace, "hardlink creation index={index} error={error}").unwrap();
-        assert_eq!(error, expected, "source/cache/SDK new hardlink index={index}");
+        let link_denied = match (cross_volume, denied) {
+            (true, true) => matches!(error, 5 | 17),
+            (true, false) => error == 17,
+            (false, _) => error == expected,
+        };
+        assert!(link_denied, "source/cache/SDK new hardlink index={index}: {error}");
         hardlink_errors.push(error);
     }
     let previous_path = std::env::var_os("PATH");
@@ -222,6 +228,9 @@ fn run_consumer(root: &Path, work: &Path) -> Value {
     let config: Value = serde_json::from_slice(&bytes).unwrap();
     let action = config["action"].as_str().unwrap();
     let package = root.join("runtime");
+    let runtime_write_error = OpenOptions::new().write(true).open(package.join("cm-host.json"))
+        .unwrap_err().raw_os_error();
+    assert_eq!(runtime_write_error, Some(5), "sealed runtime must be read-only in PSEC");
     let cli = package.join("bin/codex.exe");
     let profile = work.join("profile");
     let project = work.join("project");
@@ -276,7 +285,7 @@ fn run_consumer(root: &Path, work: &Path) -> Value {
         fs::write(work.join("child.paths.log"), serde_json::to_vec(&layout).unwrap()).unwrap();
     }
     assert_eq!(exit, Some(0), "fixed consumer process did not exit normally");
-    json!({"action": action, "pid": pid, "exit_code": exit})
+    json!({"action": action, "pid": pid, "exit_code": exit, "runtime_write_open_error": runtime_write_error})
 }
 
 fn child(root: &Path, role: &str, network_probe: bool, consumer: bool) -> ! {
@@ -346,7 +355,17 @@ fn broker(root: &Path, network_probe: bool, consumer: bool) {
     spec.fs_read_write = Some(vec![text(&work)]);
     spec.fs_read_only = Some(vec![system.clone(), text(exe.parent().unwrap())]);
     if consumer {
-        spec.fs_read_only.as_mut().unwrap().extend([text(&root.join("runtime")), text(&root.join("terminal"))]);
+        let volume = root.parent().expect("owned consumer volume");
+        assert!(volume.parent().is_none() && root.ends_with("consumer"));
+        assert_eq!(std::env::var_os("CM_PREFLIGHT_RUNTIME_VOLUME").as_deref(), Some(volume.as_os_str()));
+        for protected in [
+            Path::new(&system).to_owned(),
+            std::env::var_os("GITHUB_WORKSPACE").unwrap().into(),
+            std::env::var_os("RUNNER_TEMP").unwrap().into(),
+        ] {
+            assert!(!protected.starts_with(volume));
+        }
+        spec.fs_read_only.as_mut().unwrap().push(text(volume));
     }
     spec.fs_deny = Some(vec![text(&protected)]);
     let mut egress = EndpointPolicyT::default();

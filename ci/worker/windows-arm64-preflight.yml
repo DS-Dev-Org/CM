@@ -258,11 +258,74 @@ jobs:
           @{source_sha=$env:CM_SOURCE_SHA;source_checkout=$false;files=$receipts} |
             ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $env:CM_CI_LOG_DIR 'consumer-harness.json') -Encoding utf8
 
-      - name: Run the sealed Host version under PSEC without a source checkout
+      - name: Prepare a dedicated NTFS volume for the sealed runtime
+        id: consumer-volume
         if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' && steps.consumer-harness.outcome == 'success'
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'cm-windows-consumer-disk'
+          New-Item -ItemType Directory -Path $directory -ErrorAction Stop | Out-Null
+          $image = Join-Path $directory 'runtime.vhdx'
+          "image=$image" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          $script = Join-Path $directory 'create.txt'
+          ('create vdisk file="' + $image + '" maximum=2048 type=expandable') |
+            Set-Content -LiteralPath $script -Encoding ascii
+          & "$env:SystemRoot/System32/diskpart.exe" /s $script |
+            Tee-Object -FilePath (Join-Path $env:CM_CI_LOG_DIR 'consumer-volume-create.log')
+          if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $image -PathType Leaf)) { throw 'Failed to create the owned VHDX' }
+          $mounted = Mount-DiskImage -ImagePath $image -StorageType VHDX -NoDriveLetter -PassThru -ErrorAction Stop
+          $disk = @(Get-DiskImage -ImagePath $image -ErrorAction Stop | Get-Disk -ErrorAction Stop)
+          if ($mounted.ImagePath -ne $image -or -not $mounted.Attached -or $disk.Count -ne 1 -or
+              $disk[0].IsBoot -ne $false -or $disk[0].IsSystem -ne $false -or $disk[0].PartitionStyle -ne 'RAW' -or
+              $disk[0].NumberOfPartitions -ne 0 -or $disk[0].Size -ne 2GB) {
+            throw 'The mounted image does not bind one new empty virtual disk'
+          }
+          $initialized = Initialize-Disk -InputObject $disk[0] -PartitionStyle GPT -PassThru -ErrorAction Stop
+          $partition = New-Partition -InputObject $initialized -UseMaximumSize -AssignDriveLetter -ErrorAction Stop
+          $current = @(Get-DiskImage -ImagePath $image -ErrorAction Stop | Get-Disk -ErrorAction Stop)
+          if ($current.Count -ne 1 -or $current[0].Path -ne $disk[0].Path -or
+              $null -eq $partition -or $partition.DiskNumber -ne $current[0].Number -or $partition.DriveLetter -cnotmatch '^[A-Z]$') {
+            throw 'The new partition does not belong to the mounted runtime image'
+          }
+          $volume = Format-Volume -Partition $partition -FileSystem NTFS -NewFileSystemLabel 'CM-PSEC' -Confirm:$false -ErrorAction Stop
+          $root = '{0}:\' -f $volume.DriveLetter
+          if ($volume.FileSystem -ne 'NTFS' -or $volume.DriveLetter -ne $partition.DriveLetter -or
+              $root.TrimEnd('\') -in @($env:SystemDrive, (Split-Path -Qualifier $env:RUNNER_TEMP), (Split-Path -Qualifier $env:GITHUB_WORKSPACE))) {
+            throw 'The consumer volume must have its own NTFS drive'
+          }
+          $entries = @(Get-ChildItem -LiteralPath $root -Force | Where-Object Name -notin @('System Volume Information', '$RECYCLE.BIN'))
+          if ($entries.Count) { throw 'The new consumer volume contains unexpected files' }
+          @{root=$root;image=$image;disk_number=$disk[0].Number;partition_number=$partition.PartitionNumber;
+            filesystem=$volume.FileSystem;bytes=$disk[0].Size;initial_content='empty'} |
+            ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $env:CM_CI_LOG_DIR 'consumer-volume.json') -Encoding utf8
+          "CM_PREFLIGHT_RUNTIME_VOLUME=$root" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+
+      - name: Run the sealed Host version under PSEC without a source checkout
+        if: env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' && steps.consumer-volume.outcome == 'success'
         env:
           CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B "$env:RUNNER_TEMP/cm-windows-consumer-harness/ci/scripts/windows_isolated_consumer.py"
+
+      - name: Dismount and remove the runtime image created by this job
+        if: always() && env.CM_PREFLIGHT_STAGE == 'native-isolated-consumer' && steps.consumer-volume.outputs.image != ''
+        env:
+          CM_RUNTIME_IMAGE: ${{ steps.consumer-volume.outputs.image }}
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'cm-windows-consumer-disk'
+          $image = Join-Path $directory 'runtime.vhdx'
+          if ($env:CM_RUNTIME_IMAGE -ne $image) { throw 'The runtime image path is not job-owned' }
+          $existed = Test-Path -LiteralPath $image -PathType Leaf
+          if ($existed) {
+            if ((Get-Item -LiteralPath $image -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Runtime image is a reparse point' }
+            $diskImage = Get-DiskImage -ImagePath $image -ErrorAction Stop
+            if ($diskImage.ImagePath -ne $image) { throw 'The image to remove must be the job-owned image' }
+            if ($diskImage.Attached) {
+              Dismount-DiskImage -ImagePath $image -ErrorAction Stop
+              if ((Get-DiskImage -ImagePath $image -ErrorAction Stop).Attached) { throw 'Owned VHDX remained attached' }
+            }
+            Remove-Item -LiteralPath $image -ErrorAction Stop
+          }
+          @{image=$image;existed=$existed;removed=(-not (Test-Path -LiteralPath $image))} |
+            ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $env:CM_CI_LOG_DIR 'consumer-volume-cleanup.json') -Encoding utf8
 
       - name: Verify fixed native tool V8 protoc and existing ABI inputs
         if: env.CM_PREFLIGHT_STAGE == 'native-inputs'
