@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{self, Command};
 use std::time::Duration;
@@ -25,8 +25,9 @@ use windows::Win32::Security::{
     TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, GetDriveTypeW, GetFileType, GetVolumeNameForVolumeMountPointW, QueryDosDeviceW,
-    FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    CreateFileW, GetDriveTypeW, GetFileInformationByHandle, GetFileType, GetVolumeInformationByHandleW,
+    GetVolumeNameForVolumeMountPointW, QueryDosDeviceW, BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE,
+    FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_PIPE, OPEN_EXISTING,
 };
 use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
@@ -214,17 +215,37 @@ fn network_controls(work: &Path, role: &str) -> Value {
     result
 }
 
-fn directory_open_hresult(path: &Path, access: u32) -> i32 {
+fn open_directory(path: &Path, access: u32) -> windows::core::Result<OwnedHandle> {
     let name: Vec<u16> = text(path).encode_utf16().chain([0]).collect();
-    match unsafe {
+    let handle = unsafe {
         CreateFileW(PCWSTR(name.as_ptr()), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None,
             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None)
-    } {
-        Ok(handle) => {
-            drop(unsafe { OwnedHandle::from_raw_handle(handle.0) });
-            0
+    }?;
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle.0) })
+}
+
+fn directory_open_hresult(path: &Path, access: u32) -> i32 {
+    open_directory(path, access).err().map_or(0, |error| error.code().0)
+}
+
+fn storage_information(path: &Path) -> Value {
+    let owner = match open_directory(path, GENERIC_READ.0) {
+        Ok(handle) => handle,
+        Err(error) => return json!({"open_hresult": error.code().0}),
+    };
+    let handle = HANDLE(owner.as_raw_handle());
+    let mut standard = BY_HANDLE_FILE_INFORMATION::default();
+    let file_hresult = unsafe { GetFileInformationByHandle(handle, &mut standard) }
+        .err().map_or(0, |error| error.code().0);
+    let mut filesystem = [0u16; 16];
+    let mut flags = 0;
+    match unsafe { GetVolumeInformationByHandleW(handle, None, None, None, Some(&mut flags), Some(&mut filesystem)) } {
+        Ok(()) => {
+            let end = filesystem.iter().position(|&unit| unit == 0).unwrap_or(filesystem.len());
+            json!({"open_hresult": 0, "file_hresult": file_hresult, "volume_hresult": 0,
+                "filesystem": String::from_utf16_lossy(&filesystem[..end]), "flags": flags})
         }
-        Err(error) => error.code().0,
+        Err(error) => json!({"open_hresult": 0, "file_hresult": file_hresult, "volume_hresult": error.code().0}),
     }
 }
 
@@ -307,15 +328,16 @@ fn volume_observation(root: &Path, role: &str, root_probe: bool) {
     }));
 }
 
-fn run_consumer(root: &Path, work: &Path) -> Value {
-    let bytes = fs::read(work.join("network.json")).unwrap();
-    assert!(bytes.len() <= 4096);
-    let config: Value = serde_json::from_slice(&bytes).unwrap();
-    let action = config["action"].as_str().unwrap();
+fn run_consumer(root: &Path, work: &Path, action: &str, isolated: bool) -> Value {
     let package = root.join("runtime");
-    let runtime_write_error = OpenOptions::new().write(true).open(package.join("cm-host.json"))
-        .unwrap_err().raw_os_error();
-    assert_eq!(runtime_write_error, Some(5), "sealed runtime must be read-only in PSEC");
+    let runtime_write_error = if isolated {
+        let error = OpenOptions::new().write(true).open(package.join("cm-host.json"))
+            .unwrap_err().raw_os_error();
+        assert_eq!(error, Some(5), "sealed runtime must be read-only in PSEC");
+        error
+    } else {
+        None
+    };
     let cli = package.join("bin/codex.exe");
     let profile = work.join("profile");
     let project = work.join("project");
@@ -326,6 +348,8 @@ fn run_consumer(root: &Path, work: &Path) -> Value {
     for dir in [&project, &local, &roaming, &temp] {
         fs::create_dir_all(dir).unwrap();
     }
+    let absent_environment_error = fs::symlink_metadata(profile.join("environments.toml"))
+        .err().and_then(|error| error.raw_os_error());
     let system = std::env::var("SystemRoot").unwrap();
     let path = std::env::join_paths([package.join("codex-path"), Path::new(&system).join("System32")]).unwrap();
     let mut command = match action {
@@ -355,12 +379,16 @@ fn run_consumer(root: &Path, work: &Path) -> Value {
         .spawn().expect("launch fixed consumer inside the inherited PSEC");
     let pid = process.id();
     let exit = process.wait().unwrap().code();
-    if exit != Some(0) {
+    if !isolated || exit != Some(0) {
         let layout = json!({
             "profile_created": profile.is_dir(),
             "profile_owner_exists": profile.join(".cm-owner").is_file(),
             "snapshot_directory_created": temp.join("cm-snapshots").is_dir(),
             "ancestors": directory_access(&temp),
+            "absent_environment_error": absent_environment_error,
+            "work_storage": storage_information(work),
+            "temp_storage": storage_information(&temp),
+            "work_add_subdirectory_hresult": directory_open_hresult(work, FILE_ADD_SUBDIRECTORY.0),
         });
         fs::write(work.join("child.paths.log"), serde_json::to_vec(&layout).unwrap()).unwrap();
     }
@@ -407,7 +435,10 @@ fn child(root: &Path, role: &str, network_probe: bool, consumer: bool) -> ! {
         assert_eq!(descendant.wait().unwrap().code(), Some(38));
     }
     if consumer {
-        record["application"] = run_consumer(root, &work);
+        let bytes = fs::read(work.join("network.json")).unwrap();
+        assert!(bytes.len() <= 4096);
+        let config: Value = serde_json::from_slice(&bytes).unwrap();
+        record["application"] = run_consumer(root, &work, config["action"].as_str().unwrap(), true);
     }
     fs::write(work.join(format!("{role}.json")), serde_json::to_vec(&record).unwrap()).unwrap();
     process::exit(if role == "child" { 37 } else { 38 });
@@ -717,6 +748,11 @@ fn main() {
         "--broker" => broker(root, BrokerMode::Files),
         "--network" => broker(root, BrokerMode::Network),
         "--consumer" => broker(root, BrokerMode::Consumer),
+        "--ordinary-version" => {
+            let ordinary = root.join("ordinary-work");
+            fs::create_dir(&ordinary).unwrap();
+            run_consumer(root, &ordinary, "version", false);
+        }
         "--volume-broker" => broker(root, BrokerMode::Volume),
         "--volume-root" => broker(root, BrokerMode::ReadonlyRoot),
         "--volume-enumerate" => broker(root, BrokerMode::EnumerateRoot),

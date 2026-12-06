@@ -92,15 +92,22 @@ def protected_inputs(base, workspace):
         "deny_roots": list(map(str, denied))}, identities
 
 
-def run_version(label, args, timeout, *, root, logs):
+def run_version(label, args, timeout, *, root, logs, ordinary=False):
     with ci_progress.stage(label):
         env = {**os.environ, "RUST_BACKTRACE": "0"}
         result = subprocess.run(args, cwd=root, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, input=b"", timeout=timeout, check=False)
-        (logs / "isolated-host-stdout.log").write_bytes(result.stdout)
-        (logs / "isolated-host-stderr.log").write_bytes(result.stderr)
+        name = "ordinary-host" if ordinary else "isolated-host"
+        (logs / (name + "-stdout.log")).write_bytes(result.stdout)
+        (logs / (name + "-stderr.log")).write_bytes(result.stderr)
+        if ordinary:
+            diagnostic = root / "ordinary-work/child.paths.log"
+            if diagnostic.is_file() and 0 < diagnostic.stat().st_size <= 8192:
+                (logs / "ordinary-host-paths.json").write_bytes(diagnostic.read_bytes())
         if result.returncode or not re.fullmatch(rb"codex-cli [^\r\n]{1,100}[\r\n]*", result.stdout):
-            raise RuntimeError("Isolated managed Host did not report its version with a normal exit")
+            raise RuntimeError(f"{name} did not report its managed version with a normal exit")
+        if ordinary:
+            return result.returncode, result.stdout.decode("utf-8").strip()
     evidence = root / "work/psec-broker.json"
     if not 0 < evidence.stat().st_size <= 8192:
         raise RuntimeError("Unexpected PSEC broker evidence size")
@@ -313,6 +320,8 @@ def main():
                 raise RuntimeError("Protected file and hardlink controls must share the runner volume")
             report["file_controls"] = {"worker_and_harness": "actual", "cache": "disposable_canary",
                 "compilers": "installed_msvc", "hardlink_controls": "same_volume"}
+            _, report["ordinary_version"] = run_version("ordinary-managed-version",
+                [probe, "--ordinary-version", root], 45, root=root, logs=logs, ordinary=True)
             report["controls"] = isolation.network_controls(
                 lambda label, args, timeout: run_version(label, args, timeout, root=root, logs=logs),
                 probe, root, logs, inputs=inputs, consumer_action="version")
