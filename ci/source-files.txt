@@ -309,5 +309,6 @@ ci/scripts/windows_host_composition.py
 ci/scripts/windows_host_state.py
 ci/scripts/windows_host_concurrency.py
 ci/scripts/windows_runtime_support.py
+ci/scripts/windows_isolated_consumer.py
 ci/scripts/windows_host_preflight.py
 ci/scripts/windows_host_tui.py
