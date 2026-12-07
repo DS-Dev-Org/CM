@@ -142,7 +142,8 @@ def run_tui(probe, root, logs, inputs, executable, identity, mod_directory, mod_
                 raise RuntimeError(name + " failed; see " + name + ".log")
 
         with chdir(project):
-            installed = composition.install_enabled(profile, mods, install)
+            composition.install_enabled(profile, mods, install)
+        installed = composition.generation(profile, mods, set(mods))
         port = host.read(root / "network.json")["provider_port"]
         (profile / "config.toml").write_text(
             tui.configuration(project, f"http://127.0.0.1:{port}") + "tool_concurrency=1\n", encoding="utf-8")
