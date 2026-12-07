@@ -449,19 +449,27 @@ def native_protocol(root, temp, tools, report, run):
 def main():
     root = Path(__file__).resolve().parents[2]
     entry = record_run.require_hosted_worker(enabled=False)
-    authority(json.loads((Path(os.environ["RUNNER_TEMP"]) / "cm-worker-preflight.json").read_text()), entry, os.environ, key=KEY)
+    key = entry["key"]
+    if key == KEY:
+        target, arch, machine = TARGET, "arm64", 0xAA64
+        scopes = {"native-inputs": "V01g-native-inputs-and-abi-only", "v8-link": "V01h-native-v8-runtime-only",
+            "native-protocol": "V01i-native-protocol-library-only"}
+    elif key == "windows-x64":
+        target, arch, machine = "x86_64-pc-windows-msvc", "x64", 0x8664
+        scopes = {"native-abi": "V01-native-abi-only"}
+    else:
+        raise RuntimeError("Native inputs require a reviewed Windows platform")
+    authority(json.loads((Path(os.environ["RUNNER_TEMP"]) / "cm-worker-preflight.json").read_text()), entry, os.environ, key=key)
     stage = os.environ.get("CM_PREFLIGHT_STAGE")
-    if stage not in ("native-inputs", "v8-link", "native-protocol") or Path(os.environ["CM_SOURCE_DIR"]).resolve() != root:
-        raise RuntimeError("Native input preflight requires its exact reviewed stage/source")
+    if stage not in scopes or entry["target"] != target or Path(os.environ["CM_SOURCE_DIR"]).resolve() != root:
+        raise RuntimeError("Native input preflight requires its exact reviewed stage, target and source")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     if not logs.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()):
         raise RuntimeError("Native input text evidence must stay in runner temporary storage")
     logs.mkdir(parents=True, exist_ok=True)
     record_run.record(logs)
-    report = {"schema_version": 1, "status": "running", "stage": stage,
-        "scope": {"v8-link": "V01h-native-v8-runtime-only", "native-protocol": "V01i-native-protocol-library-only",
-            "native-inputs": "V01g-native-inputs-and-abi-only"}[stage],
-        "platform": KEY, "target": TARGET, "source_sha": os.environ["CM_SOURCE_SHA"],
+    report = {"schema_version": 1, "status": "running", "stage": stage, "scope": scopes[stage],
+        "platform": key, "target": target, "source_sha": os.environ["CM_SOURCE_SHA"],
         "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"], "request_id": os.environ["CM_REQUEST_ID"],
         "run_id": int(os.environ["GITHUB_RUN_ID"]), "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
         "cache_mode": "none", "cache_writes": 0, "cache_deletes": 0, "product_build": "not_run",
@@ -483,21 +491,21 @@ def main():
         if cfg["upstream"]["commit"] != REVISION or cfg["rust_toolchain"] != "1.95.0":
             raise RuntimeError("Native input pins changed and require review")
         cl = Path(shutil.which("cl.exe") or "")
-        if not cl.is_absolute() or tuple(part.lower() for part in cl.parts[-3:]) != ("hostarm64", "arm64", "cl.exe"):
-            raise RuntimeError("Missing installed native Hostarm64/arm64 MSVC")
+        if not cl.is_absolute() or tuple(part.lower() for part in cl.parts[-3:]) != ("host" + arch, arch, "cl.exe"):
+            raise RuntimeError("Missing installed native MSVC for " + target)
         report["environment"] = {name: os.environ[name] for name in (
             "ImageOS", "ImageVersion", "VCToolsVersion", "WindowsSDKVersion", "VCToolsInstallDir", "WindowsSdkDir")}
-        report["tools"] = {"cl": {"path": str(cl), **pe_fixture(cl.read_bytes(), False, expected_machine=0xAA64)}}
-        with tempfile.TemporaryDirectory(prefix="cm-windows-arm64-native-inputs-", dir=os.environ["RUNNER_TEMP"]) as directory:
+        report["tools"] = {"cl": {"path": str(cl), **pe_fixture(cl.read_bytes(), False, expected_machine=machine)}}
+        with tempfile.TemporaryDirectory(prefix=f"cm-{key}-native-inputs-", dir=os.environ["RUNNER_TEMP"]) as directory:
             temp = Path(directory)
-            toolchain = cfg["rust_toolchain"] + "-" + TARGET
+            toolchain = cfg["rust_toolchain"] + "-" + target
             run("native-toolchain", ["rustup", "toolchain", "install", toolchain, "--profile", "minimal"], 180)
             for name in ("rustc", "cargo"):
                 tool = Path(run("native-" + name + "-path", ["rustup", "which", "--toolchain", toolchain, name]))
-                report["tools"][name] = {"path": str(tool), **pe_fixture(tool.read_bytes(), False, expected_machine=0xAA64)}
+                report["tools"][name] = {"path": str(tool), **pe_fixture(tool.read_bytes(), False, expected_machine=machine)}
                 report[name] = run("native-" + name + "-version", [tool, "-Vv"])
-                if "host: " + TARGET not in report[name].splitlines():
-                    raise RuntimeError(name + " is not the fixed native ARM64 host")
+                if "host: " + target not in report[name].splitlines():
+                    raise RuntimeError(name + " is not the fixed native host for " + target)
             inputs = sorted([*root.glob("crates/cm-abi/src/*.rs"), *root.glob("crates/cm-abi/include/*.h"),
                 *(root / "fixtures" / name / "layout.c" for name in LAYOUTS)])
             report["abi_source_sha256"] = {str(path.relative_to(root)).replace("\\", "/"): sha(path) for path in inputs}
@@ -507,14 +515,20 @@ def main():
                 run("compile-" + name, [cl, "/nologo", "/Bv", "/std:c11", "/W4", "/WX", "/O2", "/MT", "/utf-8", "/TC",
                     root / "fixtures" / name / "layout.c", "/Fo" + str(temp / (name + ".obj")),
                     "/Fe" + str(binary), "/link", "/INCREMENTAL:NO"], 120)
-                identity = pe_fixture(binary.read_bytes(), False, expected_machine=0xAA64)
+                identity = pe_fixture(binary.read_bytes(), False, expected_machine=machine)
                 report["c_abi"][name] = {"binary": identity, "layout": exact_record(run("run-" + name, [binary]), expected)}
             tests = temp / "cm-abi-tests.exe"
             run("compile-rust-abi", [report["tools"]["rustc"]["path"], "--edition=2021", "--test",
-                "--target", TARGET, root / "crates/cm-abi/src/lib.rs", "-o", tests], 120)
-            report["rust_abi"] = {"binary": pe_fixture(tests.read_bytes(), False, expected_machine=0xAA64),
+                "--target", target, root / "crates/cm-abi/src/lib.rs", "-o", tests], 120)
+            report["rust_abi"] = {"binary": pe_fixture(tests.read_bytes(), False, expected_machine=machine),
                 **rust_results(run("run-rust-abi", [tests, "--test-threads=1"])),
                 "historical_test_names": True, "experimental_abi_2_3_separate": True}
+            if stage == "native-abi":
+                if any(sha(root / relative) != expected for relative, expected in report["abi_source_sha256"].items()):
+                    raise RuntimeError("Native ABI inputs changed during execution")
+                run("source-pristine", ["git", "-C", root, "diff", "--exit-code"])
+                report["status"] = "observed_native_abi_only"
+                return
             upstream = temp / "fixed-upstream-inputs"
             report["upstream"] = {"repository": "openai/codex", "commit": REVISION, "scope": "six-fixed-files-only", "files": {}}
             for relative, expected in SOURCE_HASHES.items():
@@ -933,10 +947,16 @@ def self_check():
                 raise AssertionError("Existing pinned input overwritten")
             fetch.assert_not_called()
         root = Path(__file__).resolve().parents[2]
-        for changes in ({"CM_PREFLIGHT_STAGE": "isolation-inputs"}, {"CM_SOURCE_DIR": str(temp)}):
-            env = {"RUNNER_TEMP": str(temp), "CM_SOURCE_DIR": str(root), "CM_PREFLIGHT_STAGE": "native-inputs", **changes}
+        for key, target, stage, source in (
+                (KEY, TARGET, "isolation-inputs", root),
+                (KEY, TARGET, "native-inputs", temp),
+                (KEY, TARGET, "native-abi", root),
+                ("windows-x64", "x86_64-pc-windows-msvc", "native-inputs", root),
+                ("windows-x64", TARGET, "native-abi", root)):
+            env = {"RUNNER_TEMP": str(temp), "CM_SOURCE_DIR": str(source), "CM_PREFLIGHT_STAGE": stage}
+            entry = {"key": key, "target": target}
             (temp / "cm-worker-preflight.json").write_text("{}", encoding="utf-8")
-            with patch.dict(os.environ, env, clear=True), patch.object(record_run, "require_hosted_worker", return_value={}), \
+            with patch.dict(os.environ, env, clear=True), patch.object(record_run, "require_hosted_worker", return_value=entry), \
                     patch(__name__ + ".authority"), patch("shutil.which") as tool, patch("urllib.request.urlopen") as fetch:
                 try:
                     main()
