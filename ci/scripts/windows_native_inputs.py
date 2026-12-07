@@ -328,6 +328,55 @@ def v8_link(temp, tools, values, report, run, *, target_triple=TARGET, machine=0
         os.chdir(previous)
 
 
+def win64_protoc_file(path):
+    name, limit = "bin/protoc.exe", 32 * 1024 * 1024
+    with zipfile.ZipFile(path) as archive:
+        matches = [row for row in archive.infolist() if row.filename.casefold() == name]
+        if len(matches) != 1 or matches[0].filename != name or not 128 <= matches[0].file_size <= limit or (
+                matches[0].external_attr >> 16) & 0o170000 not in (0, 0o100000):
+            raise RuntimeError("Expected one bounded regular win64 protoc executable")
+        with archive.open(matches[0]) as source:
+            data = source.read(limit + 1)
+        if len(data) != matches[0].file_size:
+            raise RuntimeError("Win64 protoc input length differs")
+    return data
+
+
+def native_win64_protoc(temp, logs, report, run):
+    version, package = "31.1", "protoc-31.1-win64.zip"
+    repository = "protocolbuffers/protobuf"
+    archive = temp / package
+    result = report["protoc_replacement"] = {
+        "version_expected": "libprotoc " + version, "native": False, "executed": False,
+        "scope": "official-prebuilt-tool-only", "host_build_integration": "not_run",
+        "release_tag": "v" + version, "license_spdx": "BSD-3-Clause",
+    }
+    result["distribution"] = download("https://github.com/" + repository + "/releases/download/v" + version + "/" + package,
+        archive, "70381b116ab0d71cb6a5177d9b17c7c13415866603a0fd40d513dafe32d56c35", 4 * 1024 * 1024)
+    result["checksum_manifest"] = "https://github.com/microsoft/winget-pkgs/blob/e062c33593dc253e57e4096b4925974fe0a38f9d/manifests/g/Google/Protobuf/31.1/Google.Protobuf.installer.yaml"
+    license_file = logs / "protoc-license.txt"
+    result["license"] = download("https://raw.githubusercontent.com/" + repository + "/74211c0dfc2777318ab53c2cd2c317a2ef9012de/LICENSE",
+        license_file, "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d", 4096)
+    protoc, proto, descriptor = temp / "protoc.exe", temp / "native-smoke.proto", temp / "native-smoke.pb"
+    data = win64_protoc_file(archive)
+    result["binary"] = pe_fixture(data, False, expected_machine=0x8664)
+    protoc.write_bytes(data)
+    result["native"] = True
+    result["version"] = run("win64-protoc-version", [protoc, "--version"])
+    if result["version"] != result["version_expected"]:
+        raise RuntimeError("Native protoc version differs from the fixed vendored version")
+    proto.write_text('syntax = "proto3"; package cm.preflight; message Probe { uint64 value = 1; }\n', encoding="utf-8")
+    run("win64-protoc-descriptor", [protoc, "--proto_path=" + str(temp), "--descriptor_set_out=" + str(descriptor), proto])
+    if not descriptor.is_file() or not 0 < descriptor.stat().st_size <= 4096:
+        raise RuntimeError("Missing bounded native protoc descriptor")
+    result["descriptor_sha256"] = sha(descriptor)
+    if result["descriptor_sha256"] != "817ce64bf320bae61006563baff1679fc00bb2bcbbd89d4afefe6d3a4c915bf3":
+        raise RuntimeError("Native protoc descriptor differs from the reviewed 31.1 fixture")
+    if sha(protoc) != result["binary"]["sha256"]:
+        raise RuntimeError("Native protoc input changed during execution")
+    result["executed"] = True
+
+
 def verified_protoc(temp, report):
     tool = temp / "protoc-build/protoc.exe"
     inputs = report.get("protoc_replacement", {})
@@ -496,7 +545,8 @@ def main():
             "native-protocol": "V01i-native-protocol-library-only"}
     elif key == "windows-x64":
         target, arch, machine = X64_TARGET, "x64", 0x8664
-        scopes = {"native-abi": "V01-native-abi-only", "v8-link": "V01-native-v8-runtime-only"}
+        scopes = {"native-abi": "V01-native-abi-only", "v8-link": "V01-native-v8-runtime-only",
+            "native-protoc": "V01-native-protoc-only"}
     else:
         raise RuntimeError("Native inputs require a reviewed Windows platform")
     authority(json.loads((Path(os.environ["RUNNER_TEMP"]) / "cm-worker-preflight.json").read_text()), entry, os.environ, key=key)
@@ -530,6 +580,13 @@ def main():
         cfg = json.loads((root / ".github/cm-ci.json").read_text(encoding="utf-8"))
         if cfg["upstream"]["commit"] != REVISION or cfg["rust_toolchain"] != "1.95.0":
             raise RuntimeError("Native input pins changed and require review")
+        if stage == "native-protoc":
+            report["environment"] = {name: os.environ[name] for name in ("ImageOS", "ImageVersion")}
+            with tempfile.TemporaryDirectory(prefix="cm-windows-x64-protoc-", dir=os.environ["RUNNER_TEMP"]) as directory:
+                native_win64_protoc(Path(directory), logs, report, run)
+            run("source-pristine", ["git", "-C", root, "diff", "--exit-code"])
+            report["status"] = "observed_native_protoc_only"
+            return
         cl = Path(shutil.which("cl.exe") or "")
         if not cl.is_absolute() or tuple(part.lower() for part in cl.parts[-3:]) != ("host" + arch, arch, "cl.exe"):
             raise RuntimeError("Missing installed native MSVC for " + target)
@@ -665,6 +722,23 @@ def self_check():
                 pass
             else:
                 raise AssertionError("Invalid native Ninja ZIP accepted")
+        for case in ("regular", "missing", "duplicate", "symlink", "truncated"):
+            archive = temp / "win64-protoc.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                member = zipfile.ZipInfo("bin/another.exe" if case == "missing" else "bin/protoc.exe")
+                member.external_attr = (0o120777 if case == "symlink" else 0o100644) << 16
+                output.writestr(member, bytes(127 if case == "truncated" else 128))
+                if case == "duplicate":
+                    output.writestr("bin/PROTOC.EXE", bytes(128))
+            if case == "regular":
+                assert win64_protoc_file(archive) == bytes(128)
+            else:
+                try:
+                    win64_protoc_file(archive)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("Invalid win64 protoc ZIP accepted")
         env = {"VSINSTALLDIR": str(temp), "WindowsSdkDir": str(temp), "WindowsSDKVersion": "1"}
         for case in ("foreign-tool", "wrong-source", "cxx-standard", "upb-input"):
             def invoke(label, args, *_):
@@ -975,8 +1049,10 @@ def self_check():
                 (KEY, TARGET, "isolation-inputs", root),
                 (KEY, TARGET, "native-inputs", temp),
                 (KEY, TARGET, "native-abi", root),
+                (KEY, TARGET, "native-protoc", root),
                 ("windows-x64", X64_TARGET, "native-inputs", root),
                 ("windows-x64", X64_TARGET, "native-protocol", root),
+                ("windows-x64", X64_TARGET, "native-protoc", temp),
                 ("windows-x64", TARGET, "native-abi", root),
                 ("windows-x64", TARGET, "v8-link", root)):
             env = {"RUNNER_TEMP": str(temp), "CM_SOURCE_DIR": str(source), "CM_PREFLIGHT_STAGE": stage}
