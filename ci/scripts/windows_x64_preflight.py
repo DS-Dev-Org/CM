@@ -792,6 +792,35 @@ def main(*, key=KEY):
             candidate = stage / "candidate.dll"
             shutil.copyfile(payload, candidate)
             (stage / "candidate.dll.replacement").write_bytes(b"replacement must never be loaded")
+            hardlink = stage / "candidate-link.dll"
+            os.link(candidate, hardlink)
+            if not hardlink.samefile(candidate) or candidate.stat().st_nlink != 2:
+                raise RuntimeError("Missing actual hardlink identity control")
+            _, text = run("hardlink-before-constructor", [probe, "load", candidate, digest], codes=(2,))
+            report["controls"]["hardlink_rejected"] = exact_record(text,
+                {"status": "rejected", "gate": "pin-file", "error": 13, "native_executed": False})
+            hardlink.unlink()
+            alias = temp / "reparse-ancestor"
+            alias.symlink_to(stage, target_is_directory=True)
+            alias_candidate = alias / candidate.name
+            if not alias.is_symlink() or not alias_candidate.samefile(candidate):
+                raise RuntimeError("Missing actual reparse ancestor control")
+            _, text = run("reparse-ancestor-before-constructor", [probe, "load", alias_candidate, digest], codes=(2,))
+            report["controls"]["reparse_ancestor_rejected"] = exact_record(text,
+                {"status": "rejected", "gate": "pin-ancestors", "error": 4393, "native_executed": False})
+            alias.unlink()
+            if marker.exists():
+                raise RuntimeError("An invalid path executed a constructor")
+            with interactive(
+                "unavailable-system-dependency", [probe, "load-unavailable-dependency", candidate, digest],
+            ) as (loader, receive):
+                exact_record(receive(), {"status": "ready", "gate": "verified-pin", "native_executed": False})
+                loader.stdin.write("L")
+                loader.stdin.flush()
+                report["controls"]["system_dependency_rejected"] = exact_record(receive(),
+                    {"status": "rejected", "gate": "system-dependency", "error": 193, "native_executed": False})
+                if loader.wait(timeout=10) != 2 or marker.exists():
+                    raise RuntimeError("Unavailable system dependency reached a constructor")
             wrong = ("1" if digest[0] != "1" else "2") + digest[1:]
             _, text = run("wrong-hash-before-constructor", [probe, "load", candidate, wrong], codes=(2,))
             report["controls"]["wrong_hash"] = exact_record(text,

@@ -37,24 +37,19 @@ static int rejected(const char *gate, DWORD error) {
     return 2;
 }
 
-static int load(const wchar_t *path, const wchar_t *expected) {
+static int load(const wchar_t *path, const wchar_t *expected, BOOL unavailable_dependency) {
     Pin p;
     if (!pin(&p, path)) return rejected(p.file_attempted ? "pin-file" : "pin-ancestors", GetLastError());
     if (!sha256(p.file, expected)) return rejected("payload-hash", ERROR_INVALID_DATA);
     puts("{\"status\":\"ready\",\"gate\":\"verified-pin\",\"native_executed\":false}");
     fflush(stdout);
     if (getchar() != 'L') return rejected("load-barrier", ERROR_OPERATION_ABORTED);
-    HANDLE current = CreateFileW(p.path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    FILE_ID_INFO id;
-    LARGE_INTEGER size;
-    if (current == INVALID_HANDLE_VALUE || !GetFileInformationByHandleEx(current, FileIdInfo, &id, sizeof(id))
-        || !GetFileSizeEx(current, &size) || memcmp(&id, &p.id, sizeof(id)) || size.QuadPart != p.size.QuadPart)
-        return rejected("pinned-identity", ERROR_INVALID_DATA);
-    CloseHandle(current);
-    HMODULE module = LoadLibraryExW(p.path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE module = cm_windows_pin_load(&p, unavailable_dependency ?
+        L"cm-windows-fixture-absent-6e5f91b9.dll" : L"kernel32.dll");
+    if (unavailable_dependency && !module && GetLastError() == ERROR_BAD_EXE_FORMAT)
+        return rejected("system-dependency", ERROR_BAD_EXE_FORMAT);
     if (!module) {
-        printf("{\"status\":\"failed\",\"gate\":\"LoadLibraryExW\",\"error\":%lu,\"native_executed\":true}\n", GetLastError());
+        printf("{\"status\":\"failed\",\"gate\":\"cm_windows_pin_load\",\"error\":%lu,\"native_executed\":true}\n", GetLastError());
         return 2;
     }
     typedef int (WINAPI *Sentinel)(void);
@@ -311,7 +306,8 @@ int wmain(int argc, wchar_t **argv) {
         if (!wcscmp(argv[1], L"pin-held") && getchar() != 'Q') return rejected("pin-barrier", ERROR_OPERATION_ABORTED);
         return 0;
     }
-    if (argc == 4 && !wcscmp(argv[1], L"load")) return load(argv[2], argv[3]);
+    if (argc == 4 && !wcscmp(argv[1], L"load")) return load(argv[2], argv[3], FALSE);
+    if (argc == 4 && !wcscmp(argv[1], L"load-unavailable-dependency")) return load(argv[2], argv[3], TRUE);
     if (argc == 4 && !wcscmp(argv[1], L"hold")) return hold(argv[2], argv[3]);
     if (argc == 4 && !wcscmp(argv[1], L"attack")) return attack(argv[2], argv[3]);
     return rejected("arguments", ERROR_INVALID_PARAMETER);
