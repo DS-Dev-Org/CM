@@ -64,3 +64,144 @@ diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
      if cm_commands::try_parse().is_ok_and(|cli| {
          matches!(
              cli.subcommand,
+diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
+index 520004d..9263be6 100644
+--- a/codex-rs/Cargo.lock
++++ b/codex-rs/Cargo.lock
+@@ -5124,6 +5124,7 @@ dependencies = [
+  "dirs",
+  "pretty_assertions",
+  "tempfile",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+diff --git a/codex-rs/utils/home-dir/Cargo.toml b/codex-rs/utils/home-dir/Cargo.toml
+index 2d2de02..6c3d05f 100644
+--- a/codex-rs/utils/home-dir/Cargo.toml
++++ b/codex-rs/utils/home-dir/Cargo.toml
+@@ -11,6 +11,9 @@ workspace = true
+ codex-utils-absolute-path = { workspace = true }
+ dirs = { workspace = true }
+ 
++[target.'cfg(windows)'.dependencies]
++windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
++
+ [dev-dependencies]
+ pretty_assertions = { workspace = true }
+ tempfile = { workspace = true }
+diff --git a/codex-rs/utils/home-dir/src/lib.rs b/codex-rs/utils/home-dir/src/lib.rs
+index caa4356..0a7db61 100644
+--- a/codex-rs/utils/home-dir/src/lib.rs
++++ b/codex-rs/utils/home-dir/src/lib.rs
+@@ -40,12 +40,23 @@ fn find_codex_home_from_env(codex_home_env: Option<&str>) -> std::io::Result<Abs
+                     format!("CODEX_HOME points to {val:?}, but that path is not a directory"),
+                 ))
+             } else {
+-                let canonical = path.canonicalize().map_err(|err| {
+-                    std::io::Error::new(
+-                        err.kind(),
+-                        format!("failed to canonicalize CODEX_HOME {val:?}: {err}"),
+-                    )
+-                })?;
++                let canonical = path
++                    .canonicalize()
++                    .or_else(|err| {
++                        #[cfg(windows)]
++                        if err.kind() == std::io::ErrorKind::PermissionDenied
++                            && let Some(canonical) = canonicalize_local_windows_home(&path)
++                        {
++                            return Ok(canonical);
++                        }
++                        Err(err)
++                    })
++                    .map_err(|err| {
++                        std::io::Error::new(
++                            err.kind(),
++                            format!("failed to canonicalize CODEX_HOME {val:?}: {err}"),
++                        )
++                    })?;
+                 AbsolutePathBuf::from_absolute_path(canonical)
+             }
+         }
+@@ -62,6 +73,80 @@ fn find_codex_home_from_env(codex_home_env: Option<&str>) -> std::io::Result<Abs
+     }
+ }
+ 
++
++#[cfg(windows)]
++fn canonicalize_local_windows_home(path: &std::path::Path) -> Option<PathBuf> {
++    use std::ffi::OsString;
++    use std::fs::File;
++    use std::fs::OpenOptions;
++    use std::os::windows::ffi::OsStringExt;
++    use std::os::windows::fs::OpenOptionsExt;
++    use std::os::windows::io::AsRawHandle;
++    use std::path::Component;
++    use std::path::Path;
++    use std::path::Prefix;
++    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
++    use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
++    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
++    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
++    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
++    use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_NT;
++
++    fn open_directory(path: &Path) -> Option<File> {
++        let file = OpenOptions::new()
++            .access_mode(FILE_READ_ATTRIBUTES)
++            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
++            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
++            .open(path)
++            .ok()?;
++        file.metadata().ok()?.is_dir().then_some(file)
++    }
++
++    fn native_name(file: &File) -> Option<Vec<u16>> {
++        let mut name = vec![0; 32_768];
++        // SAFETY: The open file handle and writable buffer remain valid for the call.
++        let length = unsafe {
++            GetFinalPathNameByHandleW(
++                file.as_raw_handle(),
++                name.as_mut_ptr(),
++                name.len() as u32,
++                VOLUME_NAME_NT,
++            )
++        } as usize;
++        if length == 0 || length >= name.len() {
++            return None;
++        }
++        name.truncate(length);
++        Some(name)
++    }
++
++    let Some(Component::Prefix(prefix)) = path.components().next() else {
++        return None;
++    };
++    if !path.is_absolute() || !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
++        return None;
++    }
++    let root = path.ancestors().last()?;
++    let root_file = open_directory(root)?;
++    let directory = open_directory(path)?;
++    let root_name = native_name(&root_file)?;
++    let separator = u16::from(b'\\');
++    let root_name = root_name.strip_suffix(&[separator]).unwrap_or(&root_name);
++    let volume_name = String::from_utf16(root_name).ok()?;
++    let volume_number = volume_name.strip_prefix(r"\Device\HarddiskVolume")?;
++    if volume_number.is_empty() || !volume_number.bytes().all(|c| c.is_ascii_digit()) {
++        return None;
++    }
++
++    let name = native_name(&directory)?;
++    let suffix = name.strip_prefix(root_name)?;
++    if suffix.is_empty() {
++        return Some(root.to_owned());
++    }
++    // The opened directory's normalized path must remain on the pinned drive.
++    Some(root.join(OsString::from_wide(suffix.strip_prefix(&[separator])?)))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::find_codex_home_from_env;
