@@ -62,6 +62,7 @@ int wmain(int argc, wchar_t **argv) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting = {0};
     HANDLE in_read = NULL, in_write = NULL, out_read = NULL, out_write = NULL, reader = NULL, job = NULL;
+    HANDLE executable = INVALID_HANDLE_VALUE;
     HPCON console = NULL;
     Drain drain = {0};
     COORD initial = {96, 28}, resized = {120, 40};
@@ -70,7 +71,7 @@ int wmain(int argc, wchar_t **argv) {
     SIZE_T attribute_size = 0;
     BOOL attributes = FALSE, assigned = FALSE, did_resize = FALSE, ok = FALSE;
     const char *phase = "setup";
-    wchar_t command[8192], image[4096];
+    wchar_t command[8192], image[4096], expected_image[4096];
     if (swprintf_s(command, _countof(command), L"\"%ls\" cm --home \"%ls\" launch --", argv[1], argv[2]) < 0)
         goto done;
     if (!CreatePipe(&in_read, &in_write, NULL, 0) || !CreatePipe(&out_read, &out_write, NULL, 0)
@@ -93,6 +94,16 @@ int wmain(int argc, wchar_t **argv) {
     job = CreateJobObjectW(NULL, NULL);
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) goto done;
+    phase = "launch-image-source";
+    executable = CreateFileW(argv[1], FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (executable == INVALID_HANDLE_VALUE) goto done;
+    DWORD expected_size = GetFinalPathNameByHandleW(executable, expected_image, _countof(expected_image), VOLUME_NAME_NT);
+    if (!expected_size) goto done;
+    if (expected_size >= _countof(expected_image)) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        goto done;
+    }
     phase = "launch-create";
     if (!CreateProcessW(argv[1], command, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
         NULL, NULL, &startup.StartupInfo, &child)) goto done;
@@ -100,8 +111,8 @@ int wmain(int argc, wchar_t **argv) {
     if (!AssignProcessToJobObject(job, child.hProcess)) goto done;
     assigned = TRUE;
     phase = "launch-image";
-    if (!QueryFullProcessImageNameW(child.hProcess, 0, image, &path_size)) goto done;
-    if (CompareStringOrdinal(image, -1, argv[1], -1, TRUE) != CSTR_EQUAL) {
+    if (!QueryFullProcessImageNameW(child.hProcess, PROCESS_NAME_NATIVE, image, &path_size)) goto done;
+    if (CompareStringOrdinal(image, -1, expected_image, -1, TRUE) != CSTR_EQUAL) {
         SetLastError(ERROR_INVALID_NAME);
         goto done;
     }
@@ -155,6 +166,7 @@ done:
     if (out_write) CloseHandle(out_write);
     if (child.hThread) CloseHandle(child.hThread);
     if (child.hProcess) CloseHandle(child.hProcess);
+    if (executable != INVALID_HANDLE_VALUE) CloseHandle(executable);
     if (job) CloseHandle(job);
     if (attributes) DeleteProcThreadAttributeList(startup.lpAttributeList);
     free(startup.lpAttributeList);
