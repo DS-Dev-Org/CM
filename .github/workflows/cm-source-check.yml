@@ -131,6 +131,12 @@ jobs:
           assert "          - runtime-library\n" in win_recipe
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'runtime-library'") == 1
           assert "python -B cm-source/ci/scripts/windows_runtime_preflight.py" in win_recipe
+          runtime_git = win_recipe.index("if ($env:CM_PREFLIGHT_STAGE -eq 'runtime-library') {")
+          source_checkout = win_recipe.index("id: source")
+          assert runtime_git < source_checkout
+          assert "'GIT_CONFIG_COUNT=3'" in win_recipe[runtime_git:source_checkout]
+          assert "'GIT_CONFIG_KEY_0=core.autocrlf'" in win_recipe[runtime_git:source_checkout]
+          assert "'GIT_CONFIG_VALUE_0=false'" in win_recipe[runtime_git:source_checkout]
           for stage in ("native-abi", "v8-link", "native-protoc", "native-protocol"):
               assert f"          - {stage}\n" in win_recipe
               assert win_recipe.count(f"if: env.CM_PREFLIGHT_STAGE == '{stage}'") == 1
