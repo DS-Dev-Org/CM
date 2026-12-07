@@ -390,9 +390,10 @@ def kernel_failure_trace(temp, logs, label, run, report, *, kind="registry", fil
             timer.start()
     except Exception as error:
         state["start_error"] = type(error).__name__
-    try:
-        yield
-    finally:
+
+    def stop():
+        if "stop_code" in state or "stop_error" in state:
+            return
         try:
             state["stop_code"], _ = run(prefix + "stop",
                 [system / "logman.exe", "stop", session, "-ets"], 15, codes=None)
@@ -406,6 +407,11 @@ def kernel_failure_trace(temp, logs, label, run, report, *, kind="registry", fil
                     state["timer_cleanup_error"] = "still_alive"
             except Exception as error:
                 state["timer_cleanup_error"] = type(error).__name__
+
+    try:
+        yield stop
+    finally:
+        stop()
         if started:
             try:
                 failure = logs / (label + ".log")
@@ -444,19 +450,26 @@ if($check.Count -ne 128 -or $check[0].Sequence -ne 336 -or $check[63].Sequence -
 $wide=@(Select-ChildEvents $sample @(1,2,9) 256)
 if($wide.Count -ne 336 -or $wide[0].Sequence -ne 144 -or $wide[255].Sequence -ne 399 -or
     $wide[256].Sequence -ne 0 -or $wide[-1].Sequence -ne 79){throw 'File trace tail selection self-check failed'}
-$queryOptions=@{}
-if($FilterChildPids){
-    $predicates=@($ids|ForEach-Object{"@ProcessID=$_"})
-    $queryOptions.FilterXPath='*[System[Execution['+($predicates -join ' or ')+']]]'
-}
+$examined=0
 try {
-    $scanned=@(Get-WinEvent -Path $Trace -Oldest -MaxEvents 20000 @queryOptions -ErrorAction Stop)
+    if($FilterChildPids){
+        $scanned=@(Get-WinEvent -Path $Trace -Oldest -ErrorAction Stop | Where-Object {
+            $examined++
+            $keep=$ids -contains [long]$_.ProcessId
+            if(-not $keep){$_.Dispose()}
+            $keep
+        } | Select-Object -First 20000)
+    } else {
+        $scanned=@(Get-WinEvent -Path $Trace -Oldest -MaxEvents 20000 -ErrorAction Stop)
+    }
 } catch {
     if(-not $FilterChildPids -or $_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*'){throw}
     $scanned=@()
 }
 $matched=@($scanned|Where-Object{$ids -contains [long]$_.ProcessId})
-if($FilterChildPids -and $matched.Count -ne $scanned.Count){throw 'Child PID query returned an unrelated event'}
+if($FilterChildPids -and ($matched.Count -ne $scanned.Count -or $examined -lt $matched.Count)){
+    throw 'Inconsistent streamed child PID count'
+}
 $selected=@(Select-ChildEvents $matched $ids $limit)
 $counts=@(foreach($childId in $ids){
     $count=@($matched|Where-Object{[long]$_.ProcessId -eq $childId}).Count
@@ -476,7 +489,10 @@ $events=@($selected|ForEach-Object{
 $result=[pscustomobject]@{diagnostic_only=$true;child_pids=$ids;scan_limit=20000;scan_limit_reached=($scanned.Count -eq 20000);
     selected_limit=($limit*3);per_child_limit=$limit;child_event_counts=$counts;selection_self_check='pass';
     truncated=(@($counts|Where-Object truncated).Count -gt 0);events=$events}
-if($FilterChildPids){$result|Add-Member -NotePropertyName scan_scope -NotePropertyValue 'child_pids'}
+if($FilterChildPids){
+    $result|Add-Member -NotePropertyName scan_scope -NotePropertyValue 'child_pids_streamed'
+    $result|Add-Member -NotePropertyName examined_count -NotePropertyValue $examined
+}
 $text=$result|ConvertTo-Json -Depth 8 -Compress
 $utf8=New-Object Text.UTF8Encoding($false)
 if($utf8.GetByteCount($text) -gt 524288){throw 'Oversized filtered trace'}
@@ -703,10 +719,14 @@ def main(*, key=KEY):
                 if descendant_stage:
                     with (
                         sxs_failure_trace(temp, logs, label, run, report),
-                        kernel_failure_trace(temp, logs, label, run, report, filter_child_pids=True),
+                        kernel_failure_trace(temp, logs, label, run, report, filter_child_pids=True) as stop_registry,
                         kernel_failure_trace(temp, logs, label, run, report, kind="file"),
                     ):
-                        _, text = run(label, args, 120)
+                        try:
+                            _, text = run(label, args, 120)
+                        finally:
+                            # Stop the circular registry trace before the file decoder runs.
+                            stop_registry()
                 elif catalog_network_stage:
                     with kernel_failure_trace(temp, logs, label, run, report):
                         _, text = run(label, args, 120)
@@ -895,8 +915,12 @@ def self_check():
 
             with patch.object(threading, "Timer") as timer_factory:
                 timer_factory.return_value.is_alive.return_value = False
-                with kernel_failure_trace(temp, temp, "probe", scoped_trace_run, {}, filter_child_pids=filter_child_pids):
-                    pass
+                with kernel_failure_trace(
+                    temp, temp, "probe", scoped_trace_run, {}, filter_child_pids=filter_child_pids,
+                ) as stop_trace:
+                    if filter_child_pids:
+                        stop_trace()
+                        assert calls == ["registry-trace-start", "registry-trace-stop"]
             assert calls == ["registry-trace-start", "registry-trace-stop", "registry-trace-extract"]
         for start_code, stop_code, expired, data in ((0, 0, False, b"SxS diagnostic\n"),
                 (0, 0, True, "SxS diagnostic\n".encode("utf-16")), (1, 0, False, b"unused"),
