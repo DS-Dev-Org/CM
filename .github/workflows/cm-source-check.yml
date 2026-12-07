@@ -122,14 +122,15 @@ jobs:
               for row in mac_worker["files"]]
           assert all(row["source"] in paths for row in win_worker["files"])
           win_recipe = Path("ci/worker/windows-x64-preflight.yml").read_text()
-          assert "runs-on: windows-2025" in win_recipe and "timeout-minutes: 15" in win_recipe
+          assert "runs-on: windows-2025" in win_recipe and "inputs.stage == 'v8-link' && 25 || 15" in win_recipe
           assert win_recipe.count("cache-mode: none") == 2 and "CM_CACHE_MODE: none" in win_recipe
           assert "windows_x64_preflight.py" in win_recipe and "cancel-in-progress: false" in win_recipe
           assert "windows_isolation_preflight.py" in win_recipe and "default: loader-terminal" in win_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'loader-terminal'" in win_recipe
-          assert "          - native-abi\n" in win_recipe
-          assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'native-abi'") == 1
-          assert "python -B cm-source/ci/scripts/windows_native_inputs.py" in win_recipe
+          for stage in ("native-abi", "v8-link"):
+              assert f"          - {stage}\n" in win_recipe
+              assert win_recipe.count(f"if: env.CM_PREFLIGHT_STAGE == '{stage}'") == 1
+          assert win_recipe.count("python -B cm-source/ci/scripts/windows_native_inputs.py") == 2
           assert "if: env.CM_PREFLIGHT_STAGE == 'isolation-availability'" in win_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'lpac-network'" in win_recipe
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'lpac-registry-read'") == 1
@@ -146,7 +147,7 @@ jobs:
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-catalog'") == 1
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-network'") == 1
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-descendant'") == 1
-          assert "-notin @('loader-terminal', 'native-abi', 'isolation-availability', 'lpac-network', 'lpac-registry-read', 'lpac-registry-restricted', 'lpac-restricted-network', 'lpac-socket-availability', 'lpac-socket-share', 'lpac-shared-peer-observation', 'lpac-shared-transfer', 'restricted-appcontainer-network', 'restricted-appcontainer-files', 'restricted-code-appcontainer-files', 'restricted-installer-appcontainer-files', 'restricted-installer-private-catalog', 'restricted-installer-private-network', 'restricted-installer-private-descendant')" in win_recipe
+          assert "-notin @('loader-terminal', 'native-abi', 'v8-link', 'isolation-availability', 'lpac-network', 'lpac-registry-read', 'lpac-registry-restricted', 'lpac-restricted-network', 'lpac-socket-availability', 'lpac-socket-share', 'lpac-shared-peer-observation', 'lpac-shared-transfer', 'restricted-appcontainer-network', 'restricted-appcontainer-files', 'restricted-code-appcontainer-files', 'restricted-installer-appcontainer-files', 'restricted-installer-private-catalog', 'restricted-installer-private-network', 'restricted-installer-private-descendant')" in win_recipe
           assert "fixtures/native-loader/windows-lpac-network.c" in paths
           assert "-arch=x64 -host_arch=x64" in win_recipe and "shell: pwsh" in win_recipe
           assert not any(value in win_recipe for value in ("actions/cache/", "cache-save", "secrets.",

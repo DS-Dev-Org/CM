@@ -23,6 +23,7 @@ from windows_x64_preflight import authority, exact_record, pe_fixture
 
 KEY = "windows-arm64"
 TARGET = "aarch64-pc-windows-msvc"
+X64_TARGET = "x86_64-pc-windows-msvc"
 REVISION = "e4568a3538c9cab6627d64ff8cdfc7d98b79b7db"
 SOURCE_HASHES = {
     "scripts/codex_package/v8.py": "a6ec2a955af2e99e8823aeaf8ea079aa8af170f7758fd639dfec7cc7bf91f238",
@@ -83,7 +84,7 @@ def download(url, path, expected, limit):
     return {"url": url, "bytes": size, "sha256": expected}
 
 
-def coff_members(path, evidence):
+def coff_members(path, evidence, *, expected_machine=0xAA64):
     # Only inspect member machines here; product linking and dependency checks remain separate gates.
     size = path.stat().st_size
     if not 68 <= size <= 1024 * 1024 * 1024:
@@ -121,8 +122,8 @@ def coff_members(path, evidence):
                     header_size = 56
                 elif struct.unpack_from("<H", data, 16)[0] != 0:
                     raise RuntimeError("Expected COFF object without an image optional header")
-                if machine != 0xAA64 or not 1 <= sections <= (length - header_size) // 40:
-                    raise RuntimeError("Non-ARM64 or truncated V8 COFF object at " + str(offset))
+                if machine != expected_machine or not 1 <= sections <= (length - header_size) // 40:
+                    raise RuntimeError(f"Unexpected machine 0x{machine:04X} or truncated V8 COFF object at {offset}")
                 objects += 1
                 rows.append((offset, length, machine, name))
                 if objects > 20000:
@@ -136,7 +137,7 @@ def coff_members(path, evidence):
     if not objects or not special["/"] or len(text.encode("ascii")) > 900000:
         raise RuntimeError("Missing or oversized complete V8 member evidence")
     evidence.write_text(text, encoding="ascii")
-    return {"scope": "all-coff-object-member-machines", "machine": 0xAA64, "objects": objects,
+    return {"scope": "all-coff-object-member-machines", "machine": expected_machine, "objects": objects,
         "metadata_members": special, "bytes": size, "sha256": sha(path),
         "members_file": evidence.name, "members_sha256": sha(evidence), "link_test": "not_run"}
 
@@ -271,7 +272,7 @@ def v8_executable(text, target, source):
     return found[0]
 
 
-def v8_link(temp, tools, values, report, run):
+def v8_link(temp, tools, values, report, run, *, target_triple=TARGET, machine=0xAA64):
     if any(os.environ.get(name) for name in (
             "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "V8_FROM_SOURCE")):
         raise RuntimeError("V8 proof of concept requires the fixed native compiler without overrides")
@@ -290,25 +291,25 @@ def v8_link(temp, tools, values, report, run):
     target.mkdir()
     cargo_home.mkdir()
     linker = Path(tools["cl"]["path"]).with_name("link.exe")
-    tools["link"] = {"path": str(linker), **pe_fixture(linker.read_bytes(), False, expected_machine=0xAA64)}
+    tools["link"] = {"path": str(linker), **pe_fixture(linker.read_bytes(), False, expected_machine=machine)}
     result = report["v8_runtime"] = {"scope": "fixed-upstream-proof-of-concept-only", "builds": 0,
         "executed": False, "source_sha256": expected, "cli_builds": 0, "native_protoc_builds": 0,
         "host_integration": "not_run"}
     os.environ.update({**values, "CARGO_HOME": str(cargo_home), "CARGO_TARGET_DIR": str(target),
-        "CARGO_INCREMENTAL": "0", "RUSTC": tools["rustc"]["path"], "RUSTUP_TOOLCHAIN": "1.95.0-" + TARGET,
-        "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER": str(linker)})
+        "CARGO_INCREMENTAL": "0", "RUSTC": tools["rustc"]["path"], "RUSTUP_TOOLCHAIN": "1.95.0-" + target_triple,
+        "CARGO_TARGET_" + target_triple.upper().replace("-", "_") + "_LINKER": str(linker)})
     previous = Path.cwd()
     try:
         os.chdir(checkout / "codex-rs")
         result["builds"] = 1
-        output = run("native-v8-build", [tools["cargo"]["path"], "test", "--locked", "--target", TARGET,
+        output = run("native-v8-build", [tools["cargo"]["path"], "test", "--locked", "--target", target_triple,
             "-p", "codex-v8-poc", "--features", "sandbox", "--lib", "--no-run",
             "--message-format=json-render-diagnostics", "-j", "2"], 1080)
         binary = v8_executable(output, target, checkout / "codex-rs/v8-poc/src/lib.rs")
         result["binary_bytes"] = binary.stat().st_size
         if result["binary_bytes"] > 256 * 1024 * 1024:
             raise RuntimeError("Oversized native V8 test executable")
-        result["binary"] = pe_fixture(binary.read_bytes(), False, expected_machine=0xAA64,
+        result["binary"] = pe_fixture(binary.read_bytes(), False, expected_machine=machine,
             maximum_bytes=256 * 1024 * 1024)
         if any(sha(checkout / path) != digest for path, digest in expected.items()) or any(
                 sha(Path(values[name])) != report["v8"][digest] for name, digest in (
@@ -446,6 +447,45 @@ def native_protocol(root, temp, tools, report, run):
         os.chdir(previous)
 
 
+def fixed_upstream_inputs(temp, report):
+    upstream = temp / "fixed-upstream-inputs"
+    report["upstream"] = {"repository": "openai/codex", "commit": REVISION, "scope": "six-fixed-files-only", "files": {}}
+    for relative, expected in SOURCE_HASHES.items():
+        path = upstream / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        report["upstream"]["files"][relative] = download(
+            "https://raw.githubusercontent.com/openai/codex/" + REVISION + "/" + relative, path, expected, 524288)
+    return upstream
+
+
+def resolve_v8_inputs(upstream, temp, logs, report, target, machine):
+    if any(os.environ.get(name) for name in ("V8_FROM_SOURCE", "RUSTY_V8_ARCHIVE", "RUSTY_V8_SRC_BINDING_PATH")):
+        raise RuntimeError("V8 overrides are not native input evidence")
+    os.environ["CODEX_REPO_ROOT"] = str(upstream)
+    sys.path.insert(0, str(upstream / "scripts"))
+    with ci_progress.stage("fixed-native-v8-inputs"):
+        specs = importlib.import_module("codex_package.targets").TARGET_SPECS
+        resolver = importlib.import_module("codex_package.v8")
+        values = resolver.resolve_codex_v8_cargo_env(specs[target], environ={}, cache_root=temp / "v8-inputs")
+        if set(values) != {"RUSTY_V8_ARCHIVE", "RUSTY_V8_SRC_BINDING_PATH"} or resolver.resolved_v8_crate_version() != "152.2.0":
+            raise RuntimeError("Fixed V8 resolver/version differs")
+        archive, binding = (Path(values[name]) for name in ("RUSTY_V8_ARCHIVE", "RUSTY_V8_SRC_BINDING_PATH"))
+        library = temp / "rusty_v8.lib"
+        with gzip.open(archive, "rb") as source, library.open("xb") as output:
+            size = 0
+            while data := source.read(1024 * 1024):
+                size += len(data)
+                if size > 1024 * 1024 * 1024:
+                    raise RuntimeError("Uncompressed V8 library exceeds preflight bound")
+                output.write(data)
+        report["v8"] = {"version": "152.2.0", "profile": resolver.V8_ARTIFACT_PROFILE,
+            "archive_sha256": sha(archive), "archive_bytes": archive.stat().st_size,
+            "binding_sha256": sha(binding), "binding_bytes": binding.stat().st_size,
+            "manifest_sha256": sha(archive.with_suffix("").with_suffix(".sha256")),
+            **coff_members(library, logs / "v8-members.csv", expected_machine=machine)}
+    return values
+
+
 def main():
     root = Path(__file__).resolve().parents[2]
     entry = record_run.require_hosted_worker(enabled=False)
@@ -455,8 +495,8 @@ def main():
         scopes = {"native-inputs": "V01g-native-inputs-and-abi-only", "v8-link": "V01h-native-v8-runtime-only",
             "native-protocol": "V01i-native-protocol-library-only"}
     elif key == "windows-x64":
-        target, arch, machine = "x86_64-pc-windows-msvc", "x64", 0x8664
-        scopes = {"native-abi": "V01-native-abi-only"}
+        target, arch, machine = X64_TARGET, "x64", 0x8664
+        scopes = {"native-abi": "V01-native-abi-only", "v8-link": "V01-native-v8-runtime-only"}
     else:
         raise RuntimeError("Native inputs require a reviewed Windows platform")
     authority(json.loads((Path(os.environ["RUNNER_TEMP"]) / "cm-worker-preflight.json").read_text()), entry, os.environ, key=key)
@@ -506,6 +546,16 @@ def main():
                 report[name] = run("native-" + name + "-version", [tool, "-Vv"])
                 if "host: " + target not in report[name].splitlines():
                     raise RuntimeError(name + " is not the fixed native host for " + target)
+            if key == "windows-x64" and stage == "v8-link":
+                upstream = fixed_upstream_inputs(temp, report)
+                values = resolve_v8_inputs(upstream, temp, logs, report, target, machine)
+                run("source-pristine", ["git", "-C", root, "diff", "--exit-code"])
+                v8_link(temp, report["tools"], values, report, run, target_triple=target, machine=machine)
+                if any(sha(upstream / relative) != expected for relative, expected in SOURCE_HASHES.items()):
+                    raise RuntimeError("Native V8 preflight changed its source inputs")
+                run("source-pristine-after-v8", ["git", "-C", root, "diff", "--exit-code"])
+                report["status"] = "observed_native_v8_runtime_only"
+                return
             inputs = sorted([*root.glob("crates/cm-abi/src/*.rs"), *root.glob("crates/cm-abi/include/*.h"),
                 *(root / "fixtures" / name / "layout.c" for name in LAYOUTS)])
             report["abi_source_sha256"] = {str(path.relative_to(root)).replace("\\", "/"): sha(path) for path in inputs}
@@ -529,13 +579,7 @@ def main():
                 run("source-pristine", ["git", "-C", root, "diff", "--exit-code"])
                 report["status"] = "observed_native_abi_only"
                 return
-            upstream = temp / "fixed-upstream-inputs"
-            report["upstream"] = {"repository": "openai/codex", "commit": REVISION, "scope": "six-fixed-files-only", "files": {}}
-            for relative, expected in SOURCE_HASHES.items():
-                path = upstream / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                report["upstream"]["files"][relative] = download(
-                    "https://raw.githubusercontent.com/openai/codex/" + REVISION + "/" + relative, path, expected, 524288)
+            upstream = fixed_upstream_inputs(temp, report)
             packages = tomllib.loads((upstream / "codex-rs/Cargo.lock").read_text())["package"]
             report["protoc"] = {"native": False, "executed": False, "crates": {}}
             for name, member, limit in (("protoc-bin-vendored", "src/lib.rs", 65536),
@@ -571,30 +615,7 @@ def main():
                         if not descriptor.is_file() or not 0 < descriptor.stat().st_size <= 4096:
                             raise RuntimeError("Missing bounded native protoc descriptor")
                         report["protoc"]["descriptor_sha256"] = sha(descriptor)
-            if any(os.environ.get(name) for name in ("V8_FROM_SOURCE", "RUSTY_V8_ARCHIVE", "RUSTY_V8_SRC_BINDING_PATH")):
-                raise RuntimeError("V8 overrides are not native input evidence")
-            os.environ["CODEX_REPO_ROOT"] = str(upstream)
-            sys.path.insert(0, str(upstream / "scripts"))
-            with ci_progress.stage("fixed-native-v8-inputs"):
-                specs = importlib.import_module("codex_package.targets").TARGET_SPECS
-                resolver = importlib.import_module("codex_package.v8")
-                values = resolver.resolve_codex_v8_cargo_env(specs[TARGET], environ={}, cache_root=temp / "v8-inputs")
-                if set(values) != {"RUSTY_V8_ARCHIVE", "RUSTY_V8_SRC_BINDING_PATH"} or resolver.resolved_v8_crate_version() != "152.2.0":
-                    raise RuntimeError("Fixed V8 resolver/version differs")
-                archive, binding = (Path(values[name]) for name in ("RUSTY_V8_ARCHIVE", "RUSTY_V8_SRC_BINDING_PATH"))
-                library = temp / "rusty_v8.lib"
-                with gzip.open(archive, "rb") as source, library.open("xb") as output:
-                    size = 0
-                    while data := source.read(1024 * 1024):
-                        size += len(data)
-                        if size > 1024 * 1024 * 1024:
-                            raise RuntimeError("Uncompressed V8 library exceeds preflight bound")
-                        output.write(data)
-                report["v8"] = {"version": "152.2.0", "profile": resolver.V8_ARTIFACT_PROFILE,
-                    "archive_sha256": sha(archive), "archive_bytes": archive.stat().st_size,
-                    "binding_sha256": sha(binding), "binding_bytes": binding.stat().st_size,
-                    "manifest_sha256": sha(archive.with_suffix("").with_suffix(".sha256")),
-                    **coff_members(library, logs / "v8-members.csv")}
+            values = resolve_v8_inputs(upstream, temp, logs, report, target, machine)
             if any(sha(upstream / relative) != expected for relative, expected in SOURCE_HASHES.items()) or any(
                     sha(root / relative) != expected for relative, expected in report["abi_source_sha256"].items()):
                 raise RuntimeError("Native input preflight changed its source inputs")
@@ -878,6 +899,9 @@ def self_check():
         valid = b"!<arch>\n" + member("/", b"index") + member("normal.obj/", normal) + member("big.obj/", big)
         path.write_bytes(valid)
         assert coff_members(path, evidence)["objects"] == 2
+        path.write_bytes(valid.replace(b"\x64\xaa", b"\x64\x86"))
+        x64_members = coff_members(path, evidence, expected_machine=0x8664)
+        assert x64_members["objects"] == 2 and x64_members["machine"] == 0x8664
         for invalid in (b"", valid[:-1], valid + b"x", valid.replace(b"!<arch>", b"!<thin>"),
                 valid.replace(b"\x64\xaa", b"\x64\x86", 1), valid.replace(b"normal.obj/", b"//        ", 1),
                 b"!<arch>\n" + member("normal.obj/", normal),
@@ -951,8 +975,10 @@ def self_check():
                 (KEY, TARGET, "isolation-inputs", root),
                 (KEY, TARGET, "native-inputs", temp),
                 (KEY, TARGET, "native-abi", root),
-                ("windows-x64", "x86_64-pc-windows-msvc", "native-inputs", root),
-                ("windows-x64", TARGET, "native-abi", root)):
+                ("windows-x64", X64_TARGET, "native-inputs", root),
+                ("windows-x64", X64_TARGET, "native-protocol", root),
+                ("windows-x64", TARGET, "native-abi", root),
+                ("windows-x64", TARGET, "v8-link", root)):
             env = {"RUNNER_TEMP": str(temp), "CM_SOURCE_DIR": str(source), "CM_PREFLIGHT_STAGE": stage}
             entry = {"key": key, "target": target}
             (temp / "cm-worker-preflight.json").write_text("{}", encoding="utf-8")
