@@ -358,7 +358,7 @@ def sxs_failure_trace(temp, logs, label, run, report):
 
 
 @contextmanager
-def kernel_failure_trace(temp, logs, label, run, report, *, kind="registry"):
+def kernel_failure_trace(temp, logs, label, run, report, *, kind="registry", filter_child_pids=False):
     system = Path(os.environ["SystemRoot"]) / "System32"
     provider = {"registry": "Microsoft-Windows-Kernel-Registry", "file": "Microsoft-Windows-Kernel-File"}[kind]
     prefix = kind + "-trace-"
@@ -413,7 +413,10 @@ def kernel_failure_trace(temp, logs, label, run, report, *, kind="registry"):
                         and "Native diagnostic child:" in failure.read_text(encoding="utf-8", errors="strict")):
                     pids = diagnostic_child_pids(failure.read_text(encoding="utf-8", errors="strict"))
                     script = temp / ("read-" + kind + "-trace.ps1")
-                    script.write_text(r'''param([string]$Trace,[string]$Output,[string]$TargetIds,[ValidateSet('registry','file')][string]$Kind)
+                    script.write_text(r'''param(
+    [string]$Trace,[string]$Output,[string]$TargetIds,
+    [ValidateSet('registry','file')][string]$Kind,[switch]$FilterChildPids
+)
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Diagnostics\Microsoft.PowerShell.Diagnostics.psd1') -ErrorAction Stop
 if($TargetIds -notmatch '^[1-9][0-9]{0,9}(,[1-9][0-9]{0,9}){0,2}$'){throw 'Invalid child IDs'}
@@ -441,8 +444,19 @@ if($check.Count -ne 128 -or $check[0].Sequence -ne 336 -or $check[63].Sequence -
 $wide=@(Select-ChildEvents $sample @(1,2,9) 256)
 if($wide.Count -ne 336 -or $wide[0].Sequence -ne 144 -or $wide[255].Sequence -ne 399 -or
     $wide[256].Sequence -ne 0 -or $wide[-1].Sequence -ne 79){throw 'File trace tail selection self-check failed'}
-$scanned=@(Get-WinEvent -Path $Trace -Oldest -MaxEvents 20000 -ErrorAction Stop)
+$queryOptions=@{}
+if($FilterChildPids){
+    $predicates=@($ids|ForEach-Object{"@ProcessID=$_"})
+    $queryOptions.FilterXPath='*[System[Execution['+($predicates -join ' or ')+']]]'
+}
+try {
+    $scanned=@(Get-WinEvent -Path $Trace -Oldest -MaxEvents 20000 @queryOptions -ErrorAction Stop)
+} catch {
+    if(-not $FilterChildPids -or $_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*'){throw}
+    $scanned=@()
+}
 $matched=@($scanned|Where-Object{$ids -contains [long]$_.ProcessId})
+if($FilterChildPids -and $matched.Count -ne $scanned.Count){throw 'Child PID query returned an unrelated event'}
 $selected=@(Select-ChildEvents $matched $ids $limit)
 $counts=@(foreach($childId in $ids){
     $count=@($matched|Where-Object{[long]$_.ProcessId -eq $childId}).Count
@@ -462,15 +476,19 @@ $events=@($selected|ForEach-Object{
 $result=[pscustomobject]@{diagnostic_only=$true;child_pids=$ids;scan_limit=20000;scan_limit_reached=($scanned.Count -eq 20000);
     selected_limit=($limit*3);per_child_limit=$limit;child_event_counts=$counts;selection_self_check='pass';
     truncated=(@($counts|Where-Object truncated).Count -gt 0);events=$events}
+if($FilterChildPids){$result|Add-Member -NotePropertyName scan_scope -NotePropertyValue 'child_pids'}
 $text=$result|ConvertTo-Json -Depth 8 -Compress
 $utf8=New-Object Text.UTF8Encoding($false)
 if($utf8.GetByteCount($text) -gt 524288){throw 'Oversized filtered trace'}
 [IO.File]::WriteAllText($Output,$text,$utf8)
 ''', encoding="utf-8")
                     output = logs / (kind + "-trace-diagnostic.json")
-                    state["extract_code"], _ = run(prefix + "extract", [system / "WindowsPowerShell/v1.0/powershell.exe",
+                    args = [system / "WindowsPowerShell/v1.0/powershell.exe",
                         "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, "-Trace", trace,
-                        "-Output", output, "-TargetIds", ",".join(map(str, pids)), "-Kind", kind], 30, codes=None)
+                        "-Output", output, "-TargetIds", ",".join(map(str, pids)), "-Kind", kind]
+                    if filter_child_pids:
+                        args.append("-FilterChildPids")
+                    state["extract_code"], _ = run(prefix + "extract", args, 30, codes=None)
                     state["filtered_output_written"] = output.is_file()
             except Exception as error:
                 state["decode_error"] = type(error).__name__
@@ -683,8 +701,11 @@ def main(*, key=KEY):
                             run(name + "-permissions", [system / "icacls.exe", path])
                     args = [candidate, mode, source_canary, cache_canary, cl]
                 if descendant_stage:
-                    with sxs_failure_trace(temp, logs, label, run, report), kernel_failure_trace(temp, logs, label, run, report), \
-                            kernel_failure_trace(temp, logs, label, run, report, kind="file"):
+                    with (
+                        sxs_failure_trace(temp, logs, label, run, report),
+                        kernel_failure_trace(temp, logs, label, run, report, filter_child_pids=True),
+                        kernel_failure_trace(temp, logs, label, run, report, kind="file"),
+                    ):
                         _, text = run(label, args, 120)
                 elif catalog_network_stage:
                     with kernel_failure_trace(temp, logs, label, run, report):
@@ -860,6 +881,23 @@ def self_check():
                 assert report[kind + "_trace_diagnostic"]["stop_error"] == "OSError"
             if start_code is None:
                 assert report[kind + "_trace_diagnostic"]["start_error"] == "OSError"
+        (temp / "probe.log").write_text(child, encoding="utf-8")
+        (temp / "registry.etl").write_bytes(b"mocked ETL")
+        for filter_child_pids in (False, True):
+            calls = []
+
+            def scoped_trace_run(label, args, timeout, codes=None):
+                calls.append(label)
+                if label == "registry-trace-extract":
+                    assert ("-FilterChildPids" in args) is filter_child_pids
+                    assert args[args.index("-TargetIds") + 1] == "4294967295"
+                return 0, ""
+
+            with patch.object(threading, "Timer") as timer_factory:
+                timer_factory.return_value.is_alive.return_value = False
+                with kernel_failure_trace(temp, temp, "probe", scoped_trace_run, {}, filter_child_pids=filter_child_pids):
+                    pass
+            assert calls == ["registry-trace-start", "registry-trace-stop", "registry-trace-extract"]
         for start_code, stop_code, expired, data in ((0, 0, False, b"SxS diagnostic\n"),
                 (0, 0, True, "SxS diagnostic\n".encode("utf-16")), (1, 0, False, b"unused"),
                 (None, 0, False, b"unused"), (0, None, False, b"unused"), (0, 1, False, b"unused"),
