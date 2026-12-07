@@ -309,6 +309,9 @@ def terminal(command, directory, env, logs, requests, *, requires_review=False, 
             process.stdin.flush()
             wait_for(lambda: b"CM_RESIZED\n" in diagnostics.replace(b"\r\n", b"\n"), "ConPTY resize")
             if interaction is None:
+                if requires_review:
+                    # Bracketed paste is enabled before Codex can review a submitted draft.
+                    wait_for(lambda: b"\x1b]7501;state=idle:app=codex\x1b\\" in output, "idle session")
                 offset = len(output)
                 send(b"\x1b[200~" + PROMPT.encode() + b"\x1b[201~")
                 wait_for(lambda: visible(output[offset:], PROMPT), "complete rendered input")
