@@ -127,10 +127,11 @@ jobs:
           assert "windows_x64_preflight.py" in win_recipe and "cancel-in-progress: false" in win_recipe
           assert "windows_isolation_preflight.py" in win_recipe and "default: loader-terminal" in win_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'loader-terminal'" in win_recipe
-          for stage in ("native-abi", "v8-link", "native-protoc"):
+          assert "inputs.stage == 'native-protocol' && 35 ||" in win_recipe
+          for stage in ("native-abi", "v8-link", "native-protoc", "native-protocol"):
               assert f"          - {stage}\n" in win_recipe
               assert win_recipe.count(f"if: env.CM_PREFLIGHT_STAGE == '{stage}'") == 1
-          assert win_recipe.count("python -B cm-source/ci/scripts/windows_native_inputs.py") == 3
+          assert win_recipe.count("python -B cm-source/ci/scripts/windows_native_inputs.py") == 4
           assert "if: env.CM_PREFLIGHT_STAGE == 'isolation-availability'" in win_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'lpac-network'" in win_recipe
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'lpac-registry-read'") == 1
@@ -147,7 +148,7 @@ jobs:
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-catalog'") == 1
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-network'") == 1
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-descendant'") == 1
-          assert "-notin @('loader-terminal', 'native-abi', 'v8-link', 'native-protoc', 'isolation-availability', 'lpac-network', 'lpac-registry-read', 'lpac-registry-restricted', 'lpac-restricted-network', 'lpac-socket-availability', 'lpac-socket-share', 'lpac-shared-peer-observation', 'lpac-shared-transfer', 'restricted-appcontainer-network', 'restricted-appcontainer-files', 'restricted-code-appcontainer-files', 'restricted-installer-appcontainer-files', 'restricted-installer-private-catalog', 'restricted-installer-private-network', 'restricted-installer-private-descendant')" in win_recipe
+          assert "-notin @('loader-terminal', 'native-abi', 'v8-link', 'native-protoc', 'native-protocol', 'isolation-availability', 'lpac-network', 'lpac-registry-read', 'lpac-registry-restricted', 'lpac-restricted-network', 'lpac-socket-availability', 'lpac-socket-share', 'lpac-shared-peer-observation', 'lpac-shared-transfer', 'restricted-appcontainer-network', 'restricted-appcontainer-files', 'restricted-code-appcontainer-files', 'restricted-installer-appcontainer-files', 'restricted-installer-private-catalog', 'restricted-installer-private-network', 'restricted-installer-private-descendant')" in win_recipe
           assert "fixtures/native-loader/windows-lpac-network.c" in paths
           assert "-arch=x64 -host_arch=x64" in win_recipe and "shell: pwsh" in win_recipe
           assert not any(value in win_recipe for value in ("actions/cache/", "cache-save", "secrets.",

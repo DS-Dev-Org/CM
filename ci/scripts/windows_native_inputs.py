@@ -24,6 +24,7 @@ from windows_x64_preflight import authority, exact_record, pe_fixture
 KEY = "windows-arm64"
 TARGET = "aarch64-pc-windows-msvc"
 X64_TARGET = "x86_64-pc-windows-msvc"
+X64_PROTOC_EXE_SHA256 = "128705333700ef804992656829b558e919686944d948bdead6caedf011fc238b"
 REVISION = "e4568a3538c9cab6627d64ff8cdfc7d98b79b7db"
 SOURCE_HASHES = {
     "scripts/codex_package/v8.py": "a6ec2a955af2e99e8823aeaf8ea079aa8af170f7758fd639dfec7cc7bf91f238",
@@ -342,26 +343,28 @@ def win64_protoc_file(path):
     return data
 
 
-def native_win64_protoc(temp, logs, report, run):
-    version, package = "31.1", "protoc-31.1-win64.zip"
-    repository = "protocolbuffers/protobuf"
-    archive = temp / package
-    result = report["protoc_replacement"] = {
-        "version_expected": "libprotoc " + version, "native": False, "executed": False,
-        "scope": "official-prebuilt-tool-only", "host_build_integration": "not_run",
-        "release_tag": "v" + version, "license_spdx": "BSD-3-Clause",
-    }
-    result["distribution"] = download("https://github.com/" + repository + "/releases/download/v" + version + "/" + package,
+def prepare_win64_protoc(temp, result):
+    archive, protoc = temp / "protoc-31.1-win64.zip", temp / "protoc.exe"
+    result["distribution"] = download("https://github.com/protocolbuffers/protobuf/releases/download/v31.1/" + archive.name,
         archive, "70381b116ab0d71cb6a5177d9b17c7c13415866603a0fd40d513dafe32d56c35", 4 * 1024 * 1024)
     result["checksum_manifest"] = "https://github.com/microsoft/winget-pkgs/blob/e062c33593dc253e57e4096b4925974fe0a38f9d/manifests/g/Google/Protobuf/31.1/Google.Protobuf.installer.yaml"
-    license_file = logs / "protoc-license.txt"
-    result["license"] = download("https://raw.githubusercontent.com/" + repository + "/74211c0dfc2777318ab53c2cd2c317a2ef9012de/LICENSE",
-        license_file, "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d", 4096)
-    protoc, proto, descriptor = temp / "protoc.exe", temp / "native-smoke.proto", temp / "native-smoke.pb"
     data = win64_protoc_file(archive)
     result["binary"] = pe_fixture(data, False, expected_machine=0x8664)
     protoc.write_bytes(data)
     result["native"] = True
+    return protoc
+
+
+def native_win64_protoc(temp, logs, report, run):
+    result = report["protoc_replacement"] = {
+        "version_expected": "libprotoc 31.1", "native": False, "executed": False,
+        "scope": "official-prebuilt-tool-only", "host_build_integration": "not_run",
+        "release_tag": "v31.1", "license_spdx": "BSD-3-Clause",
+    }
+    protoc = prepare_win64_protoc(temp, result)
+    result["license"] = download("https://raw.githubusercontent.com/protocolbuffers/protobuf/74211c0dfc2777318ab53c2cd2c317a2ef9012de/LICENSE",
+        logs / "protoc-license.txt", "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d", 4096)
+    proto, descriptor = temp / "native-smoke.proto", temp / "native-smoke.pb"
     result["version"] = run("win64-protoc-version", [protoc, "--version"])
     if result["version"] != result["version_expected"]:
         raise RuntimeError("Native protoc version differs from the fixed vendored version")
@@ -377,22 +380,26 @@ def native_win64_protoc(temp, logs, report, run):
     result["executed"] = True
 
 
-def verified_protoc(temp, report):
-    tool = temp / "protoc-build/protoc.exe"
+def verified_protoc(temp, report, *, machine=0xAA64):
     inputs = report.get("protoc_replacement", {})
-    if (not tool.is_file() or tool.is_symlink() or not tool.resolve().is_relative_to(temp.resolve())
-            or not 128 <= tool.stat().st_size <= 32 * 1024 * 1024 or inputs.get("native") is not True
-            or inputs.get("executed") is not True or inputs.get("version") != "libprotoc 31.1"
-            or inputs.get("cxx_standard") != 17 or any(inputs.get("sources", {}).get(name, {}).get("commit") != revision
-                for name, _, revision in PROTOC_SOURCES)):
+    if machine == 0x8664:
+        tool = temp / "protoc.exe"
+        qualified = inputs.get("binary", {}).get("sha256") == X64_PROTOC_EXE_SHA256
+    else:
+        tool = temp / "protoc-build/protoc.exe"
+        qualified = (inputs.get("executed") is True and inputs.get("version") == "libprotoc 31.1"
+            and inputs.get("cxx_standard") == 17 and all(inputs.get("sources", {}).get(name, {}).get("commit") == revision
+                for name, _, revision in PROTOC_SOURCES))
+    if (not qualified or inputs.get("native") is not True or not tool.is_file() or tool.is_symlink()
+            or not tool.resolve().is_relative_to(temp.resolve()) or not 128 <= tool.stat().st_size <= 32 * 1024 * 1024):
         raise RuntimeError("Verified native protoc is required before protocol compilation")
     if sha(tool) != inputs.get("binary", {}).get("sha256") or pe_fixture(
-            tool.read_bytes(), False, expected_machine=0xAA64) != inputs["binary"]:
+            tool.read_bytes(), False, expected_machine=machine) != inputs["binary"]:
         raise RuntimeError("Native protoc changed before protocol compilation")
     return tool
 
 
-def native_protocol(root, temp, tools, report, run):
+def native_protocol(root, temp, tools, report, run, *, target_triple=TARGET, machine=0xAA64):
     if any(os.environ.get(name) for name in (
             "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
             "V8_FROM_SOURCE", "CM_NATIVE_PROTOC")):
@@ -431,20 +438,20 @@ def native_protocol(root, temp, tools, report, run):
         "cli_builds": 0, "v8_builds": 0, "host_integration": "not_run", "cache_identity": "probe-inputs-only",
         "cargo_home": str(cargo_home), "dependency_preparation": "not_run"}
     run("protocol-native-components", ["rustup", "component", "add", "clippy", "rustfmt",
-        "--toolchain", "1.95.0-" + TARGET], 180)
+        "--toolchain", "1.95.0-" + target_triple], 180)
     for name in ("rustfmt", "cargo-clippy", "clippy-driver"):
-        path = Path(run("protocol-" + name + "-path", ["rustup", "which", "--toolchain", "1.95.0-" + TARGET, name]))
-        tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=0xAA64)}
+        path = Path(run("protocol-" + name + "-path", ["rustup", "which", "--toolchain", "1.95.0-" + target_triple, name]))
+        tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=machine)}
     run("protocol-overlay-fmt", [tools["rustfmt"]["path"], "--edition", "2024", "--check", overlay], 30)
     if run("protocol-preparation-delta", [*git, "diff", "HEAD", "--name-only"]) != build_name or run(
             "protocol-preparation-untracked", [*git, "ls-files", "--others", "--exclude-standard"]):
         raise RuntimeError("Protocol checkout changed before compilation")
     os.environ.update({"CARGO_HOME": str(cargo_home), "CARGO_TARGET_DIR": str(target), "CARGO_INCREMENTAL": "0",
-        "RUSTC": tools["rustc"]["path"], "RUSTUP_TOOLCHAIN": "1.95.0-" + TARGET})
+        "RUSTC": tools["rustc"]["path"], "RUSTUP_TOOLCHAIN": "1.95.0-" + target_triple})
     previous = Path.cwd()
     try:
         os.chdir(checkout / "codex-rs")
-        run("protocol-dependencies", [tools["cargo"]["path"], "tree", "--locked", "--target", TARGET,
+        run("protocol-dependencies", [tools["cargo"]["path"], "tree", "--locked", "--target", target_triple,
             "-p", "codex-code-mode-protocol", "--edges", "normal,build", "--depth", "1"], 180)
         if any(sha(checkout / path) != value for path, value in expected.items()) or sha(overlay) != overlay_hash:
             raise RuntimeError("Protocol source or overlay changed during dependency preparation")
@@ -452,22 +459,30 @@ def native_protocol(root, temp, tools, report, run):
                 "protocol-dependency-untracked", [*git, "ls-files", "--others", "--exclude-standard"]):
             raise RuntimeError("Protocol checkout changed during dependency preparation")
         result["dependency_preparation"] = "pass"
-        native_protoc(temp, tools, report, run)
-        protoc = verified_protoc(temp, report)
+        if machine == 0x8664:
+            result["protoc_reference_run_id"] = 47875450627
+            result["overlay"]["scope"] = "protocol-preflight-only"
+            report["protoc_replacement"] = {"scope": "verified-official-prebuilt-input"}
+            prepare_win64_protoc(temp, report["protoc_replacement"])
+            linker = Path(tools["cl"]["path"]).with_name("link.exe")
+            tools["link"] = {"path": str(linker), **pe_fixture(linker.read_bytes(), False, expected_machine=machine)}
+        else:
+            native_protoc(temp, tools, report, run)
+        protoc = verified_protoc(temp, report, machine=machine)
         result["protoc_sha256"] = report["protoc_replacement"]["binary"]["sha256"]
-        os.environ.update({"CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER": tools["link"]["path"],
+        os.environ.update({"CARGO_TARGET_" + target_triple.upper().replace("-", "_") + "_LINKER": tools["link"]["path"],
             "CM_NATIVE_PROTOC": str(protoc)})
-        verified_protoc(temp, report)
+        verified_protoc(temp, report, machine=machine)
         if any(sha(checkout / path) != value for path, value in expected.items()) or sha(overlay) != overlay_hash:
             raise RuntimeError("Protocol source or overlay changed before compilation")
         if run("protocol-source-delta-before", [*git, "diff", "HEAD", "--name-only"]) != build_name or run(
                 "protocol-source-untracked-before", [*git, "ls-files", "--others", "--exclude-standard"]):
             raise RuntimeError("Protocol checkout changed before compilation")
         result["builds"] = 1
-        run("native-protocol-clippy", [tools["cargo"]["path"], "clippy", "--locked", "--target", TARGET,
+        run("native-protocol-clippy", [tools["cargo"]["path"], "clippy", "--locked", "--target", target_triple,
             "-p", "codex-code-mode-protocol", "--lib", "--message-format=short", "-j", "2", "--", "-D", "warnings"], 1080)
-        generated = list((target / TARGET / "debug/build").glob("codex-code-mode-protocol-*/out/codex.code_mode.v1.rs"))
-        metadata = list((target / TARGET / "debug/deps").glob("libcodex_code_mode_protocol-*.rmeta"))
+        generated = list((target / target_triple / "debug/build").glob("codex-code-mode-protocol-*/out/codex.code_mode.v1.rs"))
+        metadata = list((target / target_triple / "debug/deps").glob("libcodex_code_mode_protocol-*.rmeta"))
         if len(generated) != 1 or len(metadata) != 1 or any(path.is_symlink() or not path.is_file() or
                 not 0 < path.stat().st_size <= limit for path, limit in (
                     (generated[0], 1024 * 1024), (metadata[0], 32 * 1024 * 1024))):
@@ -485,7 +500,7 @@ def native_protocol(root, temp, tools, report, run):
         result["library_metadata"] = {"bytes": metadata[0].stat().st_size, "sha256": sha(metadata[0])}
         if any(sha(checkout / path) != value for path, value in expected.items()) or sha(overlay) != overlay_hash:
             raise RuntimeError("Protocol source or overlay changed during compilation")
-        verified_protoc(temp, report)
+        verified_protoc(temp, report, machine=machine)
         if any(sha(Path(tool["path"])) != tool["sha256"] for tool in tools.values()):
             raise RuntimeError("Protocol native tool changed during compilation")
         if run("protocol-source-delta", [*git, "diff", "HEAD", "--name-only"]) != build_name or run(
@@ -546,7 +561,7 @@ def main():
     elif key == "windows-x64":
         target, arch, machine = X64_TARGET, "x64", 0x8664
         scopes = {"native-abi": "V01-native-abi-only", "v8-link": "V01-native-v8-runtime-only",
-            "native-protoc": "V01-native-protoc-only"}
+            "native-protoc": "V01-native-protoc-only", "native-protocol": "V01-native-protocol-library-only"}
     else:
         raise RuntimeError("Native inputs require a reviewed Windows platform")
     authority(json.loads((Path(os.environ["RUNNER_TEMP"]) / "cm-worker-preflight.json").read_text()), entry, os.environ, key=key)
@@ -603,6 +618,11 @@ def main():
                 report[name] = run("native-" + name + "-version", [tool, "-Vv"])
                 if "host: " + target not in report[name].splitlines():
                     raise RuntimeError(name + " is not the fixed native host for " + target)
+            if key == "windows-x64" and stage == "native-protocol":
+                native_protocol(root, temp, report["tools"], report, run, target_triple=target, machine=machine)
+                run("source-pristine-after-protocol", ["git", "-C", root, "diff", "--exit-code"])
+                report["status"] = "observed_native_protocol_library_only"
+                return
             if key == "windows-x64" and stage == "v8-link":
                 upstream = fixed_upstream_inputs(temp, report)
                 values = resolve_v8_inputs(upstream, temp, logs, report, target, machine)
@@ -800,6 +820,18 @@ def self_check():
                 assert str(error) == "foreign"
             else:
                 raise AssertionError("Foreign native protoc accepted")
+        x64_protoc = temp / "protoc.exe"
+        x64_protoc.write_bytes(bytes(128))
+        x64_binary = {**binary, "machine": 0x8664, "sha256": X64_PROTOC_EXE_SHA256}
+        x64_inputs = {"native": True, "binary": x64_binary}
+        with patch(__name__ + ".pe_fixture", return_value=x64_binary), patch(__name__ + ".sha", return_value=X64_PROTOC_EXE_SHA256):
+            assert verified_protoc(temp, {"protoc_replacement": x64_inputs}, machine=0x8664) == x64_protoc
+            try:
+                verified_protoc(temp, {"protoc_replacement": replacement}, machine=0x8664)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Unreviewed exe digest accepted for x64 protocol compilation")
         protoc.unlink()
         try:
             verified_protoc(temp, {"protoc_replacement": replacement})
@@ -1051,7 +1083,7 @@ def self_check():
                 (KEY, TARGET, "native-abi", root),
                 (KEY, TARGET, "native-protoc", root),
                 ("windows-x64", X64_TARGET, "native-inputs", root),
-                ("windows-x64", X64_TARGET, "native-protocol", root),
+                ("windows-x64", TARGET, "native-protocol", root),
                 ("windows-x64", X64_TARGET, "native-protoc", temp),
                 ("windows-x64", TARGET, "native-abi", root),
                 ("windows-x64", TARGET, "v8-link", root)):
