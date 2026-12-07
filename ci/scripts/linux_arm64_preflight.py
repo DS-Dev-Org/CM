@@ -32,7 +32,7 @@ def elf(path):
     return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "machine": 183}
 
 
-def test_executables(text, target):
+def test_executables(text, target, *, expected=("cm_abi", "cm_runtime")):
     found = {}
     for line in text.splitlines():
         try:
@@ -42,14 +42,14 @@ def test_executables(text, target):
         if row.get("reason") != "compiler-artifact" or not row.get("profile", {}).get("test"):
             continue
         name = row["target"]["name"]
-        if name not in ("cm_abi", "cm_runtime") or not row.get("executable"):
+        if name not in expected or not row.get("executable"):
             continue
         path = Path(row["executable"]).resolve()
         if not path.is_relative_to(target.resolve()) or name in found:
             raise RuntimeError("Ambiguous or escaping private test executable")
         found[name] = path
-    if set(found) != {"cm_abi", "cm_runtime"}:
-        raise RuntimeError("Missing the two private ABI/loader test executables")
+    if set(found) != set(expected):
+        raise RuntimeError("Missing expected private test executables: " + ", ".join(expected))
     return found
 
 
@@ -535,7 +535,9 @@ def self_check():
             assert elf(path)["machine"] == 183
         rows = [{"reason": "compiler-artifact", "target": {"name": name}, "profile": {"test": True}, "executable": str(path)}
             for name, path in paths.items()]
-        assert test_executables("\n".join(json.dumps(row) for row in rows), target) == paths
+        artifact_text = "\n".join(json.dumps(row) for row in rows)
+        assert test_executables(artifact_text, target) == paths
+        assert test_executables(artifact_text, target, expected=("cm_runtime",)) == {"cm_runtime": paths["cm_runtime"]}
         for offset, value in ((4, 1), (5, 2), (18, 62)):
             invalid = data.copy()
             invalid[offset] = value

@@ -46,16 +46,25 @@ def main():
     root = Path(__file__).resolve().parents[2]
     entry = record_run.require_hosted_worker(enabled=False)
     policy = json.loads((Path(os.environ["RUNNER_TEMP"]) / "cm-worker-preflight.json").read_text())
-    authority(policy, entry, os.environ, key=KEY)
-    if os.environ.get("CM_PREFLIGHT_STAGE") != "runtime-library" or Path(os.environ["CM_SOURCE_DIR"]).resolve() != root:
+    key = entry["key"]
+    if key == KEY:
+        target_triple, arch, machine = TARGET, "arm64", 0xAA64
+    elif key == "windows-x64":
+        target_triple, arch, machine = "x86_64-pc-windows-msvc", "x64", 0x8664
+    else:
+        raise RuntimeError("Runtime library requires a reviewed Windows platform")
+    authority(policy, entry, os.environ, key=key)
+    if (entry["target"] != target_triple or os.environ.get("CM_PREFLIGHT_STAGE") != "runtime-library"
+            or Path(os.environ["CM_SOURCE_DIR"]).resolve() != root):
         raise RuntimeError("Runtime library requires its exact reviewed stage and source")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     if not logs.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()):
         raise RuntimeError("Library text evidence must stay in runner temporary storage")
     logs.mkdir(parents=True, exist_ok=True)
     report = {"schema_version": 1, "status": "running", "stage": "runtime-library",
-        "scope": "actual cm-abi and complete cm-runtime library, not a projection fixture",
-        "platform": KEY, "target": TARGET, "source_sha": os.environ["CM_SOURCE_SHA"],
+        "scope": ("actual cm-abi and complete cm-runtime library, not a projection fixture" if key == KEY
+            else "actual cm-runtime library only"),
+        "platform": key, "target": target_triple, "source_sha": os.environ["CM_SOURCE_SHA"],
         "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"], "run_id": int(os.environ["GITHUB_RUN_ID"]),
         "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]), "request_id": os.environ["CM_REQUEST_ID"],
         "cache_mode": "none", "cache_writes": 0, "cache_deletes": 0, "cli_builds": 0,
@@ -78,10 +87,12 @@ def main():
         return text
 
     try:
+        target_env = target_triple.replace("-", "_")
+        linker_env = "CARGO_TARGET_" + target_env.upper() + "_LINKER"
         if any(os.environ.get(name) for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC", "RUSTDOC",
                 "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CFLAGS", "CXXFLAGS", "CL", "_CL_", "CC", "CXX", "AR",
-                "CC_aarch64_pc_windows_msvc", "AR_aarch64_pc_windows_msvc", "CFLAGS_aarch64_pc_windows_msvc",
-                "CRATE_CC_NO_DEFAULTS", "CC_FORCE_DISABLE", "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER")):
+                "CC_" + target_env, "AR_" + target_env, "CFLAGS_" + target_env,
+                "CRATE_CC_NO_DEFAULTS", "CC_FORCE_DISABLE", linker_env)):
             raise RuntimeError("Library requires native baseline compilers without overrides")
         if any(os.environ.get(name) != value for name, value in GIT_CONFIG.items()):
             raise RuntimeError("Library source preparation requires the fixed per-process Git configuration")
@@ -89,37 +100,37 @@ def main():
 
         cfg = host.read(root / ".github/cm-ci.json")
         pin = host.read(root / host.ADAPTER / "source.json")
-        if cfg["rust_toolchain"] != "1.95.0" or cfg["upstream"]["commit"] != pin["commit"] or host.TARGET != TARGET:
+        if cfg["rust_toolchain"] != "1.95.0" or cfg["upstream"]["commit"] != pin["commit"] or host.TARGET != target_triple:
             raise RuntimeError("Library toolchain, target or upstream pins differ")
         report["source_sha256"] = {row["path"]: row["sha256"] for row in host.cm_manifest(root)}
         report["environment"] = {name: os.environ[name] for name in (
             "ImageOS", "ImageVersion", "VCToolsVersion", "WindowsSDKVersion", "VCToolsInstallDir", "WindowsSdkDir")}
         cl = Path(shutil.which("cl.exe") or "")
-        if not cl.is_absolute() or tuple(part.lower() for part in cl.parts[-3:]) != ("hostarm64", "arm64", "cl.exe"):
-            raise RuntimeError("Library requires installed native ARM64 MSVC")
+        if not cl.is_absolute() or tuple(part.lower() for part in cl.parts[-3:]) != ("host" + arch, arch, "cl.exe"):
+            raise RuntimeError("Library requires installed native MSVC for " + target_triple)
         link = Path(shutil.which("link.exe") or "")
         if not link.is_absolute() or link.parent != cl.parent:
             raise RuntimeError("Library requires the matching installed native linker")
         tools = report["tools"] = {}
         for name, path in (("cl", cl), ("link", link), ("lib", cl.with_name("lib.exe"))):
-            tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=0xAA64)}
+            tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=machine)}
         with tempfile.TemporaryDirectory(prefix="cm-runtime-", dir=os.environ["RUNNER_TEMP"]) as directory:
             temp = Path(directory).resolve()
             report["temporary_root"] = str(temp)
-            toolchain = cfg["rust_toolchain"] + "-" + TARGET
+            toolchain = cfg["rust_toolchain"] + "-" + target_triple
             run("library-native-toolchain", ["rustup", "toolchain", "install", toolchain, "--profile", "minimal"], 180)
             run("library-native-components", ["rustup", "component", "add", "rustfmt", "clippy", "--toolchain", toolchain], 180)
             for name in ("rustc", "cargo", "rustfmt", "cargo-clippy", "clippy-driver"):
                 path = Path(run("library-" + name + "-path", ["rustup", "which", "--toolchain", toolchain, name]).strip())
-                tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=0xAA64)}
+                tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=machine)}
             version = run("library-rustc-version", [tools["rustc"]["path"], "-Vv"])
-            if "host: " + TARGET not in version.splitlines():
-                raise RuntimeError("Library Rust compiler is not native ARM64")
+            if "host: " + target_triple not in version.splitlines():
+                raise RuntimeError("Library Rust compiler is not native for " + target_triple)
             os.environ.update({"TEMP": str(temp), "TMP": str(temp),
                 "CARGO_HOME": str(temp / "c"), "CARGO_TARGET_DIR": str(temp / "t"),
                 "CARGO_INCREMENTAL": "0", "RUSTUP_TOOLCHAIN": toolchain, "RUSTC": tools["rustc"]["path"],
                 "RUSTFLAGS": "-Ctarget-feature=+crt-static", "CC": str(cl), "AR": tools["lib"]["path"],
-                "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER": str(link)})
+                linker_env: str(link)})
             with ci_progress.stage("library-fixed-source-prepare"):
                 host.prepare(root, logs)
             tree = root / host.HOST
@@ -132,40 +143,47 @@ def main():
                 "original_lock_sha256": provenance["original_lock_sha256"], "host_lock_sha256": provenance["host_lock_sha256"],
                 "overlay_files": len(provenance["overlay"]), "production_host": False}
             identity = temp / "private-library-identity.json"
-            host.write(identity, {"domain": "cm.native-mechanism-probe.v1", "target": TARGET,
-                "host_build_id": "sha256:" + hashlib.sha256((report["source_sha"] + TARGET).encode()).hexdigest(),
+            host.write(identity, {"domain": "cm.native-mechanism-probe.v1", "target": target_triple,
+                "host_build_id": "sha256:" + hashlib.sha256((report["source_sha"] + target_triple).encode()).hexdigest(),
                 "host_api_version": pin["host_api_version"], "capabilities": pin["capabilities"],
                 "abis": pin["abis"], "production_host": False})
             os.environ["CM_HOST_IDENTITY_JSON"] = str(identity)
             report["private_identity_sha256"] = host.sha(identity)
+            format_files = [Path("crates/cm/src/lib.rs"), Path("crates/cm/build.rs")]
+            if key == KEY:
+                format_files.append(Path("crates/cm-abi/src/lib.rs"))
             report["gates"]["format"] = "pass"
             try:
                 run("library-format-check", [tools["rustfmt"]["path"], "--edition", "2024", "--check",
-                    root / "crates/cm/src/lib.rs", root / "crates/cm/build.rs", root / "crates/cm-abi/src/lib.rs"])
+                    *(root / path for path in format_files)])
             except RuntimeError:
                 report["gates"]["format"] = "failed"
                 formatted = temp / "formatted"
                 for package in ("cm", "cm-abi"):
                     shutil.copytree(root / "crates" / package, formatted / "crates" / package)
                 run("library-format-candidate", [tools["rustfmt"]["path"], "--edition", "2024",
-                    formatted / "crates/cm/src/lib.rs", formatted / "crates/cm/build.rs",
-                    formatted / "crates/cm-abi/src/lib.rs"])
+                    *(formatted / path for path in format_files)])
                 (logs / "library-format.patch.log").write_text(formatting_patch(root, formatted), encoding="utf-8")
             cargo = [tools["cargo"]["path"]]
-            common = ["--locked", "--target", TARGET, "--profile", "dev-small", "-p", "cm-abi", "-p", "cm-runtime", "--lib", "-j", "2"]
+            packages = ["-p", "cm-abi", "-p", "cm-runtime"] if key == KEY else ["-p", "cm-runtime"]
+            common = ["--locked", "--target", target_triple, "--profile", "dev-small", *packages, "--lib", "-j", "2"]
             run("library-clippy", [*cargo, "clippy", *common, "--tests", "--", "-D", "warnings"], 600, cwd=tree / "codex-rs")
             report["gates"]["actual_library_clippy"] = "pass"
             text = run("library-test-build", [*cargo, "test", *common, "--no-run", "--message-format=json"], 600, cwd=tree / "codex-rs")
-            executables = test_executables(text, temp / "t")
-            report["test_binaries"] = {name: pe_fixture(path.read_bytes(), False, expected_machine=0xAA64)
+            expected = ("cm_abi", "cm_runtime") if key == KEY else ("cm_runtime",)
+            executables = test_executables(text, temp / "t", expected=expected)
+            report["test_binaries"] = {name: pe_fixture(path.read_bytes(), False, expected_machine=machine)
                 for name, path in executables.items()}
             report["gates"]["actual_test_build"] = "pass"
-            for name, scope in (("abi", ""), ("loader", "loader::"),
+            suites = (("loader", "loader::"),
                     ("profile", "profile::tests::"), ("mod-install", "mod_install::tests::"), ("state", "state::tests::"),
                     ("manifest", "manifest::tests::"), ("package", "package::tests::"),
                     ("index", "index::"), ("mod-lock", "mod_lock::tests::"),
                     ("upgrade", "upgrade::tests::"), ("provenance", "provenance::"),
-                    ("runtime", "runtime::tests::"), ("runtime-plan", "runtime_plan::tests::")):
+                    ("runtime", "runtime::tests::"), ("runtime-plan", "runtime_plan::tests::"))
+            if key == KEY:
+                suites = (("abi", ""), *suites)
+            for name, scope in suites:
                 executable = executables["cm_abi" if name == "abi" else "cm_runtime"]
                 args = [executable, *([scope] if scope else []), "--test-threads=1"]
                 try:
@@ -173,7 +191,7 @@ def main():
                         "passed": passed_tests(run("library-" + name + "-tests", args, 180))}
                 except RuntimeError as error:
                     report["gates"][name + "_tests"] = {"status": "failed", "error": str(error)}
-            if any(pe_fixture(Path(row["path"]).read_bytes(), False, expected_machine=0xAA64) !=
+            if any(pe_fixture(Path(row["path"]).read_bytes(), False, expected_machine=machine) !=
                     {key: value for key, value in row.items() if key != "path"} for row in tools.values()):
                 raise RuntimeError("Native library tools changed")
             if (host.manifest_digest(host.manifest(tree)) != provenance["host_manifest_sha256"] or
@@ -210,16 +228,17 @@ def self_check():
             pass
         else:
             raise AssertionError("Empty, failed or ambiguous test result accepted")
-    script = ("import host, linux_ci\nfrom pathlib import Path\n"
-        "assert host.TARGET == 'aarch64-pc-windows-msvc'\n"
+    script = ("import os, host, linux_ci\nfrom pathlib import Path\n"
+        "assert host.TARGET == os.environ['CM_TARGET']\n"
         "try:\n linux_ci.load_config(Path.cwd())\n"
         "except RuntimeError as error:\n assert 'Unsupported native GNU Linux target' in str(error)\n"
         "else:\n raise AssertionError('Windows must not enter Linux production phases')\n")
     root = Path(__file__).resolve().parents[2]
-    result = subprocess.run([sys.executable, "-B", "-c", script], cwd=root,
-        env={**os.environ, "CM_TARGET": TARGET, "CM_PLATFORM": KEY, "PYTHONPATH": str(root / "ci/scripts")},
-        capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stderr
+    for key, target_triple in ((KEY, TARGET), ("windows-x64", "x86_64-pc-windows-msvc")):
+        result = subprocess.run([sys.executable, "-B", "-c", script], cwd=root,
+            env={**os.environ, "CM_TARGET": target_triple, "CM_PLATFORM": key, "PYTHONPATH": str(root / "ci/scripts")},
+            capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
     print("Windows actual library gate self-check: nonempty results and Linux execution guard passed")
 
 
