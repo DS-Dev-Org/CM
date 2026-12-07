@@ -95,7 +95,8 @@ def target_pin(root):
         pin["patches"].extend(("windows-arm64-cli-tests.patch", "windows-arm64-cli.patch"))
         pin["patched_paths"].extend((
             "codex-rs/cli/tests/cloud_config.rs", "codex-rs/cli/tests/daemon_startup.rs",
-            "codex-rs/cli/tests/doctor_path_safety.rs", "codex-rs/cli/tests/worktree.rs"))
+            "codex-rs/cli/tests/doctor_path_safety.rs", "codex-rs/cli/tests/worktree.rs",
+            "codex-rs/utils/home-dir/Cargo.toml", "codex-rs/utils/home-dir/src/lib.rs"))
     return pin
 
 
