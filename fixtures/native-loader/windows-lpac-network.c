@@ -69,7 +69,8 @@ static const char *descendant_creation_gates[] = {
     "descendant-sxs-control-read", "descendant-sxs-client-read",
     "descendant-default-package-count", "descendant-default-package-mask", "descendant-explicit-dacl",
     "descendant-ordinary-create", "descendant-ordinary-cleanup",
-    "descendant-lpac-provider-create", "descendant-lpac-provider-cleanup"
+    "descendant-lpac-provider-create", "descendant-lpac-provider-cleanup",
+    "descendant-lpac-self-token-open", "descendant-lpac-self-token-create", "descendant-lpac-self-token-cleanup"
 };
 static const wchar_t *file_inputs[3];
 static const wchar_t *file_aliases[] = {
@@ -1116,16 +1117,20 @@ static void creation_handle_diagnostic(HANDLE handle, const char *gate) {
     if (valid && !CloseHandle(handle)) fail("descendant-diagnostic-close", GetLastError());
 }
 
-static BOOL suspended_creation_comparison(wchar_t *environment, SECURITY_ATTRIBUTES *security, const char *gate) {
+static BOOL suspended_creation_comparison(wchar_t *environment, SECURITY_ATTRIBUTES *security, HANDLE token,
+        const char *gate) {
     wchar_t command[MAX_PATH + 3];
     if (_snwprintf_s(command, ARRAYSIZE(command), _TRUNCATE, L"\"%ls\"", executable) < 0)
         fail("descendant-basic-command", ERROR_INVALID_DATA);
     STARTUPINFOW startup = {0};
     PROCESS_INFORMATION process = {0};
     startup.cb = sizeof(startup);
-    BOOL created = CreateProcessW(executable, command, security, security, FALSE,
-        CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-        environment, root, &startup, &process);
+    DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+    BOOL created = token ?
+        CreateProcessAsUserW(token, executable, command, security, security, FALSE, flags,
+            environment, root, &startup, &process) :
+        CreateProcessW(executable, command, security, security, FALSE, flags,
+            environment, root, &startup, &process);
     message(16, created ? ERROR_SUCCESS : GetLastError(), gate);
     if (created) {
         DWORD code = 0;
@@ -1214,7 +1219,7 @@ static void descendant_creation_diagnostics(wchar_t *environment) {
         fail("descendant-explicit-descriptor", GetLastError());
     SECURITY_ATTRIBUTES security = {sizeof(security), &descriptor, FALSE};
     // Failure-only comparison grants the current package access only to these new objects.
-    suspended_creation_comparison(environment, &security, "descendant-explicit-create");
+    suspended_creation_comparison(environment, &security, NULL, "descendant-explicit-create");
     LocalFree(acl);
 }
 
@@ -1520,7 +1525,7 @@ int wmain(int argc, wchar_t **argv) {
             if (catalog_descendant) {
                 wchar_t environment[4096];
                 child_environment(environment, ARRAYSIZE(environment));
-                if (suspended_creation_comparison(environment, NULL, "descendant-ordinary-create"))
+                if (suspended_creation_comparison(environment, NULL, NULL, "descendant-ordinary-create"))
                     message(16, 0, "descendant-ordinary-cleanup");
             }
             if (catalog_network) {
@@ -1536,8 +1541,19 @@ int wmain(int argc, wchar_t **argv) {
                 wchar_t environment[4096];
                 child_environment(environment, ARRAYSIZE(environment));
                 // Observe process creation before the known LPAC socket denial; never resume it.
-                if (suspended_creation_comparison(environment, NULL, "descendant-lpac-provider-create"))
+                if (suspended_creation_comparison(environment, NULL, NULL, "descendant-lpac-provider-create")) {
                     message(16, 0, "descendant-lpac-provider-cleanup");
+                } else {
+                    HANDLE token = NULL;
+                    BOOL opened = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE |
+                        TOKEN_ASSIGN_PRIMARY, &token);
+                    message(16, opened ? ERROR_SUCCESS : GetLastError(), "descendant-lpac-self-token-open");
+                    if (opened) {
+                        if (suspended_creation_comparison(environment, NULL, token, "descendant-lpac-self-token-create"))
+                            message(16, 0, "descendant-lpac-self-token-cleanup");
+                        if (!CloseHandle(token)) fail("descendant-lpac-self-token-close", GetLastError());
+                    }
+                }
             }
             unsigned short port = 0;
             SOCKET server = listener(&port, TRUE);
