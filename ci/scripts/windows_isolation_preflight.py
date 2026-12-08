@@ -27,6 +27,8 @@ PROCESS_SDK_LOCK_SHA = "8866956f5d350e5b5e2a5d71b049dff2f32d90efd8ac8de7dcb547d4
 HELPER_STAGE = "native-isolation-helper"
 HELPER_DOMAIN = "cm.windows-isolation-helper.v1"
 HELPER_FILES = ("psec-probe.exe", "SDK-LICENSE", "windows-profile-probe.exe")
+X64_PROBE_BUILD = "isolation-probe-build"
+X64_PROBE_DOMAIN = "cm.windows-x64-isolation-probe.v1"
 EXPORTS = ("CreateProcessSecurityEnvironment", "QueryProcessSecurityEnvironmentSupport",
            "CloseProcessSecurityEnvironment")
 
@@ -427,18 +429,53 @@ def seal_helper(temp, license_path, probe, profile_probe, report):
     return receipt
 
 
+def sdk_input_canaries(root, backend, cargo_home):
+    cached = list(cargo_home.glob("registry/src/*/serde-1.0.228/Cargo.toml"))
+    if len(cached) != 1:
+        raise RuntimeError("Missing unique actual downloaded Cargo cache canary")
+    return {"cm-lib.rs": root / "crates/cm/src/lib.rs", "serde-Cargo.toml": cached[0],
+        "sdk-Cargo.toml": backend / "Cargo.toml"}
+
+
+def seal_x64_probe(temp, probe, license_path, canaries, report):
+    output = temp / "sealed-isolation-probe"
+    output.mkdir()
+    files = []
+    for name, source in {"psec-probe.exe": probe, "SDK-LICENSE": license_path, **canaries}.items():
+        path = output / name
+        shutil.copyfile(source, path)
+        data = path.read_bytes()
+        if not data:
+            raise RuntimeError("Empty sealed x64 PSEC input: " + name)
+        files.append({"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    if files[0]["sha256"] != report["native_probe"]["sha256"]:
+        raise RuntimeError("Sealed x64 PSEC executable differs from its reviewed native input")
+    receipt = {"schema_version": 1, "domain": X64_PROBE_DOMAIN, "files": files, "execution": "not_run",
+        "repository": os.environ["GITHUB_REPOSITORY"], "source_repository": os.environ["CM_SOURCE_REPOSITORY"],
+        "job": os.environ["GITHUB_JOB"], **{name: report[name] for name in (
+            "target", "source_sha", "workflow_sha", "run_id", "run_attempt", "request_id", "cache_mode",
+            "environment", "sdk", "native_probe", "rustc", "cargo")}}
+    (output / "build.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    output.rename(Path(os.environ["RUNNER_TEMP"]) / "cm-windows-x64-isolation-probe")
+    return receipt
+
+
 def main(*, key=KEY):
     root = Path(__file__).resolve().parents[2]
     entry = record_run.require_hosted_worker(enabled=False)
     authority(json.loads((Path(os.environ["RUNNER_TEMP"]) / "cm-worker-preflight.json").read_text()), entry, os.environ, key=key)
     target = entry["target"]
     stage = os.environ.get("CM_PREFLIGHT_STAGE")
-    if stage not in ("isolation-availability", "isolation-process", "isolation-network", "isolation-inputs", HELPER_STAGE) or \
+    if stage not in ("isolation-availability", "isolation-process", "isolation-network", "isolation-inputs",
+                     HELPER_STAGE, X64_PROBE_BUILD) or \
             Path(os.environ["CM_SOURCE_DIR"]).resolve() != root:
         raise RuntimeError("Isolation probe requires its fixed stage and recorded source checkout")
+    probe_build = stage == X64_PROBE_BUILD
+    if probe_build and key != KEY:
+        raise RuntimeError("Probe-only build requires native Windows x64")
     input_probe = stage == "isolation-inputs"
     network_probe = stage in ("isolation-network", "isolation-inputs")
-    process_probe = stage in ("isolation-process", "isolation-network", "isolation-inputs", HELPER_STAGE)
+    process_probe = stage in ("isolation-process", "isolation-network", "isolation-inputs", HELPER_STAGE, X64_PROBE_BUILD)
     if stage == HELPER_STAGE and key != "windows-arm64":
         raise RuntimeError("Sealed PSEC helper requires native Windows ARM64")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
@@ -447,6 +484,7 @@ def main(*, key=KEY):
     logs.mkdir(parents=True, exist_ok=True)
     record_run.record(logs)
     report = {"schema_version": 1, "status": "running", "scope":
+        "V01-native-x64-isolation-probe-build-only" if probe_build else
         "V01f-native-psec-precompiled-input-controls-only" if input_probe else
         "V01e-native-psec-provider-network-controls-only" if network_probe else
         "V01d-native-psec-process-file-controls-only" if process_probe else "V01b-native-isolation-availability-only",
@@ -471,15 +509,16 @@ def main(*, key=KEY):
     try:
         report["environment"] = {"os": platform.platform(), "python": platform.python_version(),
             "image_os": os.environ["ImageOS"], "image_version": os.environ["ImageVersion"]}
-        with ci_progress.stage("native-psec-api-surface"):
-            report["surface"] = native_surface()
-            print("PSEC API surface: " + json.dumps(report["surface"], sort_keys=True), flush=True)
-            if not surface_ready(report["surface"]):
-                report["blocked_at"] = "api-surface-or-deny-path-support"
-                report["export_diagnostics"] = diagnose_exports()
-                print("Diagnostic exports (not callable availability): " +
-                      json.dumps(report["export_diagnostics"], sort_keys=True), flush=True)
-                raise RuntimeError("Native PSEC prerequisites unavailable; no SDK or CLI compilation")
+        if not probe_build:
+            with ci_progress.stage("native-psec-api-surface"):
+                report["surface"] = native_surface()
+                print("PSEC API surface: " + json.dumps(report["surface"], sort_keys=True), flush=True)
+                if not surface_ready(report["surface"]):
+                    report["blocked_at"] = "api-surface-or-deny-path-support"
+                    report["export_diagnostics"] = diagnose_exports()
+                    print("Diagnostic exports (not callable availability): " +
+                          json.dumps(report["export_diagnostics"], sort_keys=True), flush=True)
+                    raise RuntimeError("Native PSEC prerequisites unavailable; no SDK or CLI compilation")
         cl = Path(shutil.which("cl.exe") or "")
         tools = {"X64": ("hostx64", "x64"), "ARM64": ("hostarm64", "arm64")}[entry["runner_arch"]]
         if not cl.is_absolute() or not cl.is_file() or tuple(part.lower() for part in cl.parts[-3:]) != (*tools, "cl.exe"):
@@ -495,7 +534,7 @@ def main(*, key=KEY):
         toolchain = cfg["rust_toolchain"] + "-" + target
         with tempfile.TemporaryDirectory(prefix="cm-" + key + "-isolation-", dir=os.environ["RUNNER_TEMP"]) as directory:
             temp = Path(directory).resolve()
-            if input_probe and key == KEY:
+            if key == KEY and (input_probe or probe_build):
                 # The input probe needs real hard links on the same volume as its private workspace.
                 os.environ["CARGO_HOME"] = str(temp / "cargo")
             profile_probe = None
@@ -589,6 +628,11 @@ def main(*, key=KEY):
             probe = temp / "target" / target / "debug/examples" / (name + ".exe")
             report["native_probe"] = pe_fixture(probe.read_bytes(), False,
                 expected_machine={"X64": 0x8664, "ARM64": 0xAA64}[entry["runner_arch"]])
+            if probe_build:
+                canaries = sdk_input_canaries(root, backend, temp / "cargo")
+                report["sealed_probe"] = seal_x64_probe(temp, probe, sdk / "LICENSE.md", canaries, report)
+                report["status"] = "passed_isolation_probe_build_only"
+                return
             inputs, identities = None, []
             if input_probe:
                 tools = [cl]
@@ -599,10 +643,7 @@ def main(*, key=KEY):
                         raise RuntimeError("Missing exact installed native tool: " + name)
                     tools.append(tool.resolve())
                 cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
-                cached = list(cargo_home.glob("registry/src/*/serde-1.0.228/Cargo.toml"))
-                if len(cached) != 1:
-                    raise RuntimeError("Missing unique actual downloaded Cargo cache canary")
-                reads = [root / "crates/cm/src/lib.rs", cached[0], backend / "Cargo.toml"]
+                reads = sdk_input_canaries(root, backend, cargo_home).values()
                 denied = [Path(os.environ["GITHUB_WORKSPACE"]), sdk, cargo_home,
                     Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"),
                     Path(os.environ["ProgramFiles"]), Path(os.environ["ProgramFiles(x86)"]),
@@ -810,9 +851,9 @@ def self_check():
             "isolation-network": "V01e-native-psec-provider-network-controls-only",
             "isolation-inputs": "V01f-native-psec-precompiled-input-controls-only"}
         with patch.dict(os.environ, env), patch.object(record_run, "require_hosted_worker",
-                return_value={"target": "x86_64-pc-windows-msvc"}), patch(__name__ + ".authority"), \
+                return_value={"target": "x86_64-pc-windows-msvc", "runner_arch": "X64"}), patch(__name__ + ".authority"), \
                 patch.object(record_run, "record") as record, patch.object(ci_progress, "run") as execute, \
-                patch(__name__ + ".native_surface", return_value={**good, "api_set": False}), \
+                patch(__name__ + ".native_surface", return_value={**good, "api_set": False}) as surface, \
                 patch(__name__ + ".diagnose_exports", return_value={"diagnostic_only": True}):
             for stage, scope in stages.items():
                 with patch.dict(os.environ, {"CM_PREFLIGHT_STAGE": stage}):
@@ -832,7 +873,18 @@ def self_check():
                     assert str(error) == "Sealed PSEC helper requires native Windows ARM64"
                 else:
                     raise AssertionError("ARM64 isolation helper seal accepted x64")
-            assert record.call_count == len(stages)
+            with patch.dict(os.environ, {"CM_PREFLIGHT_STAGE": X64_PROBE_BUILD}), \
+                    patch.object(shutil, "which", return_value=None):
+                try:
+                    main()
+                except RuntimeError as error:
+                    assert str(error) == "SDK probe requires the exact installed native MSVC tools for windows-x64"
+                else:
+                    raise AssertionError("Build-only stage accepted missing native compiler")
+            build = json.loads((logs / ("windows-x64-" + X64_PROBE_BUILD + ".json")).read_text())
+            assert build["scope"] == "V01-native-x64-isolation-probe-build-only"
+            assert not build["sdk_compiler_invoked"] and "surface" not in build
+            assert record.call_count == len(stages) + 1 and surface.call_count == len(stages)
             execute.assert_not_called()
     controls = {"provider": True, "tcp_errors": [10013, 10060, "timed_out"], "udp_errors": [10060] * 3,
         "audit_read_error": 5, "audit_write_open_error": 5}
