@@ -537,7 +537,7 @@ def archive_path(name, *, kind="host-build"):
     path = PurePosixPath(name)
     reserved = {"CON", "PRN", "AUX", "NUL", *(prefix + str(n) for prefix in ("COM", "LPT") for n in range(1, 10))}
     roots = {"product-mods": ("a", "b", "c"), "state-mods": ("v1", "compatible", "v2"),
-        "portable-package": ("bin", "codex-path", "licenses", "cm-host.json", "cm-runtime-files.json",
+        "portable-package": ("bin", "codex-path", "codex-resources", "licenses", "cm-host.json", "cm-runtime-files.json",
             "codex-package.json", "dependency-inventory.json"),
         "runtime-support": ("support", "windows-host-tui.exe"),
         "isolation-helper": ("psec-probe.exe", "SDK-LICENSE", "windows-profile-probe.exe")}.get(
@@ -570,7 +570,8 @@ def extract(archive, destination, *, kind="host-build"):
             raise RuntimeError("Duplicate, aliased or special Host archive member")
         seen.add(key)
         total += row.file_size
-        limit = HOST_PE_MAXIMUM if name.startswith(("bin/", "native/")) else 16 * 1024 ** 2
+        executable = name.startswith(("bin/", "native/")) or (kind == "portable-package" and name.endswith(".exe"))
+        limit = HOST_PE_MAXIMUM if executable else 16 * 1024 ** 2
         if not 0 <= row.file_size <= limit or total > MAXIMUM:
             raise RuntimeError("Host archive bytes exceed their bound")
     destination.mkdir()
@@ -1362,9 +1363,10 @@ def self_check():
     for name in ("bin/codex.exe", "native/gh.exe", "quality/host-build.log", "materials/gh/LICENSE", "build.json",
             "generated/codex-rs/core/config.schema.json"):
         assert archive_path(name).as_posix() == name
+    from windows_host_tui import PACKAGE_PATHS
     from windows_runtime_support import SUPPORT_FILES
 
-    for name in SUPPORT_FILES:
+    for name in (*PACKAGE_PATHS, *SUPPORT_FILES):
         assert archive_path(name, kind="portable-package").as_posix() == name
     for name in ("../outside", "/bin/codex.exe", "bin/../codex.exe", "bin\\codex.exe", "bin/CON.exe",
             "bin/name:stream", "bin/name.", "bin/name ", "bin//name", "unknown/file", "bin/\x00", "generated/evil.py"):
