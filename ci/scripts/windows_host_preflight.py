@@ -1140,7 +1140,14 @@ def self_check():
             assert (windows_patches & paths) == (windows_patches if target == TARGET else set())
             assert host.ADAPTER + "/windows-x64-cli-tests.patch" not in paths
     with patch.object(host, "TARGET", native.X64_TARGET):
-        assert host.target_pin(root)["patches"][-1] == "windows-x64-cli-tests.patch"
+        adapter = root / host.ADAPTER
+        pin = host.target_pin(root)
+        patch_name = "windows-x64-cli-tests.patch"
+        assert pin["patches"][-1] == patch_name
+        base_paths = set(host.read(adapter / "source.json")["patched_paths"])
+        patched_paths = {line.removeprefix("+++ b/") for line in (adapter / patch_name).read_text(encoding="utf-8").splitlines()
+            if line.startswith("+++ b/")}
+        assert set(pin["patched_paths"]) - base_paths == patched_paths
     for unsupported in ("x86_64-pc-windows-msvc", "aarch64-apple-darwin"):
         try:
             host.slot_descriptor(root, unsupported)

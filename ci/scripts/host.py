@@ -99,7 +99,9 @@ def target_pin(root):
             "codex-rs/utils/home-dir/Cargo.toml", "codex-rs/utils/home-dir/src/lib.rs"))
     elif TARGET == "x86_64-pc-windows-msvc":
         pin["patches"].append("windows-x64-cli-tests.patch")
-        pin["patched_paths"].extend(("codex-rs/cli/tests/daemon_startup.rs", "codex-rs/cli/tests/doctor_path_safety.rs"))
+        pin["patched_paths"].extend((
+            "codex-rs/cli/tests/cloud_config.rs", "codex-rs/cli/tests/daemon_startup.rs",
+            "codex-rs/cli/tests/doctor_path_safety.rs"))
     return pin
 
 
