@@ -439,8 +439,8 @@ def main(*, key=KEY):
     input_probe = stage == "isolation-inputs"
     network_probe = stage in ("isolation-network", "isolation-inputs")
     process_probe = stage in ("isolation-process", "isolation-network", "isolation-inputs", HELPER_STAGE)
-    if process_probe and key != "windows-arm64":
-        raise RuntimeError("Real PSEC process fixture requires native Windows ARM64")
+    if stage == HELPER_STAGE and key != "windows-arm64":
+        raise RuntimeError("Sealed PSEC helper requires native Windows ARM64")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     if not logs.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()):
         raise RuntimeError("Isolation text evidence must stay in runner temporary storage")
@@ -495,6 +495,9 @@ def main(*, key=KEY):
         toolchain = cfg["rust_toolchain"] + "-" + target
         with tempfile.TemporaryDirectory(prefix="cm-" + key + "-isolation-", dir=os.environ["RUNNER_TEMP"]) as directory:
             temp = Path(directory).resolve()
+            if input_probe and key == KEY:
+                # The input probe needs real hard links on the same volume as its private workspace.
+                os.environ["CARGO_HOME"] = str(temp / "cargo")
             profile_probe = None
             if stage == HELPER_STAGE:
                 report["profile_probe_compiled"] = False
@@ -599,7 +602,7 @@ def main(*, key=KEY):
                 cached = list(cargo_home.glob("registry/src/*/serde-1.0.228/Cargo.toml"))
                 if len(cached) != 1:
                     raise RuntimeError("Missing unique actual downloaded Cargo cache canary")
-                    reads = [root / "crates/cm/src/lib.rs", cached[0], backend / "Cargo.toml"]
+                reads = [root / "crates/cm/src/lib.rs", cached[0], backend / "Cargo.toml"]
                 denied = [Path(os.environ["GITHUB_WORKSPACE"]), sdk, cargo_home,
                     Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"),
                     Path(os.environ["ProgramFiles"]), Path(os.environ["ProgramFiles(x86)"]),
@@ -798,19 +801,39 @@ def self_check():
             raise AssertionError("Incomplete or unbound PSEC process control accepted")
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "cm-worker-preflight.json").write_text("{}")
-        for stage in ("isolation-process", "isolation-network", "isolation-inputs"):
-            env = {"RUNNER_TEMP": directory, "CM_SOURCE_DIR": str(Path(__file__).resolve().parents[2]),
-                "CM_PREFLIGHT_STAGE": stage}
-            with patch.dict(os.environ, env), patch.object(record_run, "require_hosted_worker",
-                    return_value={"target": "x86_64-pc-windows-msvc"}), patch(__name__ + ".authority"), \
-                    patch.object(record_run, "record") as record:
+        logs = Path(directory) / "logs"
+        env = {"RUNNER_TEMP": directory, "CM_CI_LOG_DIR": str(logs),
+            "CM_SOURCE_DIR": str(Path(__file__).resolve().parents[2]), "CM_SOURCE_SHA": "a" * 40,
+            "GITHUB_WORKFLOW_SHA": "b" * 40, "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1",
+            "CM_REQUEST_ID": "isolated-x64-check", "ImageOS": "win25-test", "ImageVersion": "test"}
+        stages = {"isolation-process": "V01d-native-psec-process-file-controls-only",
+            "isolation-network": "V01e-native-psec-provider-network-controls-only",
+            "isolation-inputs": "V01f-native-psec-precompiled-input-controls-only"}
+        with patch.dict(os.environ, env), patch.object(record_run, "require_hosted_worker",
+                return_value={"target": "x86_64-pc-windows-msvc"}), patch(__name__ + ".authority"), \
+                patch.object(record_run, "record") as record, patch.object(ci_progress, "run") as execute, \
+                patch(__name__ + ".native_surface", return_value={**good, "api_set": False}), \
+                patch(__name__ + ".diagnose_exports", return_value={"diagnostic_only": True}):
+            for stage, scope in stages.items():
+                with patch.dict(os.environ, {"CM_PREFLIGHT_STAGE": stage}):
+                    try:
+                        main()
+                    except RuntimeError as error:
+                        assert str(error) == "Native PSEC prerequisites unavailable; no SDK or CLI compilation"
+                    else:
+                        raise AssertionError("x64 PSEC stage accepted missing prerequisites")
+                report = json.loads((logs / ("windows-x64-" + stage + ".json")).read_text())
+                assert report["scope"] == scope and report["blocked_at"] == "api-surface-or-deny-path-support"
+                assert not report["sdk_compiler_invoked"] and report["full_isolation"] == "not_run"
+            with patch.dict(os.environ, {"CM_PREFLIGHT_STAGE": HELPER_STAGE}):
                 try:
                     main()
                 except RuntimeError as error:
-                    assert str(error) == "Real PSEC process fixture requires native Windows ARM64"
+                    assert str(error) == "Sealed PSEC helper requires native Windows ARM64"
                 else:
-                    raise AssertionError("ARM64-only PSEC process gate accepted x64")
-                record.assert_not_called()
+                    raise AssertionError("ARM64 isolation helper seal accepted x64")
+            assert record.call_count == len(stages)
+            execute.assert_not_called()
     controls = {"provider": True, "tcp_errors": [10013, 10060, "timed_out"], "udp_errors": [10060] * 3,
         "audit_read_error": 5, "audit_write_open_error": 5}
     network = {**process, "gate": "native-psec-provider-network-control", "network": "passed_provider_and_canary_controls",

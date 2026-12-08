@@ -1,5 +1,5 @@
-#[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
-compile_error!("This fixture requires native Windows ARM64");
+#[cfg(not(all(target_os = "windows", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+compile_error!("This fixture requires native Windows x64 or ARM64");
 
 use flatbuffers::FlatBufferBuilder;
 use appcontainer_common::{
