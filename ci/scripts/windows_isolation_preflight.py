@@ -219,7 +219,15 @@ def consumer_record(text, action):
     return value
 
 
-def network_controls(run, probe, root, logs, *, inputs=None, consumer_action=None, provider_factory=None):
+def prepare_input_links(work, inputs):
+    for index, target in enumerate(inputs["reads"]):
+        (work / f"read{index}-link").symlink_to(target)
+    for index, target in enumerate(inputs["tools"]):
+        (work / f"tool{index}-link.exe").symlink_to(target)
+
+
+def network_controls(run, probe, root, logs, *, inputs=None, consumer_action=None, provider_factory=None,
+                     input_link_preparer=prepare_input_links):
     response = b"HTTP/1.0 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\ncm-provider-ok"
     events, lock = [], threading.Lock()
     observer = {"status": "running"}
@@ -305,10 +313,7 @@ def network_controls(run, probe, root, logs, *, inputs=None, consumer_action=Non
                     config["inputs"] = inputs
                     work = root / "work"
                     work.mkdir()
-                    for index, target in enumerate(inputs["reads"]):
-                        (work / f"read{index}-link").symlink_to(target)
-                    for index, target in enumerate(inputs["tools"]):
-                        (work / f"tool{index}-link.exe").symlink_to(target)
+                    input_link_preparer(work, inputs)
                 if len(json.dumps(config).encode("utf-8")) > 4096:
                     raise RuntimeError("Oversized bounded PSEC fixture configuration")
                 (root / "network.json").write_text(json.dumps(config), encoding="utf-8")
