@@ -131,7 +131,7 @@ def main():
         if group:
             from windows_host_preflight import host_workspace, x64_host_tests
 
-            workspace = host_workspace(report)
+            workspace = host_workspace(report, x64_integration=group == "integration")
             os.environ["CM_HOST_PRISTINE"] = str(Path(os.environ["RUNNER_TEMP"]) / "cm-upstream-pristine")
         else:
             workspace = tempfile.TemporaryDirectory(prefix="cm-runtime-", dir=os.environ["RUNNER_TEMP"])

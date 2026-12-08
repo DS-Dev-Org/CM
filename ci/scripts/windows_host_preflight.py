@@ -143,11 +143,49 @@ def locked_file_users(path):
         return {"error": repr(error)}
 
 
+def stop_x64_test_cli(executable):
+    info = executable.lstat()
+    if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+            or executable.resolve(strict=True) != executable):
+        raise RuntimeError("Expected the original native test CLI path")
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    # Keep the handle open while matching the image and waiting for its process to exit.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+foreach ($process in [Diagnostics.Process]::GetProcessesByName('codex')) {
+    try {
+        try {
+            $null = $process.SafeHandle
+            $image = $process.MainModule.FileName
+        } catch {
+            continue
+        }
+        if (![string]::Equals($image, $env:CM_TEST_CLI_IMAGE, [StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        try { $process.Kill() } catch { if (!$process.HasExited) { throw } }
+        if (!$process.WaitForExit(5000)) { throw "Test CLI $($process.Id) did not exit" }
+        $process.Id
+    } finally {
+        $process.Dispose()
+    }
+}
+"""
+    result = subprocess.run([powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        env={**os.environ, "CM_TEST_CLI_IMAGE": str(executable)}, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=20, check=False)
+    if result.returncode:
+        raise RuntimeError(f"Could not stop the test CLI: {result.stderr.strip()}")
+    return [int(pid) for pid in result.stdout.split()]
+
+
 @contextmanager
-def host_workspace(report):
+def host_workspace(report, *, x64_integration=False):
     directory = tempfile.TemporaryDirectory(prefix="cm-host-", dir=os.environ["RUNNER_TEMP"])
+    root = Path(directory.name).resolve()
+    cli = root / "t" / native.X64_TARGET / "dev-small" / BINS[0] if x64_integration else None
     try:
-        yield Path(directory.name).resolve()
+        yield root
     finally:
         work_error = sys.exception()
         cleanup = report["workspace_cleanup"] = {"attempts": 0, "sharing_violations": 0}
@@ -158,14 +196,23 @@ def host_workspace(report):
                 directory.cleanup()
             except OSError as error:
                 winerror = getattr(error, "winerror", None)
+                test_cli_locked = (cli is not None and winerror in (5, 32)
+                    and error.filename and Path(error.filename) == cli)
+                if test_cli_locked and "test_cli" not in cleanup:
+                    # Detached integration fixtures can keep the compiled CLI mapped after Cargo exits.
+                    cleanup["test_cli"] = {"path": str(cli)}
+                    try:
+                        cleanup["test_cli"]["stopped_pids"] = stop_x64_test_cli(cli)
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as stop_error:
+                        cleanup["test_cli"]["error"] = repr(stop_error)
                 if winerror == 32:
                     cleanup["sharing_violations"] += 1
                     cleanup["locked_path"] = error.filename
-                    if delay is not None:
-                        time.sleep(delay)
-                        continue
+                if delay is not None and (winerror == 32 or test_cli_locked):
+                    time.sleep(delay)
+                    continue
                 cleanup.update(status="failed", winerror=winerror, path=error.filename, error=repr(error))
-                if (winerror == 32 and os.name == "nt" and error.filename
+                if ((winerror == 32 or test_cli_locked) and os.name == "nt" and error.filename
                         and Path(error.filename).is_relative_to(directory.name)):
                     cleanup["file_users"] = locked_file_users(error.filename)
                 if work_error is None:
@@ -1026,6 +1073,32 @@ def self_check():
             assert report["workspace_cleanup"]["status"] == "failed"
             assert workspace.cleanup.call_count == attempts and pause.call_count == attempts - 1
             assert sum(call.args[0] for call in pause.call_args_list) <= 60
+
+    for locked, failures in ((True, 1), (True, 7), (False, 1)):
+        report = {}
+        with patch.object(tempfile, "TemporaryDirectory") as factory, patch.object(time, "sleep") as pause, \
+                patch(f"{__name__}.stop_x64_test_cli", return_value=[1234]) as stop:
+            workspace = factory.return_value
+            workspace.name = os.environ["RUNNER_TEMP"]
+            cli = Path(workspace.name).resolve() / "t" / native.X64_TARGET / "dev-small" / BINS[0]
+            cleanup_error = PermissionError(13, "Fixture cleanup failure", str(cli if locked else cli.with_name("other.exe")))
+            cleanup_error.winerror = 5
+            workspace.cleanup.side_effect = [cleanup_error] * failures + [None]
+            try:
+                with host_workspace(report, x64_integration=True):
+                    pass
+            except PermissionError as error:
+                assert error is cleanup_error and (not locked or failures == 7)
+            else:
+                assert locked and failures == 1
+            cleanup = report["workspace_cleanup"]
+            assert cleanup["status"] == ("pass" if locked and failures == 1 else "failed")
+            if locked:
+                stop.assert_called_once_with(cli)
+                assert cleanup["test_cli"]["stopped_pids"] == [1234]
+            else:
+                stop.assert_not_called()
+            assert pause.call_count == (min(failures, 6) if locked else 0)
 
     root = Path(__file__).resolve().parents[2]
     assert host.slot_descriptor(root, TARGET)["target"] == TARGET
