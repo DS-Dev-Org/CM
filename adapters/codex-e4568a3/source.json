@@ -136,7 +136,8 @@
       "crates/cm/native/windows-loader.h": "codex-rs/cm/native/windows-loader.h",
       "crates/cm/src/loader/windows.rs": "codex-rs/cm/src/loader/windows.rs",
       "crates/cm/src/loader/input/windows.rs": "codex-rs/cm/src/loader/input/windows.rs",
-      "crates/cm/src/loader/pe.rs": "codex-rs/cm/src/loader/pe.rs"
+      "crates/cm/src/loader/pe.rs": "codex-rs/cm/src/loader/pe.rs",
+      "adapters/codex-e4568a3/native-protoc-build.rs": "codex-rs/code-mode-protocol/build.rs"
     }
   },
   "patches": [

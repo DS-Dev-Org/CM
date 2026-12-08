@@ -408,7 +408,7 @@ def native_protocol(root, temp, tools, report, run, *, target_triple=TARGET, mac
     build_name = "codex-rs/code-mode-protocol/build.rs"
     pin = json.loads((root / "adapters/codex-e4568a3/source.json").read_text(encoding="utf-8"))
     overlay = root / overlay_name
-    if (pin["commit"] != REVISION or pin.get("target_overlay", {}).get(TARGET, {}).get(overlay_name) != build_name
+    if (pin["commit"] != REVISION or pin.get("target_overlay", {}).get(target_triple, {}).get(overlay_name) != build_name
             or overlay_name not in (root / "ci/source-files.txt").read_text().splitlines()
             or overlay.is_symlink() or not overlay.is_file() or not 0 < overlay.stat().st_size <= 4096):
         raise RuntimeError("Protocol requires its reviewed target overlay")
@@ -945,8 +945,8 @@ def self_check():
                 with patch.object(host, "cm_manifest", return_value=changed_manifest):
                     assert host.product_manifest(root) == before
         assert all(overlay_name not in {**pin["overlay"], **pin["target_overlay"].get(target, {})} for target in (
-            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc"))
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin"))
+        assert pin["target_overlay"][X64_TARGET][overlay_name] == "codex-rs/code-mode-protocol/build.rs"
         poc_source, poc_target = temp / "poc/lib.rs", temp / "private-target"
         artifact = {"reason": "compiler-artifact", "target": {"name": "codex_v8_poc", "src_path": str(poc_source)},
             "profile": {"test": True}, "executable": str(poc_target / "v8-tests.exe")}

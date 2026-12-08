@@ -20,7 +20,7 @@ import host
 import record_run
 import windows_native_inputs as native
 import worker_policy
-from windows_runtime_preflight import GIT_CONFIG
+from windows_runtime_preflight import GIT_CONFIG, X64_HOST_TEST_GROUPS, host_test_group
 from windows_x64_preflight import HOST_PE_MAXIMUM, authority, pe_fixture
 
 KEY, TARGET = native.KEY, native.TARGET
@@ -30,6 +30,7 @@ PACKAGES = ("codex-cli", "codex-code-mode-host", "cm-abi", "cm-runtime", "cm-sdk
 DOC_PACKAGES = ("cm-abi", "cm-host-adapter", "cm-runtime", "cm-sdk")
 HOST_TEST_OPTIONS = {"unit": ("--lib", "--bins"), "integration": ("--test", "*"), "doc": ("--doc",)}
 HOST_TEST_PHASES = tuple("host-test-" + group for group in HOST_TEST_OPTIONS)
+X64_HOST_TEST_PACKAGES = tuple(name for name in PACKAGES if name != "cm-runtime")
 LEGACY_TEST_RUNNER_SHA256 = "a6672506ea968f21caaf45fc8ba77a96ad96e7454350bcc7ad90e526793efd37"
 SCHEMA_CHECKS = ("g03-host-early-fmt", "g06-fixture-early-fmt", "g03-protocol-schema-0",
     "g03-protocol-schema-1", "g03-config-schema", "g03-protocol-contract-tests")
@@ -60,15 +61,15 @@ def host_test_selection(value):
     return "integration", ("codex-cli",), targets
 
 
-def recipes(selection=None, *, legacy=False):
-    common = ["--locked", "--target", TARGET, "--profile", "dev-small", "-j", "2"]
+def recipes(selection=None, *, legacy=False, target=TARGET):
+    common = ["--locked", "--target", target, "--profile", "dev-small", "-j", "2"]
 
     def cargo_packages(names):
         return [arg for name in sorted(names) for arg in ("-p", name)]
 
     packages = cargo_packages(PACKAGES)
     extra = [arg for name in ("codex-app-server", "codex-core", "codex-tui") for arg in ("-p", name)]
-    runner = f'target.{TARGET}.runner=["python", "-P", "-B", "-m", "windows_host_preflight", "--host-test-runner"]'
+    runner = f'target.{target}.runner=["python", "-P", "-B", "-m", "windows_host_preflight", "--host-test-runner"]'
 
     def test(names, options):
         return ["cargo", "test", "--no-fail-fast", "--config", runner, *common, *cargo_packages(names),
@@ -223,16 +224,73 @@ def host_test_runner(command):
     return subprocess.run(command, check=False, env=env).returncode
 
 
-def host_binary_pe(path):
+def host_binary_pe(path, *, machine=0xAA64):
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
             or not 128 <= info.st_size <= HOST_PE_MAXIMUM):
         raise RuntimeError(f"Expected a regular bounded Host executable: {path.name} ({info.st_size} bytes)")
     try:
         with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            return pe_fixture(data, False, expected_machine=0xAA64, maximum_bytes=HOST_PE_MAXIMUM)
+            return pe_fixture(data, False, expected_machine=machine, maximum_bytes=HOST_PE_MAXIMUM)
     except RuntimeError as error:
         raise RuntimeError(f"Host executable {path.name} ({info.st_size} bytes): {error}") from error
+
+
+def x64_host_test_runner(command):
+    entry = record_run.require_hosted_worker(enabled=False)
+    group = host_test_group(entry["key"], os.environ.get("CM_PREFLIGHT_STAGE"))
+    if not group or entry["target"] != native.X64_TARGET or not command:
+        raise RuntimeError("Expected a Windows x64 Host test command")
+    binaries = Path(os.environ["CARGO_TARGET_DIR"]).resolve() / native.X64_TARGET / "dev-small"
+    executable = Path(command[0]).resolve(strict=True)
+    if not executable.is_relative_to(binaries):
+        raise RuntimeError("Host test executable must come from the current native Cargo target")
+    if group == "integration":
+        materialize_host_cli(binaries / BINS[0])
+    print(json.dumps({"test_executable": executable.name, **host_binary_pe(executable, machine=0x8664)}),
+        flush=True)
+    temp = tempfile.mkdtemp(dir=os.environ["TEMP"], prefix="t-")
+    return subprocess.run(command, check=False, env={**os.environ, "TEMP": temp, "TMP": temp}).returncode
+
+
+def x64_host_tests(root, temp, logs, report, tools, run, group):
+    from distribution_provenance import verifier
+
+    if any(name in os.environ for name in ("CM_NATIVE_PROTOC", "CM_DISTRIBUTION_GH_SHA256", "LIBSQLITE3_FLAGS")):
+        raise RuntimeError("Host tests forbid unregistered native input overrides")
+    protoc_inputs = report["protoc_replacement"] = {}
+    native.prepare_win64_protoc(temp, protoc_inputs)
+    protoc = native.verified_protoc(temp, report, machine=0x8664)
+    v8 = host.resolve_v8(root, native.X64_TARGET)
+    clang = Path(shutil.which("clang-cl.exe") or "")
+    if not clang.is_absolute() or not clang.is_file():
+        raise RuntimeError("Host tests require native x64 clang-cl")
+    tools["clang-cl"] = {"path": str(clang), **host_binary_pe(clang, machine=0x8664)}
+    with ci_progress.stage("host-native-distribution-verifier"):
+        verified = verifier(root, logs)
+    gh = Path(os.environ["RUNNER_TEMP"]) / "cm-distribution-verifier/gh.exe"
+    if host_binary_pe(gh, machine=0x8664)["sha256"] != verified["sha256"]:
+        raise RuntimeError("Native Host test verifier differs")
+    native_inputs = {str(path): host.sha(Path(path)) for path in (*v8.values(), protoc, gh)}
+    report["native_inputs_sha256"] = native_inputs
+    home = temp / "codex-home"
+    home.mkdir()
+    env = {**os.environ, **v8, "CM_NATIVE_PROTOC": str(protoc), "CM_DISTRIBUTION_GH_SHA256": verified["sha256"],
+        "CC": str(clang), "CXX": str(clang), "LIBSQLITE3_FLAGS": "SQLITE_DISABLE_INTRINSIC",
+        "CODEX_HOME": str(home), "PYTHONPATH": str(root / "ci/scripts")}
+    packages = X64_HOST_TEST_PACKAGES
+    report["host_test_packages"] = packages
+    for label, command in recipes((group, packages, ()), target=native.X64_TARGET).items():
+        output = run(label, command, 9000, cwd=root / host.HOST / "codex-rs", env=env)
+    counts = re.findall(r"^test result: ok\. ([0-9]+) passed; 0 failed; ([0-9]+) ignored;", output, re.M)
+    passed = sum(int(count) for count, _ in counts)
+    if not passed:
+        raise RuntimeError("The native Host test group did not execute any tests")
+    host.verify_sources(root, logs)
+    if (any(host.sha(Path(path)) != digest for path, digest in native_inputs.items())
+            or any(host.sha(Path(row["path"])) != row["sha256"] for row in tools.values())):
+        raise RuntimeError("Native Host test inputs changed during execution")
+    report.update(tests_passed=passed, tests_ignored=sum(int(count) for _, count in counts), source_inputs_unchanged=True)
 
 
 def files(directory):
@@ -975,6 +1033,9 @@ def self_check():
     integration = recipes(host_test_selection("integration:codex-code-mode-host"))
     assert integration["host-test-integration"][-6:] == [
         "-p", "codex-code-mode-host", "--test", "*", "--", "--test-threads=1"]
+    x64 = recipes(("unit", X64_HOST_TEST_PACKAGES, ()), target=native.X64_TARGET)
+    assert native.X64_TARGET in x64["host-test-unit"]
+    assert "codex-cli" in x64["host-test-unit"] and "cm-runtime" not in x64["host-test-unit"]
     legacy = recipes(legacy=True)
     assert legacy["host-test"] == [*full["host-test-unit"][:-4], "--", "--test-threads=1"]
     assert legacy["host-build"] == full["host-build"] and "host-build-examples" not in legacy
@@ -1307,5 +1368,6 @@ def self_check():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--host-test-runner"]:
-        sys.exit(host_test_runner(sys.argv[2:]))
+        runner = x64_host_test_runner if os.environ.get("CM_PREFLIGHT_STAGE") in X64_HOST_TEST_GROUPS else host_test_runner
+        sys.exit(runner(sys.argv[2:]))
     main()

@@ -21,6 +21,15 @@ TARGET = "aarch64-pc-windows-msvc"
 GIT_CONFIG = {"GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "false",
     "GIT_CONFIG_KEY_1": "core.longpaths", "GIT_CONFIG_VALUE_1": "true",
     "GIT_CONFIG_KEY_2": "core.hooksPath", "GIT_CONFIG_VALUE_2": "NUL"}
+X64_HOST_TEST_GROUPS = {"host-unit": "unit", "host-integration": "integration"}
+
+
+def host_test_group(key, stage):
+    if stage == "runtime-library":
+        return None
+    if key == "windows-x64" and stage in X64_HOST_TEST_GROUPS:
+        return X64_HOST_TEST_GROUPS[stage]
+    raise RuntimeError("Expected the reviewed Windows library or x64 Host test stage")
 
 
 def passed_tests(text):
@@ -54,14 +63,15 @@ def main():
     else:
         raise RuntimeError("Runtime library requires a reviewed Windows platform")
     authority(policy, entry, os.environ, key=key)
-    if (entry["target"] != target_triple or os.environ.get("CM_PREFLIGHT_STAGE") != "runtime-library"
-            or Path(os.environ["CM_SOURCE_DIR"]).resolve() != root):
-        raise RuntimeError("Runtime library requires its exact reviewed stage and source")
+    stage = os.environ.get("CM_PREFLIGHT_STAGE")
+    group = host_test_group(key, stage)
+    if entry["target"] != target_triple or Path(os.environ["CM_SOURCE_DIR"]).resolve() != root:
+        raise RuntimeError("Native Windows tests require their exact target and source")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
     if not logs.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()):
         raise RuntimeError("Library text evidence must stay in runner temporary storage")
     logs.mkdir(parents=True, exist_ok=True)
-    report = {"schema_version": 1, "status": "running", "stage": "runtime-library",
+    report = {"schema_version": 1, "status": "running", "stage": stage,
         "scope": ("actual cm-abi and complete cm-runtime library, not a projection fixture" if key == KEY
             else "actual cm-runtime library only"),
         "platform": key, "target": target_triple, "source_sha": os.environ["CM_SOURCE_SHA"],
@@ -70,15 +80,19 @@ def main():
         "cache_mode": "none", "cache_writes": 0, "cache_deletes": 0, "cli_builds": 0,
         "v8_builds": 0, "protoc_builds": 0, "platform_enabled": False,
         "full_qualification": "not_run", "packaged_host": "not_run", "gates": {}}
+    if group:
+        report.update(scope="native Host tests with a private test identity", host_test_group=group,
+            isolation="not_run")
+        del report["cli_builds"]
 
-    def run(label, args, timeout=60, *, cwd=root):
+    def run(label, args, timeout=60, *, cwd=root, env=None):
         previous = Path.cwd()
         try:
             os.chdir(cwd)
             values = [str(value) for value in args]
             with (logs / "commands.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"stage": label, "command": values, "cwd": str(cwd)}) + "\n")
-            result = ci_progress.run(logs, label, values, timeout)
+            result = ci_progress.run(logs, label, values, timeout, env=env)
         finally:
             os.chdir(previous)
         text = (logs / (label + ".log")).read_text(encoding="utf-8", errors="strict")
@@ -114,7 +128,14 @@ def main():
         tools = report["tools"] = {}
         for name, path in (("cl", cl), ("link", link), ("lib", cl.with_name("lib.exe"))):
             tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=machine)}
-        with tempfile.TemporaryDirectory(prefix="cm-runtime-", dir=os.environ["RUNNER_TEMP"]) as directory:
+        if group:
+            from windows_host_preflight import host_workspace, x64_host_tests
+
+            workspace = host_workspace(report)
+            os.environ["CM_HOST_PRISTINE"] = str(Path(os.environ["RUNNER_TEMP"]) / "cm-upstream-pristine")
+        else:
+            workspace = tempfile.TemporaryDirectory(prefix="cm-runtime-", dir=os.environ["RUNNER_TEMP"])
+        with workspace as directory:
             temp = Path(directory).resolve()
             report["temporary_root"] = str(temp)
             toolchain = cfg["rust_toolchain"] + "-" + target_triple
@@ -149,6 +170,10 @@ def main():
                 "abis": pin["abis"], "production_host": False})
             os.environ["CM_HOST_IDENTITY_JSON"] = str(identity)
             report["private_identity_sha256"] = host.sha(identity)
+            if group:
+                x64_host_tests(root, temp, logs, report, tools, run, group)
+                report.update(status="pass", tools_unchanged=True)
+                return
             format_files = [Path("crates/cm/src/lib.rs"), Path("crates/cm/build.rs")]
             if key == KEY:
                 format_files.append(Path("crates/cm-abi/src/lib.rs"))
@@ -206,10 +231,21 @@ def main():
         report.update(status="failed", error=repr(error))
         raise
     finally:
-        (logs / "windows-runtime-library.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        name = "windows-x64-host-tests.json" if group else "windows-runtime-library.json"
+        (logs / name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 def self_check():
+    assert host_test_group(KEY, "runtime-library") is None
+    assert host_test_group("windows-x64", "host-unit") == "unit"
+    assert host_test_group("windows-x64", "host-integration") == "integration"
+    for key, stage in ((KEY, "host-unit"), ("windows-x64", "native-host"), ("windows-x64", "isolation-availability")):
+        try:
+            host_test_group(key, stage)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("An unrelated stage reached x64 Host tests")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory) / "source"
         formatted = Path(directory) / "formatted"
