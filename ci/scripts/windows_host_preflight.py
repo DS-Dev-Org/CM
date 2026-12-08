@@ -311,31 +311,42 @@ def x64_test_recipes(group):
     return commands
 
 
-def x64_host_tests(root, temp, logs, report, tools, run, group):
+def x64_host_environment(root, temp, logs, report, tools):
     from distribution_provenance import verifier
 
     if any(name in os.environ for name in ("CM_NATIVE_PROTOC", "CM_DISTRIBUTION_GH_SHA256", "LIBSQLITE3_FLAGS")):
-        raise RuntimeError("Host tests forbid unregistered native input overrides")
+        raise RuntimeError("Native Host builds forbid unregistered native input overrides")
     protoc_inputs = report["protoc_replacement"] = {}
     native.prepare_win64_protoc(temp, protoc_inputs)
     protoc = native.verified_protoc(temp, report, machine=0x8664)
     v8 = host.resolve_v8(root, native.X64_TARGET)
     clang = Path(shutil.which("clang-cl.exe") or "")
     if not clang.is_absolute() or not clang.is_file():
-        raise RuntimeError("Host tests require native x64 clang-cl")
+        raise RuntimeError("Native Host builds require x64 clang-cl")
     tools["clang-cl"] = {"path": str(clang), **host_binary_pe(clang, machine=0x8664)}
     with ci_progress.stage("host-native-distribution-verifier"):
         verified = verifier(root, logs)
     gh = Path(os.environ["RUNNER_TEMP"]) / "cm-distribution-verifier/gh.exe"
     if host_binary_pe(gh, machine=0x8664)["sha256"] != verified["sha256"]:
-        raise RuntimeError("Native Host test verifier differs")
-    native_inputs = {str(path): host.sha(Path(path)) for path in (*v8.values(), protoc, gh)}
-    report["native_inputs_sha256"] = native_inputs
+        raise RuntimeError("Native Host distribution verifier differs")
+    report["distribution_verifier"] = verified
+    report["native_inputs_sha256"] = {str(path): host.sha(Path(path)) for path in (*v8.values(), protoc, gh)}
     home = temp / "codex-home"
     home.mkdir()
-    env = {**os.environ, **v8, "CM_NATIVE_PROTOC": str(protoc), "CM_DISTRIBUTION_GH_SHA256": verified["sha256"],
+    return {**os.environ, **v8, "CM_NATIVE_PROTOC": str(protoc), "CM_DISTRIBUTION_GH_SHA256": verified["sha256"],
         "CC": str(clang), "CXX": str(clang), "LIBSQLITE3_FLAGS": "SQLITE_DISABLE_INTRINSIC",
         "CODEX_HOME": str(home), "PYTHONPATH": str(root / "ci/scripts")}
+
+
+def verify_x64_host_inputs(root, logs, report, tools):
+    host.verify_sources(root, logs)
+    if (any(host.sha(Path(path)) != digest for path, digest in report["native_inputs_sha256"].items())
+            or any(host.sha(Path(row["path"])) != row["sha256"] for row in tools.values())):
+        raise RuntimeError("Native Host inputs changed during execution")
+
+
+def x64_host_tests(root, temp, logs, report, tools, run, group):
+    env = x64_host_environment(root, temp, logs, report, tools)
     report["host_test_packages"] = X64_HOST_TEST_PACKAGES
     report["deferred_tests"] = {X64_DEFERRED_TESTS[group]: "not_run"}
     for label, command in x64_test_recipes(group).items():
@@ -344,11 +355,66 @@ def x64_host_tests(root, temp, logs, report, tools, run, group):
     passed = sum(int(count) for count, _ in counts)
     if not passed:
         raise RuntimeError("The native Host test group did not execute any tests")
-    host.verify_sources(root, logs)
-    if (any(host.sha(Path(path)) != digest for path, digest in native_inputs.items())
-            or any(host.sha(Path(row["path"])) != row["sha256"] for row in tools.values())):
-        raise RuntimeError("Native Host test inputs changed during execution")
+    verify_x64_host_inputs(root, logs, report, tools)
     report.update(tests_passed=passed, tests_ignored=sum(int(count) for _, count in counts), source_inputs_unchanged=True)
+
+
+def x64_host_package(root, temp, logs, report, tools, run, cfg):
+    from windows_host_tui import package_prebuilt_host
+
+    target = native.X64_TARGET
+    env = x64_host_environment(root, temp, logs, report, tools)
+    tree = root / host.HOST
+    pin = host.target_pin(root)
+    provenance = host.verify_sources(root, logs)
+    recipe = recipes(target=target)
+    commands = {phase: recipe[phase] for phase in ("helper-build", "host-build")}
+    profiles = {name: cfg[name] for name in ("build_profile", "test_profile", "clippy_profile")}
+    if profiles["build_profile"] != "dev-small":
+        raise RuntimeError("Native x64 Host package requires the reviewed build profile")
+    versions = {name: run("host-package-" + name + "-version", [tools[name]["path"], "-Vv"]).strip()
+        for name in ("rustc", "cargo")}
+    if any("host: " + target not in version.splitlines() for version in versions.values()):
+        raise RuntimeError("Native x64 Host package requires the native Rust toolchain")
+    native_inputs = report["native_inputs_sha256"]
+    inputs = {"source": provenance["host_manifest_sha256"], "cm_inputs": host.manifest_digest(host.product_manifest(root)),
+        "lock": provenance["host_lock_sha256"], "target": target,
+        "toolchain": {"declared": cfg["rust_toolchain"], **versions}, "profiles": profiles,
+        "units": [{"id": "host", "packages": list(PACKAGES)}, {"id": "windows-helper",
+            "packages": ["codex-windows-sandbox"], "binaries": list(BINS[2:])}],
+        "flags": {name: env[name] for name in ("RUSTFLAGS", "CARGO_INCREMENTAL", "LIBSQLITE3_FLAGS")},
+        "cargo_configuration": {".cargo/config.toml": host.sha(tree / "codex-rs/.cargo/config.toml")},
+        "native_tools": {name: {key: value for key, value in row.items() if key != "path"} for name, row in tools.items()},
+        "native": {"image": {name: report["environment"][name] for name in
+            ("ImageOS", "ImageVersion", "VCToolsVersion", "WindowsSDKVersion")},
+            "inputs_sha256": {name: native_inputs[env[name]] for name in
+                ("RUSTY_V8_ARCHIVE", "RUSTY_V8_SRC_BINDING_PATH", "CM_NATIVE_PROTOC")},
+            "distribution_verifier_sha256": env["CM_DISTRIBUTION_GH_SHA256"]},
+        "helper": {"package": "codex-windows-sandbox", "binaries": list(BINS[2:]), "commands": commands}}
+    inputs["runtime_hooks"] = host.hook_map(root, inputs)
+    protocol = host.manifest_digest(host.manifest(tree / pin["protocol_source"]))
+    identity = host.build_identity(pin, inputs, protocol)
+    identity_path = logs / "host-identity.json"
+    host.write(identity_path, identity)
+    env["CM_HOST_IDENTITY_JSON"] = str(identity_path)
+    for phase, command in commands.items():
+        run(phase, [tools["cargo"]["path"], *command[1:]], 9000, cwd=tree / "codex-rs", env=env)
+    built = Path(env["CARGO_TARGET_DIR"]) / target / profiles["build_profile"]
+    binaries = {name: host_binary_pe(built / name, machine=0x8664) for name in BINS}
+    package, evidence = package_prebuilt_host(temp, tree, built, identity, binaries, run, target=target)
+    cli = package / "bin" / BINS[0]
+    if host.verify_binary(cli, identity, env=env) != binaries[BINS[0]]["sha256"]:
+        raise RuntimeError("Packaged Host CLI differs from its build")
+    version = run("host-package-cli-version", [cli, "--version"], cwd=temp, env=env).strip()
+    if not version.startswith("codex-cli "):
+        raise RuntimeError("Packaged Host CLI version was not reported")
+    verify_x64_host_inputs(root, logs, report, tools)
+    output = Path(os.environ["RUNNER_TEMP"]) / "cm-windows-x64-package"
+    output.mkdir()
+    archive = Path(shutil.make_archive(str(output / "CM-windows-x64"), "zip", package))
+    report.update(packaged_host="pass", host_build_id=identity["host_build_id"], cli_version=version,
+        source_inputs_unchanged=True, binaries=binaries, runtime_package=evidence,
+        package={"name": archive.name, "sha256": host.sha(archive), "bytes": archive.stat().st_size})
 
 
 def files(directory):
@@ -1148,13 +1214,13 @@ def self_check():
         patched_paths = {line.removeprefix("+++ b/") for line in (adapter / patch_name).read_text(encoding="utf-8").splitlines()
             if line.startswith("+++ b/")}
         assert set(pin["patched_paths"]) - base_paths == patched_paths
-    for unsupported in ("x86_64-pc-windows-msvc", "aarch64-apple-darwin"):
-        try:
-            host.slot_descriptor(root, unsupported)
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError("Unqualified prepared-slot target accepted")
+        assert host.slot_descriptor(root, native.X64_TARGET)["target"] == native.X64_TARGET
+    try:
+        host.slot_descriptor(root, "aarch64-apple-darwin")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Unsupported prepared-slot target accepted")
     cfg = {"task_id": "CM-S03"}
     with patch.object(host, "load_config", return_value=cfg), patch.object(host, "generate_schemas") as generate, \
             patch.dict(os.environ, {"CARGO_TARGET_DIR": str(Path(os.environ["RUNNER_TEMP"]) / "schema-check-target")}):

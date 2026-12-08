@@ -41,9 +41,19 @@ def package_host(work, bundle, identity, binaries, logs, run):
     if any(os.environ.get(name) != value for name, value in GIT_CONFIG.items()):
         raise RuntimeError("Host packaging requires the fixed per-process Git configuration")
     host.prepare(ROOT, logs)
-    upstream = ROOT / host.HOST
+    return package_prebuilt_host(work, ROOT / host.HOST, bundle / "bin", identity, binaries, run, target=windows.TARGET)
+
+
+def package_prebuilt_host(work, upstream, built, identity, binaries, run, *, target):
+    arch, machine, rg_platform = {
+        windows.TARGET: ("arm64", 0xAA64, "windows-aarch64"),
+        windows.native.X64_TARGET: ("x64", 0x8664, "windows-x86_64"),
+    }[target]
+    if identity["inputs"]["target"] != target:
+        raise RuntimeError("Host package target differs from its embedded identity")
+    phase = "host-tui" if arch == "arm64" else "host-package"
     rg_pin = json.loads((upstream / "scripts/codex_package/rg").read_text(encoding="utf-8").split("\n", 1)[1])
-    rg = rg_pin["platforms"]["windows-aarch64"]
+    rg = rg_pin["platforms"][rg_platform]
     url = rg["providers"][0]["url"]
     archive = work / "ripgrep.zip"
     download = windows.native.download(url, archive, rg["digest"], rg["size"])
@@ -58,13 +68,13 @@ def package_host(work, bundle, identity, binaries, logs, run):
             if len(entries) != 1 or not 0 < entries[0].file_size <= limit:
                 raise RuntimeError("Missing, duplicate or oversized pinned ripgrep file: " + name)
             (work / name).write_bytes(zipped.read(entries[0]))
-    rg_binary = windows.host_binary_pe(rg_exe)
+    rg_binary = windows.host_binary_pe(rg_exe, machine=machine)
     package = work / "package"
     flags = ("--entrypoint-bin", "--code-mode-host-bin", "--codex-command-runner-bin",
         "--codex-windows-sandbox-setup-bin")
-    prebuilt = [value for flag, name in zip(flags, windows.BINS, strict=True) for value in (flag, bundle / "bin" / name)]
-    run("host-tui-package", [sys.executable, "-B", upstream / "scripts/build_codex_package.py",
-        "--target", windows.TARGET, "--package-dir", package, "--package-version", "0.3.0-p04",
+    prebuilt = [value for flag, name in zip(flags, windows.BINS, strict=True) for value in (flag, built / name)]
+    run(phase + "-package", [sys.executable, "-B", upstream / "scripts/build_codex_package.py",
+        "--target", target, "--package-dir", package, "--package-version", "0.3.0-p04",
         "--strip", "none", "--rg-bin", rg_exe, *prebuilt], 90, cwd=work,
         env={**os.environ, "CODEX_REPO_ROOT": str(upstream)})
     for path, name in zip(PACKAGE_PATHS, windows.BINS, strict=True):
@@ -79,11 +89,11 @@ def package_host(work, bundle, identity, binaries, logs, run):
     for name in rg_names:
         shutil.copyfile(work / name, licenses / ("ripgrep-" + name))
     host.write(package / "cm-host.json", identity)
-    dumpbin = Path(os.environ["VCToolsInstallDir"]) / "bin/Hostarm64/arm64/dumpbin.exe"
+    dumpbin = Path(os.environ["VCToolsInstallDir"]) / "bin" / ("Host" + arch) / arch / "dumpbin.exe"
     system = Path(os.environ["SystemRoot"]) / "System32"
     system_files, imports = set(), {}
     for name in (*PACKAGE_PATHS, "codex-path/rg.exe"):
-        output = run("host-tui-imports-" + Path(name).stem, [dumpbin, "/nologo", "/dependents", package / name],
+        output = run(phase + "-imports-" + Path(name).stem, [dumpbin, "/nologo", "/dependents", package / name],
             30, cwd=work)
         names = sorted(set(re.findall(r"(?mi)^ {4}([a-z0-9_.-]+\.dll)\s*$", output)))
         if not names:
@@ -95,7 +105,7 @@ def package_host(work, bundle, identity, binaries, logs, run):
             elif not dll.lower().startswith(("api-ms-win-", "ext-ms-win-")):
                 raise RuntimeError("Unresolved direct Windows dependency: " + dll)
         imports[name] = names
-    materials = {"format": "cm-windows-direct-runtime-inputs-v1", "target": windows.TARGET,
+    materials = {"format": "cm-windows-direct-runtime-inputs-v1", "target": target,
         "host_build_id": identity["host_build_id"], "lock_sha256": identity["inputs"]["lock"],
         "ripgrep": download, "direct_imports": imports, "present_system_files": sorted(system_files)}
     host.write(package / "dependency-inventory.json", materials)

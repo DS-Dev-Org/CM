@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual native Windows runtime library gate; no CLI, helper or binary cache."""
+"""Native Windows library, x64 Host test and x64 Host package stages."""
 import hashlib
 import difflib
 import json
@@ -22,6 +22,7 @@ GIT_CONFIG = {"GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT
     "GIT_CONFIG_KEY_1": "core.longpaths", "GIT_CONFIG_VALUE_1": "true",
     "GIT_CONFIG_KEY_2": "core.hooksPath", "GIT_CONFIG_VALUE_2": "NUL"}
 X64_HOST_TEST_GROUPS = {"host-unit": "unit", "host-integration": "integration"}
+X64_HOST_PACKAGE_STAGE = "host-package"
 
 
 def host_test_group(key, stage):
@@ -64,7 +65,8 @@ def main():
         raise RuntimeError("Runtime library requires a reviewed Windows platform")
     authority(policy, entry, os.environ, key=key)
     stage = os.environ.get("CM_PREFLIGHT_STAGE")
-    group = host_test_group(key, stage)
+    package = key == "windows-x64" and stage == X64_HOST_PACKAGE_STAGE
+    group = None if package else host_test_group(key, stage)
     if entry["target"] != target_triple or Path(os.environ["CM_SOURCE_DIR"]).resolve() != root:
         raise RuntimeError("Native Windows tests require their exact target and source")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
@@ -80,10 +82,13 @@ def main():
         "cache_mode": "none", "cache_writes": 0, "cache_deletes": 0, "cli_builds": 0,
         "v8_builds": 0, "protoc_builds": 0, "platform_enabled": False,
         "full_qualification": "not_run", "packaged_host": "not_run", "gates": {}}
-    if group:
+    if group or package:
+        del report["cli_builds"]
+    if package:
+        report.update(scope="native x64 Host portable package", isolation="not_run")
+    elif group:
         report.update(scope="native Host tests with a private test identity", host_test_group=group,
             isolation="not_run")
-        del report["cli_builds"]
 
     def run(label, args, timeout=60, *, cwd=root, env=None):
         previous = Path.cwd()
@@ -128,8 +133,8 @@ def main():
         tools = report["tools"] = {}
         for name, path in (("cl", cl), ("link", link), ("lib", cl.with_name("lib.exe"))):
             tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=machine)}
-        if group:
-            from windows_host_preflight import host_workspace, x64_host_tests
+        if group or package:
+            from windows_host_preflight import host_workspace, x64_host_package, x64_host_tests
 
             workspace = host_workspace(report, x64_integration=group == "integration")
             os.environ["CM_HOST_PRISTINE"] = str(Path(os.environ["RUNNER_TEMP"]) / "cm-upstream-pristine")
@@ -162,7 +167,11 @@ def main():
                 "original_manifest_sha256": provenance["original_manifest_sha256"],
                 "host_manifest_sha256": provenance["host_manifest_sha256"],
                 "original_lock_sha256": provenance["original_lock_sha256"], "host_lock_sha256": provenance["host_lock_sha256"],
-                "overlay_files": len(provenance["overlay"]), "production_host": False}
+                "overlay_files": len(provenance["overlay"]), "production_host": package}
+            if package:
+                x64_host_package(root, temp, logs, report, tools, run, cfg)
+                report.update(status="pass", tools_unchanged=True)
+                return
             identity = temp / "private-library-identity.json"
             host.write(identity, {"domain": "cm.native-mechanism-probe.v1", "target": target_triple,
                 "host_build_id": "sha256:" + hashlib.sha256((report["source_sha"] + target_triple).encode()).hexdigest(),
@@ -231,7 +240,8 @@ def main():
         report.update(status="failed", error=repr(error))
         raise
     finally:
-        name = "windows-x64-host-tests.json" if group else "windows-runtime-library.json"
+        name = ("windows-x64-host-package.json" if package else
+            "windows-x64-host-tests.json" if group else "windows-runtime-library.json")
         (logs / name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
@@ -239,7 +249,8 @@ def self_check():
     assert host_test_group(KEY, "runtime-library") is None
     assert host_test_group("windows-x64", "host-unit") == "unit"
     assert host_test_group("windows-x64", "host-integration") == "integration"
-    for key, stage in ((KEY, "host-unit"), ("windows-x64", "native-host"), ("windows-x64", "isolation-availability")):
+    for key, stage in ((KEY, "host-unit"), ("windows-x64", "native-host"), ("windows-x64", "isolation-availability"),
+            ("windows-x64", X64_HOST_PACKAGE_STAGE)):
         try:
             host_test_group(key, stage)
         except RuntimeError:

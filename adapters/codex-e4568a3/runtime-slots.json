@@ -5,7 +5,7 @@
   "upstream": "e4568a3538c9cab6627d64ff8cdfc7d98b79b7db",
   "adapter": "codex-e4568a3",
   "bridge_contract": 1,
-  "targets": ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc"],
+  "targets": ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"],
   "slots": [
     {
       "id": "core.tool_parallel_eligibility.v1",
