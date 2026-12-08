@@ -31,6 +31,10 @@ DOC_PACKAGES = ("cm-abi", "cm-host-adapter", "cm-runtime", "cm-sdk")
 HOST_TEST_OPTIONS = {"unit": ("--lib", "--bins"), "integration": ("--test", "*"), "doc": ("--doc",)}
 HOST_TEST_PHASES = tuple("host-test-" + group for group in HOST_TEST_OPTIONS)
 X64_HOST_TEST_PACKAGES = tuple(name for name in PACKAGES if name != "cm-runtime")
+X64_DEFERRED_TESTS = {
+    "unit": "cm_host_identity::tests::embedded_identity_is_complete",
+    "integration": "sandbox_fetches_and_enforces_cloud_managed_permission_profile",
+}
 LEGACY_TEST_RUNNER_SHA256 = "a6672506ea968f21caaf45fc8ba77a96ad96e7454350bcc7ad90e526793efd37"
 SCHEMA_CHECKS = ("g03-host-early-fmt", "g06-fixture-early-fmt", "g03-protocol-schema-0",
     "g03-protocol-schema-1", "g03-config-schema", "g03-protocol-contract-tests")
@@ -160,7 +164,7 @@ def host_workspace(report):
                     if delay is not None:
                         time.sleep(delay)
                         continue
-                cleanup.update(status="failed", winerror=winerror, error=repr(error))
+                cleanup.update(status="failed", winerror=winerror, path=error.filename, error=repr(error))
                 if (winerror == 32 and os.name == "nt" and error.filename
                         and Path(error.filename).is_relative_to(directory.name)):
                     cleanup["file_users"] = locked_file_users(error.filename)
@@ -253,6 +257,13 @@ def x64_host_test_runner(command):
     return subprocess.run(command, check=False, env={**os.environ, "TEMP": temp, "TMP": temp}).returncode
 
 
+def x64_test_recipes(group):
+    commands = recipes((group, X64_HOST_TEST_PACKAGES, ()), target=native.X64_TARGET)
+    # The product identity and real sandbox cases require the product qualification environment.
+    commands["host-test-" + group].extend(("--skip", X64_DEFERRED_TESTS[group]))
+    return commands
+
+
 def x64_host_tests(root, temp, logs, report, tools, run, group):
     from distribution_provenance import verifier
 
@@ -278,9 +289,9 @@ def x64_host_tests(root, temp, logs, report, tools, run, group):
     env = {**os.environ, **v8, "CM_NATIVE_PROTOC": str(protoc), "CM_DISTRIBUTION_GH_SHA256": verified["sha256"],
         "CC": str(clang), "CXX": str(clang), "LIBSQLITE3_FLAGS": "SQLITE_DISABLE_INTRINSIC",
         "CODEX_HOME": str(home), "PYTHONPATH": str(root / "ci/scripts")}
-    packages = X64_HOST_TEST_PACKAGES
-    report["host_test_packages"] = packages
-    for label, command in recipes((group, packages, ()), target=native.X64_TARGET).items():
+    report["host_test_packages"] = X64_HOST_TEST_PACKAGES
+    report["deferred_tests"] = {X64_DEFERRED_TESTS[group]: "not_run"}
+    for label, command in x64_test_recipes(group).items():
         output = run(label, command, 9000, cwd=root / host.HOST / "codex-rs", env=env)
     counts = re.findall(r"^test result: ok\. ([0-9]+) passed; 0 failed; ([0-9]+) ignored;", output, re.M)
     passed = sum(int(count) for count, _ in counts)
@@ -1033,9 +1044,11 @@ def self_check():
     integration = recipes(host_test_selection("integration:codex-code-mode-host"))
     assert integration["host-test-integration"][-6:] == [
         "-p", "codex-code-mode-host", "--test", "*", "--", "--test-threads=1"]
-    x64 = recipes(("unit", X64_HOST_TEST_PACKAGES, ()), target=native.X64_TARGET)
-    assert native.X64_TARGET in x64["host-test-unit"]
-    assert "codex-cli" in x64["host-test-unit"] and "cm-runtime" not in x64["host-test-unit"]
+    for group, deferred in X64_DEFERRED_TESTS.items():
+        x64 = x64_test_recipes(group)["host-test-" + group]
+        assert native.X64_TARGET in x64 and "codex-cli" in x64 and "cm-runtime" not in x64
+        assert x64[-2:] == ["--skip", deferred] and x64.count("--skip") == 1
+        assert "--skip" not in full["host-test-" + group]
     legacy = recipes(legacy=True)
     assert legacy["host-test"] == [*full["host-test-unit"][:-4], "--", "--test-threads=1"]
     assert legacy["host-build"] == full["host-build"] and "host-build-examples" not in legacy
@@ -1052,6 +1065,9 @@ def self_check():
         with patch.object(host, "TARGET", target):
             paths = {entry["path"] for entry in host.product_manifest(root)}
             assert (windows_patches & paths) == (windows_patches if target == TARGET else set())
+            assert host.ADAPTER + "/windows-x64-cli-tests.patch" not in paths
+    with patch.object(host, "TARGET", native.X64_TARGET):
+        assert host.target_pin(root)["patches"][-1] == "windows-x64-cli-tests.patch"
     for unsupported in ("x86_64-pc-windows-msvc", "aarch64-apple-darwin"):
         try:
             host.slot_descriptor(root, unsupported)
