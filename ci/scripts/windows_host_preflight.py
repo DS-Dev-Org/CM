@@ -359,6 +359,27 @@ def x64_host_tests(root, temp, logs, report, tools, run, group):
     report.update(tests_passed=passed, tests_ignored=sum(int(count) for _, count in counts), source_inputs_unchanged=True)
 
 
+def x64_validation_support(root, temp, report, cl, run, identity):
+    from windows_isolation_preflight import compile_profile_probe
+
+    support = temp / "validation-support"
+    support.mkdir()
+    source = root / "fixtures/native-loader/windows-host-tui.c"
+    bridge = support / "windows-host-tui.exe"
+    run("host-package-terminal-bridge", [cl, "/nologo", "/std:c17", "/O2", "/W4", "/WX", "/utf-8",
+        "/Fo" + str(temp / "windows-host-tui.obj"), "/Fe" + str(bridge), source], 60, cwd=temp)
+    profile = compile_profile_probe(root, temp, cl, report, run, machine=0x8664)
+    shutil.copyfile(profile, support / profile.name)
+    receipt = {"schema_version": 1, "domain": "cm.windows-x64-validation-support.v1",
+        "host_build_id": identity["host_build_id"], "target": native.X64_TARGET,
+        "terminal_source_sha256": host.sha(source), "terminal_bridge": host_binary_pe(bridge, machine=0x8664),
+        "profile_probe_sources": report["profile_probe_sources"], "profile_probe": report["native_profile_probe"],
+        "files": files(support), **{name: report[name] for name in ("source_sha", "workflow_sha", "run_id", "run_attempt")}}
+    host.write(support / "build.json", receipt)
+    support.rename(Path(os.environ["RUNNER_TEMP"]) / "cm-windows-x64-validation-support")
+    return receipt
+
+
 def x64_host_package(root, temp, logs, report, tools, run, cfg):
     from windows_host_tui import package_prebuilt_host
 
@@ -412,6 +433,7 @@ def x64_host_package(root, temp, logs, report, tools, run, cfg):
         [cli, "cm", "--home", temp / "managed-profile", "launch", "--", "--version"], 90, cwd=temp, env=env).strip()
     if managed_version != version:
         raise RuntimeError("Managed launch did not run the packaged Host")
+    report["validation_support"] = x64_validation_support(root, temp, report, tools["cl"]["path"], run, identity)
     verify_x64_host_inputs(root, logs, report, tools)
     output = Path(os.environ["RUNNER_TEMP"]) / "cm-windows-x64-package"
     output.mkdir()

@@ -396,14 +396,14 @@ def helper_reuse(receipt, sdk_revision, lock_sha, toolchain, rust_source_sha, pr
     return rust_unchanged, receipt.get("profile_probe_sources") == profile_sources
 
 
-def compile_profile_probe(root, temp, cl, report, run):
+def compile_profile_probe(root, temp, cl, report, run, *, machine=0xAA64):
     source = root / "fixtures/native-loader/windows-profile-probe.c"
     probe = temp / "windows-profile-probe.exe"
     report["profile_probe_sources"] = profile_probe_sources(root)
     run("compile-native-profile-probe", [cl, "/nologo", "/std:c11", "/W4", "/WX", "/O2",
         "/MT", "/utf-8", "/TC", source, "/Fo" + str(temp / "profile-probe.obj"),
         "/Fe" + str(probe), "/link", "/INCREMENTAL:NO", "bcrypt.lib"], 120)
-    report["native_profile_probe"] = pe_fixture(probe.read_bytes(), False, expected_machine=0xAA64)
+    report["native_profile_probe"] = pe_fixture(probe.read_bytes(), False, expected_machine=machine)
     report["profile_probe_compiled"] = True
     return probe
 

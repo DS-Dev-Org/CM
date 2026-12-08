@@ -5,8 +5,12 @@
 #include <string.h>
 #include <wchar.h>
 
-#ifndef _M_ARM64
-#error The Host terminal fixture requires native ARM64 MSVC.
+#if defined(_M_ARM64) && !defined(_M_ARM64EC)
+#define CM_HOST_TUI_MACHINE IMAGE_FILE_MACHINE_ARM64
+#elif defined(_M_X64) && !defined(_M_ARM64EC)
+#define CM_HOST_TUI_MACHINE IMAGE_FILE_MACHINE_AMD64
+#else
+#error The Host terminal fixture requires native Windows x64 or ARM64 MSVC.
 #endif
 
 typedef struct {
@@ -118,7 +122,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     phase = "launch-machine";
     if (!IsWow64Process2(child.hProcess, &process_machine, &native_machine)) goto done;
-    if (process_machine != IMAGE_FILE_MACHINE_UNKNOWN || native_machine != IMAGE_FILE_MACHINE_ARM64) {
+    if (process_machine != IMAGE_FILE_MACHINE_UNKNOWN || native_machine != CM_HOST_TUI_MACHINE) {
         SetLastError(ERROR_BAD_EXE_FORMAT);
         goto done;
     }
