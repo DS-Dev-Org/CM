@@ -23,6 +23,7 @@ GIT_CONFIG = {"GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT
     "GIT_CONFIG_KEY_2": "core.hooksPath", "GIT_CONFIG_VALUE_2": "NUL"}
 X64_HOST_TEST_GROUPS = {"host-unit": "unit", "host-integration": "integration"}
 X64_HOST_PACKAGE_STAGE = "host-package"
+X64_HOST_AUDIT_STAGE = "host-audit"
 
 
 def host_test_group(key, stage):
@@ -66,7 +67,8 @@ def main():
     authority(policy, entry, os.environ, key=key)
     stage = os.environ.get("CM_PREFLIGHT_STAGE")
     package = key == "windows-x64" and stage == X64_HOST_PACKAGE_STAGE
-    group = None if package else host_test_group(key, stage)
+    audit = key == "windows-x64" and stage == X64_HOST_AUDIT_STAGE
+    group = None if package or audit else host_test_group(key, stage)
     if entry["target"] != target_triple or Path(os.environ["CM_SOURCE_DIR"]).resolve() != root:
         raise RuntimeError("Native Windows tests require their exact target and source")
     logs = Path(os.environ["CM_CI_LOG_DIR"]).resolve()
@@ -82,13 +84,15 @@ def main():
         "cache_mode": "none", "cache_writes": 0, "cache_deletes": 0, "cli_builds": 0,
         "v8_builds": 0, "protoc_builds": 0, "platform_enabled": False,
         "full_qualification": "not_run", "packaged_host": "not_run", "gates": {}}
-    if group or package:
+    if group or package or audit:
         del report["cli_builds"]
     if package:
         report.update(scope="native x64 Host portable package", isolation="not_run")
     elif group:
         report.update(scope="native Host tests with a private test identity", host_test_group=group,
             isolation="not_run")
+    elif audit:
+        report.update(scope="native x64 frozen Host audit", host_builds=0, host_uploads=0)
 
     def run(label, args, timeout=60, *, cwd=root, env=None):
         previous = Path.cwd()
@@ -106,6 +110,11 @@ def main():
         return text
 
     try:
+        from windows_host_preflight import read_origin
+
+        origin = read_origin(os.environ.get("CM_PREFLIGHT_HOST_ORIGIN"))
+        if audit != bool(origin):
+            raise RuntimeError("Only the x64 Host audit requires a frozen portable package origin")
         target_env = target_triple.replace("-", "_")
         linker_env = "CARGO_TARGET_" + target_env.upper() + "_LINKER"
         if any(os.environ.get(name) for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC", "RUSTDOC",
@@ -133,8 +142,8 @@ def main():
         tools = report["tools"] = {}
         for name, path in (("cl", cl), ("link", link), ("lib", cl.with_name("lib.exe"))):
             tools[name] = {"path": str(path), **pe_fixture(path.read_bytes(), False, expected_machine=machine)}
-        if group or package:
-            from windows_host_preflight import host_workspace, x64_host_package, x64_host_tests
+        if group or package or audit:
+            from windows_host_preflight import host_workspace, x64_host_audit, x64_host_package, x64_host_tests
 
             workspace = host_workspace(report, x64_integration=group == "integration")
             os.environ["CM_HOST_PRISTINE"] = str(Path(os.environ["RUNNER_TEMP"]) / "cm-upstream-pristine")
@@ -170,6 +179,10 @@ def main():
                 "overlay_files": len(provenance["overlay"]), "production_host": package}
             if package:
                 x64_host_package(root, temp, logs, report, tools, run, cfg)
+                report.update(status="pass", tools_unchanged=True)
+                return
+            if audit:
+                x64_host_audit(root, temp, logs, report, tools, run, cfg, origin)
                 report.update(status="pass", tools_unchanged=True)
                 return
             identity = temp / "private-library-identity.json"
@@ -240,7 +253,7 @@ def main():
         report.update(status="failed", error=repr(error))
         raise
     finally:
-        name = ("windows-x64-host-package.json" if package else
+        name = ("windows-x64-host-package.json" if package else "windows-x64-host-audit.json" if audit else
             "windows-x64-host-tests.json" if group else "windows-runtime-library.json")
         (logs / name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 

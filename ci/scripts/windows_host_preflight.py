@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 import ci_progress
 import host
@@ -380,11 +381,8 @@ def x64_validation_support(root, temp, report, cl, run, identity):
     return receipt
 
 
-def x64_host_package(root, temp, logs, report, tools, run, cfg):
-    from windows_host_tui import package_prebuilt_host
-
+def x64_host_plan(root, logs, report, tools, run, cfg, env):
     target = native.X64_TARGET
-    env = x64_host_environment(root, temp, logs, report, tools)
     tree = root / host.HOST
     pin = host.target_pin(root)
     provenance = host.verify_sources(root, logs)
@@ -414,13 +412,22 @@ def x64_host_package(root, temp, logs, report, tools, run, cfg):
         "helper": {"package": "codex-windows-sandbox", "binaries": list(BINS[2:]), "commands": commands}}
     inputs["runtime_hooks"] = host.hook_map(root, inputs)
     protocol = host.manifest_digest(host.manifest(tree / pin["protocol_source"]))
-    identity = host.build_identity(pin, inputs, protocol)
+    return host.build_identity(pin, inputs, protocol), commands
+
+
+def x64_host_package(root, temp, logs, report, tools, run, cfg):
+    from windows_host_tui import package_prebuilt_host
+
+    target = native.X64_TARGET
+    tree = root / host.HOST
+    env = x64_host_environment(root, temp, logs, report, tools)
+    identity, commands = x64_host_plan(root, logs, report, tools, run, cfg, env)
     identity_path = logs / "host-identity.json"
     host.write(identity_path, identity)
     env["CM_HOST_IDENTITY_JSON"] = str(identity_path)
     for phase, command in commands.items():
         run(phase, [tools["cargo"]["path"], *command[1:]], 9000, cwd=tree / "codex-rs", env=env)
-    built = Path(env["CARGO_TARGET_DIR"]) / target / profiles["build_profile"]
+    built = Path(env["CARGO_TARGET_DIR"]) / target / cfg["build_profile"]
     binaries = {name: host_binary_pe(built / name, machine=0x8664) for name in BINS}
     package, evidence = package_prebuilt_host(temp, tree, built, identity, binaries, run, target=target)
     cli = package / "bin" / BINS[0]
@@ -443,6 +450,77 @@ def x64_host_package(root, temp, logs, report, tools, run, cfg):
         package={"name": archive.name, "sha256": host.sha(archive), "bytes": archive.stat().st_size})
 
 
+def restore_x64_host_package(origin, temp):
+    repo, artifact, job = native_artifact(origin, "package", key="windows-x64")
+    run, attempt = origin["run_id"], origin["run_attempt"]
+    listing = worker_policy.api(f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100")["artifacts"]
+    name = f"cm-windows-x64-mechanisms-{run}-{attempt}"
+    text, = [row for row in listing if row["name"] == name]
+    worker_policy.artifact_binding(text, text["id"], name, text["digest"].removeprefix("sha256:"), run)
+    with worker_policy.download_origin_archive(repo, text, temp / "producer-text.zip",
+            maximum=16 * 1024 ** 2) as archive:
+        producer = worker_policy.archive_json(archive, "windows-x64-host-package.json")
+    expected = {"stage": "host-package", "target": native.X64_TARGET, "status": "pass", "packaged_host": "pass",
+        "cache_mode": "none", **{name: origin[name] for name in ("source_sha", "workflow_sha", "run_id", "run_attempt")}}
+    if any(producer.get(key) != value for key, value in expected.items()):
+        raise RuntimeError("The portable package does not have the exact successful producer receipt")
+    package = producer["package"]
+    path = temp / "CM-windows-x64.zip"
+    with worker_policy.download_origin_archive(repo, artifact, temp / "producer-package.zip",
+            maximum=MAXIMUM) as archive:
+        entry, = archive.infolist()
+        if (entry.filename != path.name or entry.is_dir() or stat.S_IFMT(entry.external_attr >> 16)
+                not in (0, stat.S_IFREG) or not 0 < entry.file_size == package["bytes"] <= MAXIMUM):
+            raise RuntimeError("Unexpected portable package archive member")
+        with archive.open(entry) as stream, path.open("xb") as output:
+            shutil.copyfileobj(stream, output)
+    if host.sha(path) != package["sha256"]:
+        raise RuntimeError("Restored portable package differs from the producer")
+    return path, producer, job
+
+
+def x64_host_audit(root, temp, logs, report, tools, run, cfg, origin):
+    from windows_host_tui import PACKAGE_PATHS
+    from windows_runtime_support import SUPPORT_FILES
+
+    report.update(host_origin=origin, host_builds=0, host_uploads=0, business_case_executions=0)
+    with ci_progress.stage("host-audit-restore"):
+        package, producer, job = restore_x64_host_package(origin, temp)
+    report["producer_job"] = job
+    env = x64_host_environment(root, temp, logs, report, tools)
+    env.pop("CM_POLICY_TOKEN", None)
+    identity, _ = x64_host_plan(root, logs, report, tools, run, cfg, env)
+    expected = {*SUPPORT_FILES, *PACKAGE_PATHS}
+    runtime = temp / "runtime"
+    with ci_progress.stage("host-audit-runtime"), zipfile.ZipFile(package) as archive:
+        names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
+        dirs = {parent.as_posix() + "/" for name in expected for parent in PurePosixPath(name).parents
+            if parent != PurePosixPath(".")}
+        if len(names) != len(expected) or set(names) != expected or any(
+                entry.filename not in dirs for entry in archive.infolist() if entry.is_dir()):
+            raise RuntimeError("Unexpected restored Windows runtime inventory")
+        extract(archive, runtime, kind="portable-package")
+    index = runtime / "cm-runtime-files.json"
+    inventory = host.read(index)["files"]
+    if (host.sha(index) != producer["runtime_package"]["runtime_inventory_sha256"]
+            or inventory != host.manifest(runtime, [runtime / name for name in expected - {index.name}])
+            or identity != host.read(runtime / "cm-host.json")
+            or identity["host_build_id"] != producer["host_build_id"]):
+        raise RuntimeError("Restored runtime or current Host input closure differs")
+    cli = runtime / "bin/codex.exe"
+    verified = host.verify_binary(cli, identity, env=env)
+    if verified != producer["binaries"][cli.name]["sha256"]:
+        raise RuntimeError("Restored CLI differs from the exact producer")
+    version = run("host-audit-managed-version", [cli, "cm", "--home", temp / "profile", "launch", "--", "--version"],
+        90, cwd=temp, env=env).strip()
+    if version != producer["cli_version"]:
+        raise RuntimeError("Restored CLI reported a different version")
+    verify_x64_host_inputs(root, logs, report, tools)
+    host.write(logs / "host-identity.json", identity)
+    report.update(host_build_id=identity["host_build_id"], package=producer["package"], cli_version=version,
+        executable_sha256=verified, source_inputs_unchanged=True, reused_host=True)
+
+
 def files(directory):
     result = []
     for path in sorted(directory.rglob("*")):
@@ -459,6 +537,8 @@ def archive_path(name, *, kind="host-build"):
     path = PurePosixPath(name)
     reserved = {"CON", "PRN", "AUX", "NUL", *(prefix + str(n) for prefix in ("COM", "LPT") for n in range(1, 10))}
     roots = {"product-mods": ("a", "b", "c"), "state-mods": ("v1", "compatible", "v2"),
+        "portable-package": ("bin", "codex-path", "licenses", "cm-host.json", "cm-runtime-files.json",
+            "codex-package.json", "dependency-inventory.json"),
         "runtime-support": ("support", "windows-host-tui.exe"),
         "isolation-helper": ("psec-probe.exe", "SDK-LICENSE", "windows-profile-probe.exe")}.get(
         kind, ("bin", "native", "quality", "materials", "generated"))
@@ -536,8 +616,8 @@ def read_test_origins(raw):
     return result
 
 
-def native_artifact(origin, kind):
-    repo = "DSLZL/CM-build-" + KEY
+def native_artifact(origin, kind, *, key=KEY):
+    repo = "DSLZL/CM-build-" + key
     run = worker_policy.api(f"repos/{repo}/actions/runs/{origin['run_id']}")
     jobs = worker_policy.api(f"repos/{repo}/actions/runs/{origin['run_id']}/attempts/{origin['run_attempt']}/jobs?per_page=100")
     if (run.get("id") != origin["run_id"] or run.get("run_attempt") != origin["run_attempt"]
@@ -552,7 +632,7 @@ def native_artifact(origin, kind):
         raise RuntimeError("Host producer worker is not a trusted current ancestor")
     artifact = worker_policy.api(f"repos/{repo}/actions/artifacts/{origin['artifact_id']}")
     worker_policy.artifact_binding(artifact, origin["artifact_id"],
-        f"cm-{KEY}-{kind}-{origin['run_id']}-{origin['run_attempt']}", origin["artifact_sha256"], origin["run_id"])
+        f"cm-{key}-{kind}-{origin['run_id']}-{origin['run_attempt']}", origin["artifact_sha256"], origin["run_id"])
     return repo, artifact, job
 
 
@@ -1143,7 +1223,6 @@ def main():
 def self_check():
     record_run.require_hosted_linux()
     import io
-    import zipfile
     from unittest.mock import patch
 
     for winerror, attempts, work_error in ((32, 7, None), (5, 1, None), (32, 7, ValueError("Host work failed"))):
@@ -1283,6 +1362,10 @@ def self_check():
     for name in ("bin/codex.exe", "native/gh.exe", "quality/host-build.log", "materials/gh/LICENSE", "build.json",
             "generated/codex-rs/core/config.schema.json"):
         assert archive_path(name).as_posix() == name
+    from windows_runtime_support import SUPPORT_FILES
+
+    for name in SUPPORT_FILES:
+        assert archive_path(name, kind="portable-package").as_posix() == name
     for name in ("../outside", "/bin/codex.exe", "bin/../codex.exe", "bin\\codex.exe", "bin/CON.exe",
             "bin/name:stream", "bin/name.", "bin/name ", "bin//name", "unknown/file", "bin/\x00", "generated/evil.py"):
         try:

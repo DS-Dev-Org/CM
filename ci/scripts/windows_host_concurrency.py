@@ -189,7 +189,7 @@ def cancelled_permit(rows, turn):
     return len(waiting - acquired)
 
 
-def interrupt_case(fixture, bridge, cli, profile, project, catalog, env, work, logs, verified, mod):
+def interrupt_case(fixture, bridge, cli, profile, project, catalog, env, work, logs, verified, mod, *, machine=0xAA64):
     evidence, leaves = logs / "interrupt", work / "interrupt"
     evidence.mkdir()
     leaves.mkdir()
@@ -230,7 +230,7 @@ def interrupt_case(fixture, bridge, cli, profile, project, catalog, env, work, l
         host.write(evidence / "command.json", {"command": list(map(str, (bridge, cli, profile))), "mcp_args": mcp_args})
         with ci_progress.stage("interrupt"):
             terminal = tui.terminal([bridge, cli, profile], project, env | {"CM_NATIVE_TRACE": str(trace)},
-                evidence, provider.requests, interaction=interaction)
+                evidence, provider.requests, interaction=interaction, machine=machine)
     finally:
         release.touch(exist_ok=True)
         try:

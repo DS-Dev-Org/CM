@@ -266,7 +266,7 @@ def visible(output, expected):
         for cells in screen.values() if cells)
 
 
-def terminal(command, directory, env, logs, requests, *, requires_review=False, interaction=None):
+def terminal(command, directory, env, logs, requests, *, requires_review=False, interaction=None, machine=0xAA64):
     output, diagnostics = bytearray(), bytearray()
     overflow = threading.Event()
 
@@ -349,7 +349,7 @@ def terminal(command, directory, env, logs, requests, *, requires_review=False, 
             lines = diagnostics.decode("utf-8", errors="strict").splitlines()
             result = json.loads(lines[-1]) if lines else {}
             if (code or overflow.is_set() or any(thread.is_alive() for thread in threads)
-                    or result.get("status") != "pass" or result.get("native_machine") != 0xAA64
+                    or result.get("status") != "pass" or result.get("native_machine") != machine
                     or result.get("resize_applied") is not True or result.get("child_exit_code") != 0
                     or result.get("active_processes") != 0 or result.get("total_processes", 0) < 2
                     or result.get("drain_error") != 109 or result.get("output_bytes") != len(output)):

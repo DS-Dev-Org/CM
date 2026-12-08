@@ -11,6 +11,10 @@ on:
         description: Unique reviewed mechanism request
         required: true
         type: string
+      host_build_origin:
+        description: Exact frozen portable package origin for host-audit
+        required: false
+        type: string
       stage:
         description: Reviewed bounded mechanism gate
         required: true
@@ -26,6 +30,7 @@ on:
           - host-unit
           - host-integration
           - host-package
+          - host-audit
           - native-mods
           - native-state-mods
           - isolation-availability
@@ -65,7 +70,7 @@ defaults:
 jobs:
   native-preflight:
     runs-on: windows-2025
-    timeout-minutes: ${{ (inputs.stage == 'host-unit' || inputs.stage == 'host-integration' || inputs.stage == 'host-package') && 180 || (inputs.stage == 'native-protocol' || inputs.stage == 'runtime-library' || inputs.stage == 'isolation-probe-build' || inputs.stage == 'native-mods' || inputs.stage == 'native-state-mods') && 35 || inputs.stage == 'v8-link' && 25 || 15 }}
+    timeout-minutes: ${{ (inputs.stage == 'host-unit' || inputs.stage == 'host-integration' || inputs.stage == 'host-package') && 180 || (inputs.stage == 'host-audit' || inputs.stage == 'native-protocol' || inputs.stage == 'runtime-library' || inputs.stage == 'isolation-probe-build' || inputs.stage == 'native-mods' || inputs.stage == 'native-state-mods') && 35 || inputs.stage == 'v8-link' && 25 || 15 }}
     cache-mode: none
     env:
       CM_PLATFORM: windows-x64
@@ -108,7 +113,7 @@ jobs:
           "CM_CI_LOG_DIR=$logs" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           "CM_SOURCE_DIR=$(Join-Path $env:GITHUB_WORKSPACE 'cm-source')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
           Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'cm-worker-preflight.json') -Destination (Join-Path $logs 'worker-preflight.json')
-          if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'host-unit', 'host-integration', 'host-package', 'isolation-probe-build', 'native-mods', 'native-state-mods')) {
+          if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'host-unit', 'host-integration', 'host-package', 'host-audit', 'isolation-probe-build', 'native-mods', 'native-state-mods')) {
             @(
               'GIT_CONFIG_COUNT=3'
               'GIT_CONFIG_KEY_0=core.autocrlf'
@@ -132,7 +137,7 @@ jobs:
 
       - name: Select installed native x64 MSVC and Windows SDK
         run: |
-          if ($env:CM_PREFLIGHT_STAGE -notin @('loader-terminal', 'native-abi', 'v8-link', 'native-protoc', 'native-protocol', 'runtime-library', 'host-unit', 'host-integration', 'host-package', 'native-mods', 'native-state-mods', 'isolation-availability', 'isolation-probe-build', 'isolation-process', 'isolation-network', 'isolation-inputs', 'lpac-network', 'lpac-registry-read', 'lpac-registry-restricted', 'lpac-restricted-network', 'lpac-socket-availability', 'lpac-socket-share', 'lpac-shared-peer-observation', 'lpac-shared-transfer', 'restricted-appcontainer-network', 'restricted-appcontainer-files', 'restricted-code-appcontainer-files', 'restricted-installer-appcontainer-files', 'restricted-installer-private-catalog', 'restricted-installer-private-network', 'restricted-installer-private-descendant')) { throw 'Unknown mechanism stage' }
+          if ($env:CM_PREFLIGHT_STAGE -notin @('loader-terminal', 'native-abi', 'v8-link', 'native-protoc', 'native-protocol', 'runtime-library', 'host-unit', 'host-integration', 'host-package', 'host-audit', 'native-mods', 'native-state-mods', 'isolation-availability', 'isolation-probe-build', 'isolation-process', 'isolation-network', 'isolation-inputs', 'lpac-network', 'lpac-registry-read', 'lpac-registry-restricted', 'lpac-restricted-network', 'lpac-socket-availability', 'lpac-socket-share', 'lpac-shared-peer-observation', 'lpac-shared-transfer', 'restricted-appcontainer-network', 'restricted-appcontainer-files', 'restricted-code-appcontainer-files', 'restricted-installer-appcontainer-files', 'restricted-installer-private-catalog', 'restricted-installer-private-network', 'restricted-installer-private-descendant')) { throw 'Unknown mechanism stage' }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if ($LASTEXITCODE -ne 0 -or @($installation).Count -ne 1) { throw 'Missing unique native MSVC installation' }
@@ -183,6 +188,13 @@ jobs:
       - name: Build the native x64 Host portable package
         id: host-package
         if: env.CM_PREFLIGHT_STAGE == 'host-package'
+        run: python -B cm-source/ci/scripts/windows_runtime_preflight.py
+
+      - name: Reuse and audit the frozen native x64 Host
+        if: env.CM_PREFLIGHT_STAGE == 'host-audit'
+        env:
+          CM_PREFLIGHT_HOST_ORIGIN: ${{ inputs.host_build_origin }}
+          CM_POLICY_TOKEN: ${{ github.token }}
         run: python -B cm-source/ci/scripts/windows_runtime_preflight.py
 
       - name: Probe native PSEC availability before product compilation

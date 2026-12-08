@@ -94,9 +94,9 @@ def protected_inputs(base, workspace):
         "deny_roots": list(map(str, denied))}, identities
 
 
-def run_version(label, args, timeout, *, root, logs, ordinary=False):
+def run_version(label, args, timeout, *, root, logs, ordinary=False, environment=None):
     with ci_progress.stage(label):
-        env = {**os.environ, "RUST_BACKTRACE": "0"}
+        env = {**(os.environ if environment is None else environment), "RUST_BACKTRACE": "0"}
         result = subprocess.run(args, cwd=root, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, input=b"", timeout=timeout, check=False)
         name = "ordinary-host" if ordinary else "isolated-host"
@@ -120,10 +120,11 @@ def broker_evidence(root):
     return evidence.read_text(encoding="utf-8")
 
 
-def run_tui(probe, root, logs, inputs, executable, identity, mod_directory, mod_receipt):
+def run_tui(probe, root, logs, inputs, executable, identity, mod_directory, mod_receipt, *,
+            machine=0xAA64, consumer_roots=None, input_link_preparer=isolation.prepare_input_links):
     import windows_host_composition as composition
 
-    mods = composition.mod_packages(mod_directory, mod_receipt)
+    mods = composition.mod_packages(mod_directory, mod_receipt, machine=machine)
     cases = logs / "isolated-tui"
     cases.mkdir()
     work = root / "work"
@@ -147,19 +148,22 @@ def run_tui(probe, root, logs, inputs, executable, identity, mod_directory, mod_
         port = host.read(root / "network.json")["provider_port"]
         (profile / "config.toml").write_text(
             tui.configuration(project, f"http://127.0.0.1:{port}") + "tool_concurrency=1\n", encoding="utf-8")
-        broker_env = env | {
-            "CM_NATIVE_TRACE": str(trace),
+        roots = consumer_roots if consumer_roots is not None else {
             "GITHUB_WORKSPACE": os.environ["GITHUB_WORKSPACE"],
             "RUNNER_TEMP": os.environ["RUNNER_TEMP"],
         }
+        broker_env = env | roots | {
+            "CM_NATIVE_TRACE": str(trace),
+        }
         with ci_progress.stage(label):
-            terminal = tui.terminal(args, work, broker_env, cases, requests, requires_review=True)
+            terminal = tui.terminal(args, work, broker_env, cases, requests, requires_review=True, machine=machine)
         evidence = broker_evidence(root)
         (cases / "psec-broker.json").write_text(evidence, encoding="utf-8")
         return 0, evidence
 
     try:
         controls = isolation.network_controls(run, probe, root, logs, inputs=inputs, consumer_action="tui",
+            input_link_preparer=input_link_preparer,
             provider_factory=lambda canary: tui.provider(requests, errors, bind="0.0.0.0", canary=canary))
     finally:
         host.write(cases / "provider.json", {"requests": requests, "errors": errors})

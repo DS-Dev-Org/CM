@@ -19,7 +19,7 @@ from windows_x64_preflight import authority
 STAGE = "native-host-composition"
 
 
-def mod_packages(directory, receipt, *, state=False):
+def mod_packages(directory, receipt, *, state=False, machine=0xAA64):
     mods = receipt["mods"]
     paths = set()
     result = {}
@@ -33,7 +33,7 @@ def mod_packages(directory, receipt, *, state=False):
         package = directory / relative
         payload = mod["payload"]
         if (mod["status"] != "pass" or mod["id"] != key or mod["package"] != relative
-                or payload["machine"] != 0xAA64 or not payload["dll"]
+                or payload["machine"] != machine or not payload["dll"]
                 or host.sha(package) != mod["package_sha256"]
                 or host.sha(directory / role / "Cargo.lock") != mod["lock_sha256"]):
             raise RuntimeError("Independent Mod receipt differs: " + key)
@@ -88,7 +88,8 @@ def install_enabled(profile, mods, run):
     return active
 
 
-def business(label, bridge, cli, profile, directory, env, logs, identity, executable_sha256, selected):
+def business(label, bridge, cli, profile, directory, env, logs, identity, executable_sha256, selected, *,
+             machine=0xAA64):
     cases = logs / label
     cases.mkdir()
     native = cases / "native.jsonl"
@@ -104,7 +105,7 @@ def business(label, bridge, cli, profile, directory, env, logs, identity, execut
             try:
                 with ci_progress.stage(label):
                     terminal = tui.terminal([bridge, cli, profile], directory, env | {"CM_NATIVE_TRACE": str(native)},
-                        cases, requests, requires_review=bool(selected))
+                        cases, requests, requires_review=bool(selected), machine=machine)
             finally:
                 server.shutdown()
                 thread.join(timeout=5)

@@ -139,6 +139,12 @@ jobs:
               "        if: env.CM_PREFLIGHT_STAGE == 'host-package'\n"
               "        run: python -B cm-source/ci/scripts/windows_runtime_preflight.py") in win_recipe
           assert "if: env.CM_PREFLIGHT_STAGE == 'host-package' && steps.host-package.outcome == 'success'" in win_recipe
+          assert "          - host-audit\n" in win_recipe and "      host_build_origin:\n" in win_recipe
+          assert ("if: env.CM_PREFLIGHT_STAGE == 'host-audit'\n"
+              "        env:\n"
+              "          CM_PREFLIGHT_HOST_ORIGIN: $" + "{{ inputs.host_build_origin }}\n"
+              "          CM_POLICY_TOKEN: $" + "{{ github.token }}\n"
+              "        run: python -B cm-source/ci/scripts/windows_runtime_preflight.py") in win_recipe
           assert "path: $" + "{{ runner.temp }}/cm-windows-x64-package/CM-windows-x64.zip" in win_recipe
           assert "path: $" + "{{ runner.temp }}/cm-windows-x64-validation-support" in win_recipe
           mod_condition = "env.CM_PREFLIGHT_STAGE == 'native-mods' || env.CM_PREFLIGHT_STAGE == 'native-state-mods'"
@@ -146,7 +152,7 @@ jobs:
               f"        if: {mod_condition}\n"
               "        run: python -B cm-source/ci/scripts/windows_mod_author.py") in win_recipe
           assert f"if: ({mod_condition}) && steps.native-mod-authors.outcome == 'success'" in win_recipe
-          runtime_git = win_recipe.index("if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'host-unit', 'host-integration', 'host-package', 'isolation-probe-build', 'native-mods', 'native-state-mods')) {")
+          runtime_git = win_recipe.index("if ($env:CM_PREFLIGHT_STAGE -in @('runtime-library', 'host-unit', 'host-integration', 'host-package', 'host-audit', 'isolation-probe-build', 'native-mods', 'native-state-mods')) {")
           source_checkout = win_recipe.index("id: source")
           assert runtime_git < source_checkout
           assert "'GIT_CONFIG_COUNT=3'" in win_recipe[runtime_git:source_checkout]
@@ -183,7 +189,7 @@ jobs:
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-catalog'") == 1
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-network'") == 1
           assert win_recipe.count("if: env.CM_PREFLIGHT_STAGE == 'restricted-installer-private-descendant'") == 1
-          assert "-notin @('loader-terminal', 'native-abi', 'v8-link', 'native-protoc', 'native-protocol', 'runtime-library', 'host-unit', 'host-integration', 'host-package', 'native-mods', 'native-state-mods', 'isolation-availability', 'isolation-probe-build', 'isolation-process', 'isolation-network', 'isolation-inputs', 'lpac-network', 'lpac-registry-read', 'lpac-registry-restricted', 'lpac-restricted-network', 'lpac-socket-availability', 'lpac-socket-share', 'lpac-shared-peer-observation', 'lpac-shared-transfer', 'restricted-appcontainer-network', 'restricted-appcontainer-files', 'restricted-code-appcontainer-files', 'restricted-installer-appcontainer-files', 'restricted-installer-private-catalog', 'restricted-installer-private-network', 'restricted-installer-private-descendant')" in win_recipe
+          assert "-notin @('loader-terminal', 'native-abi', 'v8-link', 'native-protoc', 'native-protocol', 'runtime-library', 'host-unit', 'host-integration', 'host-package', 'host-audit', 'native-mods', 'native-state-mods', 'isolation-availability', 'isolation-probe-build', 'isolation-process', 'isolation-network', 'isolation-inputs', 'lpac-network', 'lpac-registry-read', 'lpac-registry-restricted', 'lpac-restricted-network', 'lpac-socket-availability', 'lpac-socket-share', 'lpac-shared-peer-observation', 'lpac-shared-transfer', 'restricted-appcontainer-network', 'restricted-appcontainer-files', 'restricted-code-appcontainer-files', 'restricted-installer-appcontainer-files', 'restricted-installer-private-catalog', 'restricted-installer-private-network', 'restricted-installer-private-descendant')" in win_recipe
           assert "fixtures/native-loader/windows-lpac-network.c" in paths
           assert "-arch=x64 -host_arch=x64" in win_recipe and "shell: pwsh" in win_recipe
           assert not any(value in win_recipe for value in ("actions/cache/", "cache-save", "secrets.",
@@ -350,6 +356,20 @@ jobs:
           cm_platforms.self_check()
           record_run.self_check()
           worker_policy.cache_budget_self_check()
+          from unittest.mock import patch
+          limit = cm_platforms.load()["cache_limit_bytes"]
+          assert limit == 10_000_000_000
+          capacity = {"repository_limit_bytes": limit, "free_limit_bytes": limit, "planned_new_bytes": 1,
+              "repository_limit_source": "owner-confirmed-free-tier"}
+          with patch.dict(os.environ, {"GITHUB_REPOSITORY": "DSLZL/CM-build-windows-x64"}):
+              for usage, status, allowed in (({"active_caches_size_in_bytes": limit - 1}, "available", True),
+                      ({"active_caches_size_in_bytes": limit}, "available", False), ({}, "unavailable", False)):
+                  with patch.object(worker_policy, "api", return_value=usage) as query:
+                      result = worker_policy.benchmark_capacity(capacity)
+                      query.assert_called_once_with("repos/DSLZL/CM-build-windows-x64/actions/cache/usage")
+                      assert (result["status"], result["save_allowed"], result["billing_expansion"], result["deletion"]) == (
+                          status, allowed, False, False)
+          print("Windows x64 capacity controls: exact limit accepted, over limit rejected, unknown capacity rejected")
           worker_policy.native_preflight_self_check()
           import linux_arm64_preflight
           linux_arm64_preflight.self_check()

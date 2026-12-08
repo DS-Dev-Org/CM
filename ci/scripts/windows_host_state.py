@@ -69,6 +69,94 @@ def business(sdk, label, cm, project, env, logs, run, identity, executable, role
         "payload_sha256": mod["payload"]["sha256"], "state_lease": leases[0]}
 
 
+def state_sdk_fixture():
+    sdk_spec = importlib.util.spec_from_file_location("cm_state_sdk_fixture",
+        tui.ROOT / "fixtures/runtime-sdk/driver.py")
+    sdk = importlib.util.module_from_spec(sdk_spec)
+    sdk_spec.loader.exec_module(sdk)
+    return sdk
+
+
+def exercise_state(sdk, cli, variants, profile, project, env, logs, run, identity, executable, report):
+    cm = [cli, "cm", "--home", profile]
+
+    def active():
+        return host.sha(profile / "cm-profile.json")
+
+    def action(label, *args, error=None):
+        if error:
+            before = active(), windows.files(profile / "state/cm-files-v1/trees")
+        output = run(label, [*cm, *args], 60, cwd=project, env=env, exit_code=1 if error else 0)
+        result = action_record(output, label, error)
+        if error and (active(), windows.files(profile / "state/cm-files-v1/trees")) != before:
+            raise RuntimeError("Rejected operation changed the active descriptor or State files: " + label)
+        report["actions"][label] = result
+        return result
+
+    def selected(label, role):
+        record = composition.generation(profile, {STATE_OWNER: variants[role]}, {STATE_OWNER})
+        report["selections"][label] = record
+        return record
+
+    def state_file(label, schema_version):
+        result = action(label, "state", "path", STATE_OWNER)
+        path, root = Path(result["path"]), Path(result["root"])
+        if (root.parent != profile / "state/cm-files-v1/trees"
+                or not re.fullmatch("[0-9a-f]{64}", root.name)
+                or path != root / STATE_OWNER / STATE_SCHEMA / str(schema_version)):
+            raise RuntimeError("Managed State path differs: " + label)
+        return path / "值 value.json"
+
+    def run_business(label, role, *, previous, value=None):
+        report["business"][label] = business(sdk, label, cm, project, env, logs, run,
+            identity, executable, role, variants[role][1], previous=previous, value=value)
+
+    action("state-install-v1", "install", variants["v1"][0])
+    initial = selected("initial", "v1")
+    old_object = initial["installed"][STATE_OWNER]
+    original = state_file("state-path-v1", 1)
+    run_business("state-v1-write", "v1", previous="", value="original-值")
+    if original.read_text(encoding="utf-8") != "v1:original-值":
+        raise RuntimeError("Native Mod did not write the initial State file")
+    before = active()
+    checkpoint = action("state-checkpoint", "state", "checkpoint")
+    saved = checkpoint["checkpoint"]
+    if (not re.fullmatch("[0-9a-f]{64}", saved) or checkpoint["generation"] != initial["generation"]
+            or not checkpoint["complete"] or checkpoint["owners"] != [STATE_OWNER] or active() != before):
+        raise RuntimeError("Native checkpoint does not match the committed profile")
+    checkpoint_dir = profile / "state/cm-files-v1/checkpoints" / saved
+    checkpoint_files = windows.files(checkpoint_dir)
+    if (host.sha(checkpoint_dir / "checkpoint.json") != saved
+            or (checkpoint_dir / "data" / STATE_OWNER / STATE_SCHEMA / "1" / original.name).read_bytes()
+            != original.read_bytes()):
+        raise RuntimeError("Native checkpoint did not preserve the initial State bytes")
+
+    compatible = variants["compatible"][0]
+    action("state-install-conflict", "install", compatible, error="installation_conflict")
+    action("state-replace-stale", "replace", STATE_OWNER, compatible, "--from", "0" * 64, error="input_drift")
+    action("state-replace-compatible", "replace", STATE_OWNER, compatible, "--from", old_object)
+    updated = selected("compatible", "compatible")
+    new_object = updated["installed"][STATE_OWNER]
+    if new_object == old_object or original != state_file("state-path-compatible", 1):
+        raise RuntimeError("Compatible replacement did not preserve the owner tree and switch object identity")
+    run_business("state-compatible-write", "compatible", previous="v1:original-值", value="changed-值")
+    run_business("state-compatible-read", "compatible", previous="v1:changed-值")
+    action("state-replace-incompatible", "replace", STATE_OWNER, variants["v2"][0], "--from", new_object,
+        error="state_compatibility")
+    action("state-rollback-unknown-checkpoint", "rollback", initial["generation"], "--restore", "0" * 64,
+        error="state_ownership")
+    rollback = action("state-rollback", "rollback", initial["generation"], "--restore", saved)
+    restored = selected("restored", "v1")
+    recovered = state_file("state-path-restored", 1)
+    if (rollback["restored_checkpoint"] != saved or rollback["rollback_target"] != initial["generation"]
+            or restored["installed"][STATE_OWNER] != old_object or recovered == original
+            or recovered.read_text(encoding="utf-8") != "v1:original-值"
+            or windows.files(checkpoint_dir) != checkpoint_files):
+        raise RuntimeError("Rollback differs from the sealed checkpoint and original Mod")
+    run_business("state-restored-read", "v1", previous="v1:original-值")
+    report["checkpoint_files"] = checkpoint_files
+
+
 def main():
     entry = record_run.require_hosted_worker(enabled=False)
     runner = Path(os.environ["RUNNER_TEMP"]).resolve()
@@ -80,10 +168,7 @@ def main():
             or not logs.is_relative_to(runner) or not host_origin or not mod_origin
             or any(os.environ.get(name) for name in ("CM_PREFLIGHT_NATIVE_ORIGIN", "CM_PREFLIGHT_HOST_TESTS"))):
         raise RuntimeError("Native State requires a sealed Host and sealed State variants")
-    sdk_spec = importlib.util.spec_from_file_location("cm_state_sdk_fixture",
-        tui.ROOT / "fixtures/runtime-sdk/driver.py")
-    sdk = importlib.util.module_from_spec(sdk_spec)
-    sdk_spec.loader.exec_module(sdk)
+    sdk = state_sdk_fixture()
     report = {"schema_version": 1, "status": "running", "stage": STAGE,
         "host_origin": host_origin, "mod_origin": mod_origin, "source_sha": os.environ["CM_SOURCE_SHA"],
         "workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"], "request_id": os.environ["CM_REQUEST_ID"],
@@ -120,83 +205,7 @@ def main():
             if executable != binaries[windows.BINS[0]]["sha256"]:
                 raise RuntimeError("Restored State Host differs")
             report.update(host_id=identity["host_build_id"], executable_sha256=executable)
-            cm = [cli, "cm", "--home", profile]
-
-            def active():
-                return host.sha(profile / "cm-profile.json")
-
-            def action(label, *args, error=None):
-                if error:
-                    before = active(), windows.files(profile / "state/cm-files-v1/trees")
-                output = run(label, [*cm, *args], 60, cwd=project, env=env, exit_code=1 if error else 0)
-                result = action_record(output, label, error)
-                if error and (active(), windows.files(profile / "state/cm-files-v1/trees")) != before:
-                    raise RuntimeError("Rejected operation changed the active descriptor or State files: " + label)
-                report["actions"][label] = result
-                return result
-
-            def selected(label, role):
-                record = composition.generation(profile, {STATE_OWNER: variants[role]}, {STATE_OWNER})
-                report["selections"][label] = record
-                return record
-
-            def state_file(label, schema_version):
-                result = action(label, "state", "path", STATE_OWNER)
-                path, root = Path(result["path"]), Path(result["root"])
-                if (root.parent != profile / "state/cm-files-v1/trees"
-                        or not re.fullmatch("[0-9a-f]{64}", root.name)
-                        or path != root / STATE_OWNER / STATE_SCHEMA / str(schema_version)):
-                    raise RuntimeError("Managed State path differs: " + label)
-                return path / "值 value.json"
-
-            def run_business(label, role, *, previous, value=None):
-                report["business"][label] = business(sdk, label, cm, project, env, logs, run,
-                    identity, executable, role, variants[role][1], previous=previous, value=value)
-
-            action("state-install-v1", "install", variants["v1"][0])
-            initial = selected("initial", "v1")
-            old_object = initial["installed"][STATE_OWNER]
-            original = state_file("state-path-v1", 1)
-            run_business("state-v1-write", "v1", previous="", value="original-值")
-            if original.read_text(encoding="utf-8") != "v1:original-值":
-                raise RuntimeError("Native Mod did not write the initial State file")
-            before = active()
-            checkpoint = action("state-checkpoint", "state", "checkpoint")
-            saved = checkpoint["checkpoint"]
-            if (not re.fullmatch("[0-9a-f]{64}", saved) or checkpoint["generation"] != initial["generation"]
-                    or not checkpoint["complete"] or checkpoint["owners"] != [STATE_OWNER] or active() != before):
-                raise RuntimeError("Native checkpoint does not match the committed profile")
-            checkpoint_dir = profile / "state/cm-files-v1/checkpoints" / saved
-            checkpoint_files = windows.files(checkpoint_dir)
-            if (host.sha(checkpoint_dir / "checkpoint.json") != saved
-                    or (checkpoint_dir / "data" / STATE_OWNER / STATE_SCHEMA / "1" / original.name).read_bytes()
-                    != original.read_bytes()):
-                raise RuntimeError("Native checkpoint did not preserve the initial State bytes")
-
-            compatible = variants["compatible"][0]
-            action("state-install-conflict", "install", compatible, error="installation_conflict")
-            action("state-replace-stale", "replace", STATE_OWNER, compatible, "--from", "0" * 64, error="input_drift")
-            action("state-replace-compatible", "replace", STATE_OWNER, compatible, "--from", old_object)
-            updated = selected("compatible", "compatible")
-            new_object = updated["installed"][STATE_OWNER]
-            if new_object == old_object or original != state_file("state-path-compatible", 1):
-                raise RuntimeError("Compatible replacement did not preserve the owner tree and switch object identity")
-            run_business("state-compatible-write", "compatible", previous="v1:original-值", value="changed-值")
-            run_business("state-compatible-read", "compatible", previous="v1:changed-值")
-            action("state-replace-incompatible", "replace", STATE_OWNER, variants["v2"][0], "--from", new_object,
-                error="state_compatibility")
-            action("state-rollback-unknown-checkpoint", "rollback", initial["generation"], "--restore", "0" * 64,
-                error="state_ownership")
-            rollback = action("state-rollback", "rollback", initial["generation"], "--restore", saved)
-            restored = selected("restored", "v1")
-            recovered = state_file("state-path-restored", 1)
-            if (rollback["restored_checkpoint"] != saved or rollback["rollback_target"] != initial["generation"]
-                    or restored["installed"][STATE_OWNER] != old_object or recovered == original
-                    or recovered.read_text(encoding="utf-8") != "v1:original-值"
-                    or windows.files(checkpoint_dir) != checkpoint_files):
-                raise RuntimeError("Rollback differs from the sealed checkpoint and original Mod")
-            run_business("state-restored-read", "v1", previous="v1:original-值")
-            report["checkpoint_files"] = checkpoint_files
+            exercise_state(sdk, cli, variants, profile, project, env, logs, run, identity, executable, report)
             if any(host.sha(package / path) != binaries[name]["sha256"]
                     for path, name in zip(tui.PACKAGE_PATHS, windows.BINS, strict=True)):
                 raise RuntimeError("The packaged Host changed during State operations")
