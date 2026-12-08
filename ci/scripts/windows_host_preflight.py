@@ -408,6 +408,10 @@ def x64_host_package(root, temp, logs, report, tools, run, cfg):
     version = run("host-package-cli-version", [cli, "--version"], cwd=temp, env=env).strip()
     if not version.startswith("codex-cli "):
         raise RuntimeError("Packaged Host CLI version was not reported")
+    managed_version = run("host-package-managed-launch",
+        [cli, "cm", "--home", temp / "managed-profile", "launch", "--", "--version"], 90, cwd=temp, env=env).strip()
+    if managed_version != version:
+        raise RuntimeError("Managed launch did not run the packaged Host")
     verify_x64_host_inputs(root, logs, report, tools)
     output = Path(os.environ["RUNNER_TEMP"]) / "cm-windows-x64-package"
     output.mkdir()
@@ -1204,16 +1208,17 @@ def self_check():
         with patch.object(host, "TARGET", target):
             paths = {entry["path"] for entry in host.product_manifest(root)}
             assert (windows_patches & paths) == (windows_patches if target == TARGET else set())
-            assert host.ADAPTER + "/windows-x64-cli-tests.patch" not in paths
+            assert host.ADAPTER + "/windows-x64-cli.patch" not in paths
     with patch.object(host, "TARGET", native.X64_TARGET):
         adapter = root / host.ADAPTER
         pin = host.target_pin(root)
-        patch_name = "windows-x64-cli-tests.patch"
+        patch_name = "windows-x64-cli.patch"
         assert pin["patches"][-1] == patch_name
         base_paths = set(host.read(adapter / "source.json")["patched_paths"])
         patched_paths = {line.removeprefix("+++ b/") for line in (adapter / patch_name).read_text(encoding="utf-8").splitlines()
             if line.startswith("+++ b/")}
-        assert set(pin["patched_paths"]) - base_paths == patched_paths
+        assert "codex-rs/cli/src/main.rs" in patched_paths
+        assert set(pin["patched_paths"]) == base_paths | patched_paths
         assert host.slot_descriptor(root, native.X64_TARGET)["target"] == native.X64_TARGET
     try:
         host.slot_descriptor(root, "aarch64-apple-darwin")
