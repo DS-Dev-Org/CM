@@ -1,4 +1,4 @@
-/* Darwin loader controls; a working dlopen alone never qualifies frozen loading. */
+/* Tiny Darwin controls; a working dlopen alone never qualifies frozen loading. */
 #include <CommonCrypto/CommonDigest.h>
 #include <arpa/inet.h>
 #include <dlfcn.h>
