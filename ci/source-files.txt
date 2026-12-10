@@ -6,6 +6,7 @@
 .github/workflows/cm-linux-x64.yml
 .github/workflows/cm-mod-author.yml
 .gitignore
+Cargo.toml
 README.md
 adapters/codex-e4568a3/cli.patch
 adapters/codex-e4568a3/host-lock.patch
@@ -169,6 +170,7 @@ templates/native-mod/Cargo.toml
 templates/native-mod/LICENSE
 templates/native-mod/README.md
 templates/native-mod/mod.toml
+rust-toolchain.toml
 templates/native-mod/src/lib.rs
 adapters/codex-e4568a3/tool-concurrency.patch
 ci/scripts/tool_concurrency.py

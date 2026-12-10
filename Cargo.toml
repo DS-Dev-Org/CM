@@ -1,0 +1,4 @@
+[workspace]
+members = []
+exclude = ["crates/cm-codex"]
+resolver = "3"
