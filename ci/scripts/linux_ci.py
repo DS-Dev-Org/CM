@@ -246,6 +246,8 @@ def main():
                     cargo_args(boundary, "clippy", cfg, cfg["clippy_profile"]) + ["--all-targets", "--", "-D", "warnings"], env)
             for name in ("clippy", "test", "build"):
                 execute(root, logs, unit["id"] + "-" + name, commands[name], env)
+        host.clean(root)
+        print("CM CI: source worktree clean after build-test", flush=True)
     elif phase == "acceptance":
         artifact_dir = Path(os.environ["CM_CI_ARTIFACT_DIR"])
         artifact_dir.mkdir(parents=True, exist_ok=True)
