@@ -162,6 +162,17 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, crate::LoadError> {
     })
 }
 
+pub(crate) fn valid_entry_name(entry: &str) -> bool {
+    let entry = entry.as_bytes();
+    entry.len() <= 128
+        && entry
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && entry
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
 impl BinaryManifest {
     fn validate(&self) -> Result<(), String> {
         let abi = &self.compat;
@@ -177,15 +188,7 @@ impl BinaryManifest {
         if semver::Version::parse(&abi.host_api_min).is_err() {
             return Err("compat.host_api_min: invalid Host API SemVer".into());
         }
-        let entry = self.binary.entry.as_bytes();
-        if entry.len() > 128
-            || !entry
-                .first()
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-            || !entry
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        {
+        if !valid_entry_name(&self.binary.entry) {
             return Err("binary.entry: invalid symbol name".into());
         }
         if !self

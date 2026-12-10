@@ -116,7 +116,7 @@ fn overlap<T: Ord>(left: &Range<T>, right: &Range<T>) -> bool {
 pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, &'static str> {
     if bytes.len() > MAX_FILE
         || !matches!(machine, 0x8664 | 0xaa64)
-        || !matches!(required_entry, "cm_mod_entry_v1" | "cm_mod_entry_v2")
+        || !crate::manifest::valid_entry_name(required_entry)
     {
         return Err("PE input policy");
     }
