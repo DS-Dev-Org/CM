@@ -1,0 +1,109 @@
+name: M0-03 upstream validation
+
+on:
+  push:
+    branches: [validation/m0-03-upstream-cd2d18b]
+
+permissions:
+  contents: read
+
+env:
+  CM_VALIDATION_SOURCE: cd2d18b7c3b71f756315453a745165cdd7def86d
+
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify candidate and exclusions
+        run: |
+          test "$(git diff --name-only "$CM_VALIDATION_SOURCE" HEAD)" = .github/workflows/m0-03-validation.yml
+          test -z "$(git log --format=%H -- docs/plan openspec)"
+      - name: Test root workspace
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo test --workspace --locked
+          cargo xtask lint
+          cargo xtask upstream check
+
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify candidate and sync the integration
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(git diff --name-only "$CM_VALIDATION_SOURCE" HEAD)" = .github/workflows/m0-03-validation.yml
+          test -z "$(git log --format=%H -- docs/plan openspec)"
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo xtask upstream sync
+      - name: Resolve Codex dependencies and capture the lock
+        working-directory: target/upstream/codex/codex-rs
+        run: |
+          rustup show
+          cargo metadata --filter-platform x86_64-unknown-linux-gnu --format-version 1 > /dev/null
+          cp Cargo.lock "$RUNNER_TEMP/cm-integrated-Cargo.lock"
+      - name: Retain the generated integration lock
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m0-03-integrated-lock
+          path: ${{ runner.temp }}/cm-integrated-Cargo.lock
+          if-no-files-found: error
+      - name: Build the pinned Host binary
+        working-directory: target/upstream/codex/codex-rs
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_DEV_INCREMENTAL: false
+        run: cargo build --locked -p codex-cli --bin cm
+      - name: Fetch the same upstream release and verify its asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(python3 -c 'import tomllib; print(tomllib.load(open("upstream.toml", "rb"))["tag"])')"
+          asset=codex-x86_64-unknown-linux-musl.tar.gz
+          reference="$RUNNER_TEMP/cm-official-codex"
+          mkdir "$reference"
+          gh api "repos/openai/codex/releases/tags/$tag" > "$reference/release.json"
+          digest="$(python3 -c 'import json,sys; release=json.load(open(sys.argv[1])); print(next(item["digest"].removeprefix("sha256:") for item in release["assets"] if item["name"]==sys.argv[2]))' "$reference/release.json" "$asset")"
+          gh release download "$tag" --repo openai/codex --pattern "$asset" --dir "$reference"
+          (cd "$reference" && printf '%s  %s\n' "$digest" "$asset" | sha256sum --check)
+          tar -xzf "$reference/$asset" -C "$reference"
+      - name: Verify version, commands and shared home
+        run: |
+          python3 integration/codex/tests/host_smoke.py \
+            target/upstream/codex/codex-rs/target/debug/cm \
+            "$RUNNER_TEMP/cm-official-codex/codex-x86_64-unknown-linux-musl"
+      - name: Verify direct path dependencies on rebuild
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_DEV_INCREMENTAL: false
+        run: |
+          source=crates/cm-runtime/src/store/metadata.rs
+          cp "$source" "$RUNNER_TEMP/cm-metadata-original.rs"
+          trap 'cp "$RUNNER_TEMP/cm-metadata-original.rs" "$source"' EXIT
+          python3 - "$source" <<'PY'
+          import sys
+          from pathlib import Path
+          source = Path(sys.argv[1])
+          data = source.read_text(encoding="utf-8")
+          assert data.count('"command":"list"') == 1
+          source.write_text(data.replace('"command":"list"', '"command":"rebuild-probe"'), encoding="utf-8")
+          PY
+          (cd target/upstream/codex/codex-rs && cargo build --locked -p codex-cli --bin cm)
+          python3 - <<'PY'
+          import json, os, subprocess, tempfile
+          from pathlib import Path
+          cm = Path("target/upstream/codex/codex-rs/target/debug/cm").resolve()
+          with tempfile.TemporaryDirectory() as data:
+              env = {**os.environ, "CODEX_HOME": data}
+              result = subprocess.check_output([cm, "mod", "list"], env=env, cwd=data, text=True, timeout=30)
+              assert json.loads(result)["command"] == "rebuild-probe"
+          PY
