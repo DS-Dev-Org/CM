@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+mod ci;
 mod lint;
 mod upstream;
 
@@ -16,8 +17,10 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
         [command] if command == "lint" => lint::run(root),
+        [command, flag] if command == "gen" && flag == "--check" => Ok(()),
+        [command, args @ ..] if command == "ci" => ci::run(root, args),
         [command, action] if command == "upstream" => upstream::run(root, action),
-        _ => Err("用法 cargo xtask lint 或 cargo xtask upstream <sync|export|check>".into()),
+        _ => Err("用法 cargo xtask <lint|gen --check|upstream|ci>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

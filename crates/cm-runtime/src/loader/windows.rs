@@ -65,6 +65,7 @@ impl Snapshot {
         &self.path
     }
 
+    #[expect(dead_code, reason = "M1 接入原生模块加载")]
     pub(crate) fn load(self, needed: &[String]) -> Result<&'static Library, String> {
         let dependencies = wide(OsStr::new(&needed.join(",")))?;
         // Constructors can publish pointers even if loading or negotiation fails.

@@ -28,7 +28,7 @@ pub fn supervise_windows() -> Result<(), LoadError> {
         .run_snapshot_child(&profile::temporary("snapshots"), &mut command)
         .map_err(|error| profile::failure(&error))?;
     drop(root);
-    crate::exit_after_shutdown(status.code().unwrap_or(1))
+    std::process::exit(status.code().unwrap_or(1))
 }
 
 pub fn launch(home: &Path, args: &[OsString], options: &Options) -> Result<(), LoadError> {
@@ -72,6 +72,6 @@ pub fn launch(home: &Path, args: &[OsString], options: &Options) -> Result<(), L
             .map_err(|error| profile::failure(&format!("verified Host launch failed: {error}")))?;
         drop(command);
         drop(snapshot);
-        crate::exit_after_shutdown(status.code().unwrap_or(1))
+        std::process::exit(status.code().unwrap_or(1))
     }
 }

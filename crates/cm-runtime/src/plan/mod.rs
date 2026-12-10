@@ -704,15 +704,15 @@ fn prepare_selection(
             error
         })?;
         let manifest = &candidate.manifest;
-        if let Some(expected) = expected {
-            if candidate.content_sha256 != expected || manifest.id != directory {
-                return Err(failure(
-                    "input_drift",
-                    &directory,
-                    None,
-                    "managed object content/ID differs from its address",
-                ));
-            }
+        if let Some(expected) = expected
+            && (candidate.content_sha256 != expected || manifest.id != directory)
+        {
+            return Err(failure(
+                "input_drift",
+                &directory,
+                None,
+                "managed object content/ID differs from its address",
+            ));
         }
         snapshot_bytes += candidate.snapshot_size();
         if snapshot_bytes > 256 * 1024 * 1024 {

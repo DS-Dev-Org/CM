@@ -1,0 +1,76 @@
+name: CM 构建库派发
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        required: true
+        type: string
+      version:
+        type: string
+      strict:
+        type: boolean
+    secrets:
+      CM_BUILD_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  workers:
+    continue-on-error: ${{ inputs.kind == 'mbx' && !inputs.strict }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      CM_CI_MBX_VERSION: ${{ inputs.version }}
+      CM_LATEST_MAINTENANCE_BRANCH: ${{ vars.CM_LATEST_MAINTENANCE_BRANCH }}
+      KIND: ${{ inputs.kind }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 查询构建库
+        id: repositories
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          names="$(cargo xtask ci worker-names "$KIND")"
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: dispatch-token
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          permission-actions: write
+          permission-contents: read
+      - name: 核对模板并派发
+        env:
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+        run: cargo xtask ci dispatch "$KIND"
+      - name: 等待结果
+        id: wait
+        env:
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+        run: cargo xtask ci wait
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        if: steps.wait.outputs.pending == 'true'
+        id: wait-token
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          permission-actions: read
+      - name: 继续等待
+        if: steps.wait.outputs.pending == 'true'
+        env:
+          GH_TOKEN: ${{ steps.wait-token.outputs.token }}
+        run: cargo xtask ci wait
+      - name: 汇总结果
+        if: "!cancelled() && steps.dispatch-token.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ steps.wait-token.outputs.token || steps.dispatch-token.outputs.token }}
+        run: cargo xtask ci report

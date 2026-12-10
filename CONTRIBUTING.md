@@ -9,7 +9,37 @@ cargo xtask lint
 
 第一条命令验证 CM 自有 workspace。运行时测试从测试支持 crate 获得 Host 身份，测试用动态库由同一个辅助 crate 按需构建。第二条命令检查内部 crate 的依赖方向、禁用写法和许可证。
 
-项目验收使用 GitHub 托管 Linux x64 runner。包含真实 Codex 的构建与平台验收通过独立的构建流程运行。 [CI 说明](ci/README.md)
+## CI
+
+每个 PR 在 GitHub 托管 runner 上运行 workspace 快速检查。可在装有 `rustfmt`、`clippy` 和 `cargo-deny` 的 checkout 里执行同一组命令。
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny check
+cargo xtask lint
+cargo xtask gen --check
+cargo xtask upstream check
+```
+
+PR 修改 `upstream.toml`、`integration/`、`crates/cm-codex/` 或 `crates/cm-runtime/src/ui/` 时，追加 Linux x64 的 Host 构建与测试。在 Linux x64 上安装 Rust 和 Docker 后运行 `cargo xtask ci linux-x64`。命令进入 manylinux_2_28 容器，构建同版本的集成 Host，校验 glibc 符号、版本、CLI 与共享目录，打包到 `target/ci-output/`。其他平台在对应的 runner 或本机执行 `cargo xtask ci <平台>`。
+
+### 维护构建库
+
+在主仓库所属组织内安装 GitHub App，选择主仓库和构建库。App 需要 Actions 写权限来派发任务、内容读权限来核对工作流。mbx 升级需要主仓库的内容和 Pull requests 写权限。主仓库配置变量 `CM_BUILD_APP_CLIENT_ID` 与 secret `CM_BUILD_APP_PRIVATE_KEY`。有最新正式版维护分支时，将完整分支名如 `release/0.175` 填入变量 `CM_LATEST_MAINTENANCE_BRANCH`。
+
+在主仓库启用自动合并，并将 PR 快速通道设为合入检查。同一大版本的 mbx 升级通过六平台对照后进入自动合并。
+
+构建库的默认分支为 `main`。把下面的输出存为对应构建库的 `.github/workflows/build.yml`。mbx 库使用同一命令，末尾参数改为 `mbx`。
+
+```sh
+repository='实际组织/CM'
+cargo xtask ci render-shell "$repository" linux-x64 standard
+cargo xtask ci check-shells "$repository"
+```
+
+主仓库的 main、`release/*` 和 `v*` tag 触发六个标准库，main 同时运行 mbx。每次派发前比对远端模板。运行摘要记录子工作流、worker 提交和结果。main 与配置的最新维护分支允许写缓存，其他构建只读缓存。标准构建产物保留 14 天。
 
 ## 更新 Codex 集成
 

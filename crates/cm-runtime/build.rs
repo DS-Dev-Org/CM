@@ -15,6 +15,7 @@ fn main() {
         );
         cc::Build::new()
             .file(source)
+            .flag("/utf-8")
             .flag("/std:c11")
             .warnings_into_errors(true)
             .compile("cm_windows_loader");

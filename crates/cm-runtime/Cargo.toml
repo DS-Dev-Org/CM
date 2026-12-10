@@ -15,7 +15,7 @@ serde_json.workspace = true
 semver = "=1.0.27"
 sha2 = "=0.10.9"
 toml = "=0.9.11"
-zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 cm-test-support = { path = "../../tests/support" }

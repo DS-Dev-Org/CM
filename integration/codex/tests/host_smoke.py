@@ -7,9 +7,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import tomllib
+from urllib.request import Request, urlopen
 
 
 def invoke(binary, codex_directory, *args):
@@ -89,15 +92,53 @@ def verify_cli(cm, official, cm_version, upstream_version):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("cm", type=Path)
-    parser.add_argument("official", type=Path)
+    reference = parser.add_mutually_exclusive_group(required=True)
+    reference.add_argument("official", type=Path, nargs="?")
+    reference.add_argument("--target")
     args = parser.parse_args()
     repository = Path(__file__).resolve().parents[3]
     upstream = tomllib.loads((repository / "upstream.toml").read_text(encoding="utf-8"))
     workspace = tomllib.loads((repository / "Cargo.toml").read_text(encoding="utf-8"))
-    verify_cli(
-        args.cm.resolve(), args.official.resolve(), workspace["workspace"]["package"]["version"],
-        upstream["tag"].removeprefix("rust-v"),
+    cm_version = workspace["workspace"]["package"]["version"]
+    upstream_version = upstream["tag"].removeprefix("rust-v")
+    if args.official:
+        verify_cli(args.cm.resolve(), args.official.resolve(), cm_version, upstream_version)
+        return
+    with tempfile.TemporaryDirectory(prefix="cm-official-codex-") as temporary:
+        official = fetch_reference(Path(temporary), upstream["tag"], args.target)
+        verify_cli(args.cm.resolve(), official, cm_version, upstream_version)
+
+
+def fetch_reference(directory, tag, target):
+    windows = target.endswith("-windows-msvc")
+    binary = f"codex-{target}{'.exe' if windows else ''}"
+    asset_name = binary if windows else f"{binary}.tar.gz"
+    api = Request(
+        f"https://api.github.com/repos/openai/codex/releases/tags/{tag}",
+        headers={"Accept": "application/vnd.github+json"},
     )
+    if token := os.environ.get("GH_TOKEN"):
+        api.add_header("Authorization", f"Bearer {token}")
+    with urlopen(api, timeout=30) as response:
+        release = json.load(response)
+    asset = next(asset for asset in release["assets"] if asset["name"] == asset_name)
+    digest = asset["digest"]
+    url = f"https://github.com/openai/codex/releases/download/{tag}/{asset_name}"
+    archive = directory / asset_name
+    with urlopen(url, timeout=60) as response, archive.open("wb") as output:
+        shutil.copyfileobj(response, output)
+    with archive.open("rb") as source:
+        if digest != f"sha256:{hashlib.file_digest(source, 'sha256').hexdigest()}":
+            raise AssertionError(f"official asset digest differs for {asset_name}")
+    executable = directory / binary
+    if not windows:
+        with tarfile.open(archive, "r:gz") as compressed:
+            member = next(item for item in compressed if item.isfile()
+                          and item.name.removeprefix("./") == binary)
+            with compressed.extractfile(member) as source, executable.open("wb") as output:
+                shutil.copyfileobj(source, output)
+        executable.chmod(0o755)
+    return executable
 
 
 if __name__ == "__main__":

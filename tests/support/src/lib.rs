@@ -19,14 +19,16 @@ pub struct TempHome(TempDir);
 impl TempHome {
     pub fn new() -> io::Result<Self> {
         let directory = tempfile::Builder::new().prefix("cm-test-home-").tempdir()?;
-        let mut dirs = fs::DirBuilder::new();
+        let dirs = fs::DirBuilder::new();
         let mut files = fs::OpenOptions::new();
         #[cfg(unix)]
-        {
+        let dirs = {
             use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            let mut dirs = dirs;
             dirs.mode(0o700);
             files.mode(0o600);
-        }
+            dirs
+        };
         for subdir in ["mods", "store", "store/objects", "store/generations"] {
             dirs.create(directory.path().join(subdir))?;
         }

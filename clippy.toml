@@ -1,0 +1,2 @@
+# LoadError 保留现有诊断字段与公开类型。
+large-error-threshold = 256

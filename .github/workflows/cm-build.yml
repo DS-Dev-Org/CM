@@ -1,0 +1,23 @@
+name: CM 六平台构建
+
+on:
+  push:
+    branches: [main, 'release/**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/cm-dispatch.yml
+    with:
+      kind: standard
+    secrets: inherit
+
+  mbx:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/cm-dispatch.yml
+    with:
+      kind: mbx
+    secrets: inherit
