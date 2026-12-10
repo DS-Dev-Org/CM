@@ -1,0 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM Integration <cm-integration@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 02:23:42 +0800
+Subject: [PATCH] Handle strict config for CM management commands
+
+
+diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
+index 31630d5961e086b2ab3fdbf23a30ed6c34bbb3bf..9d927787434e1059e1811e12c264dd752ddb2c37 100644
+--- a/codex-rs/cli/src/main.rs
++++ b/codex-rs/cli/src/main.rs
+@@ -2450,6 +2450,7 @@ fn unsupported_subcommand_name_for_strict_config(
+         Some(Subcommand::ResponsesApiProxy(_)) => Some("responses-api-proxy"),
+         Some(Subcommand::Features(_)) => Some("features"),
+         Some(Subcommand::TcpTunnel(_)) => Some("tcp-tunnel"),
++        Some(Subcommand::Cm(command)) => Some(cm_codex::ManagementCommand::name(command)),
+     }
+ }
+ 

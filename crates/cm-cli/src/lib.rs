@@ -25,6 +25,15 @@ pub enum ManagementCommand {
     SelfCommand,
 }
 
+impl ManagementCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Mod { .. } => "mod",
+            Self::SelfCommand => "self",
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ModCommand {
     /// List known packages.
@@ -76,6 +85,7 @@ mod tests {
             assert!(help.to_string().contains(&format!("cm {group}")));
         }
         let cli = Cli::try_parse_from(["cm", "mod", "list"]).unwrap();
+        assert_eq!(cli.command.name(), "mod");
         assert!(matches!(
             cli.command,
             ManagementCommand::Mod {

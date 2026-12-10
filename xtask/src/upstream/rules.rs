@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use toml::Value;
 
-type Exceptions = BTreeSet<(String, String, usize)>;
+type Exceptions = BTreeSet<(String, String, Option<usize>)>;
 
 fn exceptions(path: &Path) -> Result<Exceptions> {
     let mut entries = BTreeSet::new();
@@ -26,7 +26,13 @@ fn exceptions(path: &Path) -> Result<Exceptions> {
                     && !reason.is_empty()
                     && *reason != "---" =>
             {
-                let line = at.parse()?;
+                let line = if *at == "*" && *file == "codex-rs/Cargo.lock" {
+                    None
+                } else {
+                    Some(at.parse().map_err(|_| {
+                        format!("{}:{} 补丁例外起始行无效", path.display(), index + 1)
+                    })?)
+                };
                 if !entries.insert((patch.to_string(), file.to_string(), line)) {
                     return Err(format!("{}:{} 重复登记补丁例外", path.display(), index + 1).into());
                 }
@@ -156,6 +162,11 @@ pub(super) fn check(
             .split('\0')
             .filter(|path| !path.is_empty())
         {
+            let whole_file = (patch.clone(), path.to_owned(), None);
+            if exceptions.contains(&whole_file) {
+                used.insert(whole_file);
+                continue;
+            }
             if (path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
                 && manifest_changes(repo, &parent, commit, path)?
             {
@@ -178,13 +189,14 @@ pub(super) fn check(
                 ],
             )?)?;
             check_diff(&diff, |start| {
-                let key = (patch.clone(), path.to_owned(), start);
+                let key = (patch.clone(), path.to_owned(), Some(start));
                 exceptions.contains(&key) && used.insert(key)
             })
             .map_err(|start| format!("{path}:{start} 不符合钩子规则（{patch}）"))?;
         }
     }
     if let Some((patch, file, line)) = exceptions.difference(&used).next() {
+        let line = line.map_or_else(|| "*".to_owned(), |line| line.to_string());
         return Err(format!("补丁例外没有对应的 hunk {patch} {file}:{line}").into());
     }
     Ok(())

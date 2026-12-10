@@ -157,3 +157,23 @@ fn requires_a_call_or_an_explicit_exception_for_each_hunk() -> Result<()> {
     fixture.run("check")?;
     Ok(())
 }
+
+#[test]
+fn accepts_a_whole_file_exception_only_for_the_cargo_lock() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fs::create_dir(fixture.repo.join("codex-rs"))?;
+    fs::write(fixture.repo.join("codex-rs/Cargo.lock"), "version = 4\n")?;
+    Fixture::commit(&fixture.repo, "lock")?;
+    fixture.run("export")?;
+
+    let file = fixture.integration.join("EXCEPTIONS.md");
+    let mut table = fs::read_to_string(&file)?;
+    table.push_str("| 0001-lock.patch | codex-rs/Cargo.lock | * | Cargo 生成的锁文件 |\n");
+    fs::write(&file, &table)?;
+    fixture.run("check")?;
+
+    fs::write(file, table.replace("codex-rs/Cargo.lock", "first.rs"))?;
+    let error = fixture.run("check").unwrap_err().to_string();
+    assert!(error.contains("补丁例外起始行无效"), "{error}");
+    Ok(())
+}
