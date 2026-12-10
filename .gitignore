@@ -2,4 +2,8 @@
 .codex/
 .codegraph/
 .trellis/
+/docs/plan/
+openspec/
+target/
+__pycache__/
 AGENTS.md

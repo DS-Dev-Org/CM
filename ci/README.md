@@ -21,7 +21,7 @@ Repository/runner-label/enablement metadata is administrative. The current compi
 
 ## Publication inputs
 
-ci/source-files.txt lists the exact reviewed public source inputs. Existing .gitignore rules remain unchanged. Assistant settings, task packs, reports, specs and journals stay local; do not force-add or copy them into public directories. The journal-only .gitattributes is outside this payload.
+`ci/source-files.txt` lists the exact reviewed public source inputs, including the LF policy in `.gitattributes`. Refactor planning under `docs/plan/`, assistant settings, OpenSpec working files, task packs, local reports, specs and journals stay local. Do not force-add or copy that material into public directories.
 
 The source workflow checks tracked paths against .gitignore, payload/worker mappings, CI Python compilation, reuse/recovery boundaries, unconfigured rejection and the pinned upstream/release baseline. It does not execute product acceptance or read ignored developer materials. Each validation binds its exact source and independent worker run; reused production and test results retain their original execution identities.
 
