@@ -28,6 +28,11 @@ pub fn configure_cli(command: clap::Command) -> clap::Command {
         .version(version)
         .long_version(version)
         .override_usage("cm [OPTIONS] [PROMPT]\n       cm [OPTIONS] <COMMAND> [ARGS]")
+        .mut_subcommand("exec", |command| {
+            command.override_usage(
+                "cm exec [OPTIONS] [PROMPT]\n       cm exec [OPTIONS] <COMMAND> [ARGS]",
+            )
+        })
 }
 
 pub fn startup(codex_home: &Path) -> Result<PathBuf, LoadError> {
