@@ -1,3 +1,4 @@
+.gitattributes
 .github/cm-build-routing.json
 .github/cm-ci.json
 .github/cm-platforms.json
