@@ -1,4 +1,6 @@
 //! Data-only planning and owned input snapshots. No native entry runs here.
+pub mod lock;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;

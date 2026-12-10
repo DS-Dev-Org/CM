@@ -29,24 +29,24 @@ mod diagnostics;
 mod hooks;
 pub mod host;
 pub mod index;
-pub mod launcher;
 mod loader;
 mod manifest;
-pub mod metadata;
-pub mod mod_install;
-pub mod mod_lock;
 pub mod output_limit;
-pub mod package;
-pub mod profile;
-mod provenance;
+pub mod plan;
 pub mod runtime;
-pub mod runtime_plan;
 pub mod sampling_budget;
 pub mod state;
+pub mod store;
 pub mod tool_concurrency;
 pub mod tool_policy;
+mod trust;
 pub mod tui_review;
-pub mod upgrade;
+
+pub use host::package;
+pub use plan as runtime_plan;
+pub use plan::lock as mod_lock;
+pub use store::{launcher, metadata, mod_install, profile, upgrade};
+use trust as provenance;
 
 use loader::registration::RegistrationSet;
 
