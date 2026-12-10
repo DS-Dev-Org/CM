@@ -1,9 +1,8 @@
 name: CM 夜间 fuzz
 
 on:
-  schedule:
-    - cron: '27 2 * * *'
-  workflow_dispatch:
+  push:
+    branches: [validation/m0-04-fuzz]
 
 permissions:
   contents: read
