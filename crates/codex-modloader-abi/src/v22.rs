@@ -50,7 +50,6 @@ pub const ALREADY_COMPLETED: u32 = 7;
 pub const REQUEST_CANCELLED: u32 = 8;
 pub const LIMIT: u32 = 9;
 pub const NOT_FOUND: u32 = 10;
-pub const REENTRANT: u32 = 11;
 pub const MAX_INPUT: usize = 64 * 1024;
 pub const MAX_RESULT: usize = 256 * 1024;
 pub const MAX_STATE: usize = 1024 * 1024;

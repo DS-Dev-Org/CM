@@ -286,15 +286,6 @@ pub async fn admit(
     Ok(())
 }
 
-/// Old unfinished-turn budgets are never reconstructed from a text turn ID.
-pub fn require_persistent_recovery() -> Result<(), LoadError> {
-    Err(LoadError::input(
-        "sampling_budget_recovery_unsupported",
-        "",
-        "cross-process recovery of an unfinished sampling budget is unsupported; start a new turn",
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,10 +345,6 @@ mod tests {
         assert_eq!(
             pending.charge("exec", "turn", || false).unwrap_err().code,
             "sampling_budget_cancelled"
-        );
-        assert_eq!(
-            require_persistent_recovery().unwrap_err().code,
-            "sampling_budget_recovery_unsupported"
         );
     }
 

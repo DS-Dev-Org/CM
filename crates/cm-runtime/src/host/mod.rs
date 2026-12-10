@@ -72,10 +72,14 @@ impl HostIdentity {
         let identity = current()?;
         let digest = loader::executable_hash(executable)
             .map_err(|error| LoadError::input("host_identity", "", &error))?;
-        Ok(Self {
-            executable_sha256: digest,
-            ..identity.clone()
-        })
+        if digest != identity.executable_sha256 {
+            return Err(LoadError::input(
+                "host_identity",
+                "",
+                "executable digest differs from the bound Host identity",
+            ));
+        }
+        Ok(identity.clone())
     }
 }
 

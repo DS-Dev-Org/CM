@@ -139,19 +139,6 @@ int cm_windows_system_dependencies(const wchar_t *csv) {
     return (int)count;
 }
 
-CmWindowsPin *cm_windows_pin_open(const wchar_t *path, const wchar_t *expected) {
-    CmWindowsPin *p = (CmWindowsPin *)calloc(1, sizeof(*p));
-    if (!p) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
-    if (cm_windows_pin(p, path)) {
-        if (cm_windows_sha256(p->file, expected)) return p;
-        SetLastError(ERROR_INVALID_DATA);
-    }
-    DWORD error = GetLastError();
-    cm_windows_pin_free(p);
-    SetLastError(error);
-    return NULL;
-}
-
 CmWindowsPin *cm_windows_pin_copy(const unsigned char *bytes, size_t length, unsigned kind) {
     const wchar_t *extensions[] = {L"dll", L"exe", L"jsonl", L"bin"};
     const size_t limits[] = {64 * 1024 * 1024, 128 * 1024 * 1024, 2 * 1024 * 1024, 32 * 1024 * 1024};

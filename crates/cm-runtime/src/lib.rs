@@ -321,7 +321,7 @@ pub fn initialize_options(
 }
 
 /// Actions probe seam: only an owned, previously prepared snapshot can be committed.
-pub fn initialize_prepared(
+pub(crate) fn initialize_prepared(
     prepared: runtime_plan::PreparedPlan,
     embedded_exec: bool,
 ) -> Result<ShutdownGuard, LoadError> {

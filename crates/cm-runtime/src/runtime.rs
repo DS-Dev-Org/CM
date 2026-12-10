@@ -559,14 +559,6 @@ pub fn scope_for_level(level: &str) -> Result<Option<Scope>, LoadError> {
     Ok(scope)
 }
 
-pub fn forget_level(level: &str) {
-    if let Some(Ok(hub)) = HUB.get()
-        && let Ok(mut tables) = hub.tables.lock()
-    {
-        tables.levels.remove(level);
-    }
-}
-
 #[derive(Clone)]
 pub struct Registry(Arc<RegistryInner>);
 struct RegistryInner {

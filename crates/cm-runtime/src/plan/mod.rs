@@ -767,11 +767,6 @@ pub fn prepare_options(
     prepare_inputs(home, &executable, options)
 }
 
-/// Probe-only counterfactual identity; commit still requires the current executable.
-pub fn prepare_for_executable(home: &Path, executable: &Path) -> Result<PreparedPlan, LoadError> {
-    prepare_inputs(home, executable, &crate::config::Options::default())
-}
-
 fn prepare_inputs(
     home: &Path,
     executable: &Path,

@@ -1,6 +1,5 @@
 .git-blame-ignore-revs
 .gitattributes
-.github/cm-build-routing.json
 .github/cm-ci.json
 .github/cm-platforms.json
 .github/workflows/cm-linux-x64.yml
@@ -60,7 +59,6 @@ crates/cm-host-adapter/src/lib.rs
 crates/codex-modloader/Cargo.toml
 crates/codex-modloader/src/lib.rs
 crates/cm-runtime/Cargo.toml
-crates/cm-runtime/examples/native_probe.rs
 crates/cm-runtime/src/config.rs
 crates/cm-runtime/src/trust/distribution-policy-arm64.json
 crates/cm-runtime/src/trust/distribution-policy-windows-arm64.json
@@ -221,7 +219,6 @@ fixtures/distribution-provenance/driver.py
 schemas/release-receipt.schema.json
 docs/versioning-policy.md
 docs/support-matrix.md
-schemas/support-matrix.schema.json
 ci/scripts/support_policy.py
 fixtures/compatibility-policy/acceptance.sh
 fixtures/compatibility-policy/driver.py

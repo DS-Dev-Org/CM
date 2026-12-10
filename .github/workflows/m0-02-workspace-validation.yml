@@ -20,17 +20,14 @@ jobs:
       - name: Verify candidate and workspace
         run: |
           test "$(uname -m)" = x86_64
-          test "$(git rev-parse HEAD^)" = 419791c4356acd9216c0f59df0854508444c7868
+          test "$(git diff --name-only 518e488effc72eb4d720c92dc40dbbfe76517e15 HEAD)" = .github/workflows/m0-02-workspace-validation.yml
           test -z "$(git log --format=%H -- docs/plan)"
           test -z "$(git ls-files -- docs/plan)"
           rustup toolchain install 1.95.0 --profile minimal
           cargo metadata --locked --no-deps --format-version 1
       - name: Build root workspace
         run: cargo build --workspace --locked
-      - name: Test runtime with injected Host identity
+      - name: Test the root workspace with injected Host identity
         run: |
           unset CM_HOST_IDENTITY_JSON
-          cargo test --locked -p cm-runtime
-      - name: Test the other workspace members
-        if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked --exclude cm-runtime
+          cargo test --workspace --locked

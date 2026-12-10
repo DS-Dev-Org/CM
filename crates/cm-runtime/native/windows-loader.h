@@ -30,7 +30,6 @@ void cm_windows_unpin(CmWindowsPin *pin);
 int cm_windows_sha256(HANDLE file, const wchar_t *expected);
 int cm_windows_system_module(HMODULE module);
 int cm_windows_system_dependencies(const wchar_t *csv);
-CmWindowsPin *cm_windows_pin_open(const wchar_t *path, const wchar_t *expected);
 CmWindowsPin *cm_windows_pin_copy(const unsigned char *bytes, size_t length, unsigned kind);
 CmWindowsPin *cm_windows_snapshot_root(void);
 void cm_windows_pin_free(CmWindowsPin *pin);
