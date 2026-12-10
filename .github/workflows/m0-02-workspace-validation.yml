@@ -20,7 +20,7 @@ jobs:
       - name: Verify candidate and workspace
         run: |
           test "$(uname -m)" = x86_64
-          test "$(git diff --name-only c6806e35645c04eb55789b83c85379ee80b53c0f HEAD)" = .github/workflows/m0-02-workspace-validation.yml
+          test "$(git diff --name-only 2abcd5e18c51544d2b0f192c0561e4f48ac83aba HEAD)" = .github/workflows/m0-02-workspace-validation.yml
           test -z "$(git log --format=%H -- docs/plan)"
           test -z "$(git ls-files -- docs/plan)"
           test -z "$(git status --porcelain)"

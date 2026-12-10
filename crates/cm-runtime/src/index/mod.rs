@@ -1200,7 +1200,7 @@ mod native_policy_tests {
         let mut declaration: Declaration = serde_json::from_value(json!({
             "kind": "sdk",
             "binary": {"path": "payload.so", "size": 1, "sha256": "a".repeat(64),
-                "entry": "cm_mod_entry_v2", "target": loader::TARGET,
+                "entry": "cm_fixture_entry", "target": loader::TARGET,
                 "glibc_min": "2.17", "cpu": loader::CPU},
             "compat": {"abi_major": 2, "abi_minor_min": 2, "abi_minor_max": 2,
                 "host_api_min": "0.11.0", "required_capabilities": ["runtime.lifecycle.v1"]},

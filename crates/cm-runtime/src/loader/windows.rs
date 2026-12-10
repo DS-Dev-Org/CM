@@ -53,7 +53,7 @@ impl Snapshot {
 
     pub(crate) fn create(bytes: &[u8], name: &CStr) -> Result<Self, String> {
         let kind = match name.to_bytes() {
-            b"cm-mod-v1" => 0,
+            b"cm-mod-payload" => 0,
             b"cm-distribution-verifier" => 1,
             b"cm-distribution-bundle" => 2,
             _ => 3,

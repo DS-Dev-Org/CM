@@ -864,7 +864,7 @@ fn zip_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
 }
 
 pub(crate) fn sealed_snapshot(bytes: &[u8]) -> Result<Snapshot, String> {
-    sealed_named_snapshot(bytes, c"cm-mod-v1")
+    sealed_named_snapshot(bytes, c"cm-mod-payload")
 }
 
 #[cfg(windows)]
@@ -912,7 +912,7 @@ pub(crate) fn sealed_named_snapshot(
     Ok(snapshot)
 }
 
-#[cfg(all(not(windows), test))]
+#[cfg(not(windows))]
 fn file_path(snapshot: &File) -> PathBuf {
     format!("/proc/self/fd/{}", snapshot.as_raw_fd()).into()
 }
