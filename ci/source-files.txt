@@ -5,7 +5,6 @@
 .github/cm-platforms.json
 .github/workflows/cm-linux-x64.yml
 .github/workflows/cm-mod-author.yml
-.github/workflows/cm-source-check.yml
 .gitignore
 README.md
 adapters/codex-e4568a3/cli.patch
