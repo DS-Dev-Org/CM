@@ -103,6 +103,45 @@ pub fn bind(identity: HostIdentity) -> Result<(), LoadError> {
     Ok(())
 }
 
+/// 发布包使用现有清单校验。原始 Cargo 输出绑定到自身的可执行文件摘要。
+pub fn bind_launch(api_version: &str) -> Result<(), LoadError> {
+    if HOST.get().is_some() {
+        return Ok(());
+    }
+    let executable = loader::current_executable()
+        .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
+    if let Some(bin) = executable.parent()
+        && bin.file_name() == Some(std::ffi::OsStr::new("bin"))
+        && let Some(root) = bin.parent()
+    {
+        for name in ["cm-host.json", "cm-runtime-files.json"] {
+            match root.join(name).symlink_metadata() {
+                Ok(_) => {
+                    let package = package::managed_identity()?;
+                    let package = package::PackagePin::capture(&package)?;
+                    package.revalidate()?;
+                    return bind(package.identity);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(LoadError::input("host_identity", "", &error.to_string()));
+                }
+            }
+        }
+    }
+    let digest = loader::executable_hash(&executable)
+        .map_err(|error| LoadError::input("host_identity", "", &error))?;
+    bind(HostIdentity {
+        build_id: format!("sha256:{digest}"),
+        executable_sha256: digest,
+        target: loader::TARGET.into(),
+        api_version: api_version.into(),
+        capabilities: Vec::new(),
+        abis: Vec::new(),
+        patch_map_sha256: None,
+    })
+}
+
 pub(crate) fn current() -> Result<&'static HostIdentity, LoadError> {
     HOST.get()
         .ok_or_else(|| LoadError::input("host_identity", "", "Host identity is not bound"))

@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DSLZL <DSLZL@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 23:55:31 +0800
+Subject: [PATCH] Connect the CM host hooks
+
+
+diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
+index 4975b8c80cf1e7fd66708ff64519fc7f800a84aa..32a0aa33d6ba86f88d22aee6ea5a0767df6c4c7b 100644
+--- a/codex-rs/Cargo.toml
++++ b/codex-rs/Cargo.toml
+@@ -249,6 +249,7 @@ codex-exec-server-cli = { path = "exec-server-cli" }
+ codex-exec-server-test-support = { path = "exec-server/tests/support" }
+ codex-execpolicy = { path = "execpolicy" }
+ codex-execpolicy-rules = { path = "execpolicy-rules" }
++cm-codex = { path = "../../../../crates/cm-codex" }
+ codex-extension-api = { path = "ext/extension-api" }
+ codex-extension-items = { path = "ext/items" }
+ codex-multi-env-copy-file = { path = "ext/multi-env-copy-file" }
+diff --git a/codex-rs/app-server/Cargo.toml b/codex-rs/app-server/Cargo.toml
+index cfc26f2deee9ed67561fcee071eab2f92eb0c00e..9f29c21c0bda51ce99b6967f38b5407959996c9a 100644
+--- a/codex-rs/app-server/Cargo.toml
++++ b/codex-rs/app-server/Cargo.toml
+@@ -50,6 +50,7 @@ codex-core-plugins = { workspace = true }
+ codex-diagnostics = { workspace = true }
+ codex-home = { workspace = true }
+ codex-exec-server = { workspace = true }
++cm-codex = { workspace = true }
+ codex-extension-api = { workspace = true }
+ codex-external-agent-migration = { workspace = true }
+ codex-features = { workspace = true }
+diff --git a/codex-rs/app-server/src/extensions.rs b/codex-rs/app-server/src/extensions.rs
+index c274920dfc6dd751cb4255a77d7618ec12d98670..a504abd797fef4209263d7a0176772fce91bced5 100644
+--- a/codex-rs/app-server/src/extensions.rs
++++ b/codex-rs/app-server/src/extensions.rs
+@@ -72,6 +72,7 @@ pub(crate) fn thread_extensions(
+         turn_start_admission,
+     } = dependencies;
+     let mut builder = ExtensionRegistryBuilder::<Config>::with_event_sink(Arc::clone(&event_sink));
++    cm_codex::extension::append(&mut builder);
+     builder.thread_lifecycle_contributor(Arc::new(thread_state_manager));
+     if config
+         .features
+diff --git a/codex-rs/cli/Cargo.toml b/codex-rs/cli/Cargo.toml
+index 7f208bd133a876092cb653b086c1318d2e03f1fd..e31b61c2551a8c9532fa29e45cc3166354c1bba2 100644
+--- a/codex-rs/cli/Cargo.toml
++++ b/codex-rs/cli/Cargo.toml
+@@ -4,10 +4,10 @@ version.workspace = true
+ edition.workspace = true
+ license.workspace = true
+ build = "build.rs"
+-default-run = "codex"
++default-run = "cm"
+ 
+ [[bin]]
+-name = "codex"
++name = "cm"
+ path = "src/main.rs"
+ 
+ [[bin]]
+@@ -52,6 +52,7 @@ codex-exec = { workspace = true }
+ codex-exec-server = { workspace = true }
+ codex-exec-server-cli = { workspace = true }
+ codex-execpolicy = { workspace = true }
++cm-codex = { workspace = true }
+ codex-extension-api = { workspace = true }
+ codex-features = { workspace = true }
+ codex-multi-env-copy-file = { workspace = true }
+diff --git a/codex-rs/cli/src/config_override_args.rs b/codex-rs/cli/src/config_override_args.rs
+index cfc9251845244a55be83e31009e3c967ca9f533a..0f5578fa8ec6e120748cdc2f7176f61280f3a047 100644
+--- a/codex-rs/cli/src/config_override_args.rs
++++ b/codex-rs/cli/src/config_override_args.rs
+@@ -11,7 +11,7 @@ pub(super) fn try_parse_from(
+     args: impl IntoIterator<Item = impl Into<OsString>>,
+ ) -> Result<MultitoolCli, clap::Error> {
+     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+-    let mut command = MultitoolCli::command();
++    let mut command = cm_codex::configure_cli(MultitoolCli::command());
+     // A retired command can otherwise become a prompt, even in `cloud exec work`.
+     // Let clap distinguish root prompts from option values and subcommand arguments.
+     for (index, arg) in args
+diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
+index b4e49287237c30d57c544820a3605c4db583f523..31630d5961e086b2ab3fdbf23a30ed6c34bbb3bf 100644
+--- a/codex-rs/cli/src/main.rs
++++ b/codex-rs/cli/src/main.rs
+@@ -141,6 +141,9 @@ struct MultitoolCli {
+ 
+ #[derive(Debug, clap::Subcommand)]
+ enum Subcommand {
++    #[clap(flatten)]
++    Cm(cm_codex::ManagementCommand),
++
+     /// Open the agent command center to browse and switch sessions.
+     Agents(AgentsCommand),
+ 
+@@ -1151,6 +1154,7 @@ async fn dispatch_cli(
+     };
+     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
+     match subcommand {
++        Some(Subcommand::Cm(command)) => cm_codex::cli(command, &find_codex_home()?)?,
+         None | Some(Subcommand::Agents(_)) => {
+             prepend_config_flags(
+                 &mut interactive.config_overrides,
+@@ -2193,6 +2197,7 @@ async fn run_debug_prompt_input_command(
+     let auth_manager =
+         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
+     let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
++    cm_codex::extension::append(&mut extensions);
+     // Debug prompt construction bypasses app-server and needs its own extension registry.
+     if config
+         .features
+@@ -2805,8 +2810,8 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, mut subcommand_cli: Tui
+ }
+ 
+ fn print_completion(cmd: CompletionCommand) {
+-    let mut app = MultitoolCli::command();
+-    let name = "codex";
++    let mut app = cm_codex::configure_cli(MultitoolCli::command());
++    let name = cm_codex::binary_name();
+     generate(cmd.shell, &mut app, name, &mut std::io::stdout());
+ }
+ 
+diff --git a/codex-rs/core/Cargo.toml b/codex-rs/core/Cargo.toml
+index 9025eb5086d19c5185a24062c230962f3884bd8f..d13e81d00be4fe57897ba1d7b0b2a45d7adc77bd 100644
+--- a/codex-rs/core/Cargo.toml
++++ b/codex-rs/core/Cargo.toml
+@@ -38,6 +38,7 @@ codex-diagnostics = { workspace = true }
+ codex-direct-tool-timing = { workspace = true }
+ codex-environment-id = { workspace = true }
+ codex-exec-server = { workspace = true }
++cm-codex = { workspace = true }
+ codex-extension-api = { workspace = true }
+ codex-extension-items = { workspace = true }
+ codex-features = { workspace = true }
+diff --git a/codex-rs/core/src/tools/parallel.rs b/codex-rs/core/src/tools/parallel.rs
+index fe6d2efff320dee81cb7a5de6bd04ca5f56433b0..9a63c4a84a0da9b1c33de91d745dfc0f30c4aef8 100644
+--- a/codex-rs/core/src/tools/parallel.rs
++++ b/codex-rs/core/src/tools/parallel.rs
+@@ -381,6 +381,7 @@ impl ToolCallRuntime {
+                         admission_started,
+                     )
+                 });
++                cm_codex::tools::before_dispatch();
+                 let result = router
+                     .dispatch_tool_call_with_state(
+                         session,

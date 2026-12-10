@@ -18,11 +18,11 @@ use crate::LoadError;
 use crate::loader;
 
 const ENTRYPOINT: &str = if cfg!(windows) {
-    "bin/codex.exe"
+    "bin/cm.exe"
 } else {
-    "bin/codex"
+    "bin/cm"
 };
-const EXECUTABLE: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
+const EXECUTABLE: &str = if cfg!(windows) { "cm.exe" } else { "cm" };
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,7 +213,7 @@ fn validate_at(executable: &Path, allow_development: bool) -> Result<(), LoadErr
         }
         #[cfg(not(windows))]
         let required = [
-            "bin/codex",
+            ENTRYPOINT,
             "bin/codex-code-mode-host",
             "codex-resources/bwrap",
             "codex-path/rg",
@@ -222,7 +222,7 @@ fn validate_at(executable: &Path, allow_development: bool) -> Result<(), LoadErr
         ];
         #[cfg(windows)]
         let required = [
-            "bin/codex.exe",
+            ENTRYPOINT,
             "bin/codex-code-mode-host.exe",
             "codex-path/rg.exe",
             "codex-resources/codex-command-runner.exe",

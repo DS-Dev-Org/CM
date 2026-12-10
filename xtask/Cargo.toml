@@ -7,4 +7,7 @@ description = "CM 的仓库维护命令。This is not an official OpenAI project
 publish = false
 
 [dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
 serde_json.workspace = true
+tempfile.workspace = true
+toml = "=0.9.11"

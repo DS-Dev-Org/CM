@@ -1,83 +1,11 @@
-diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
---- a/codex-rs/cli/src/main.rs
-+++ b/codex-rs/cli/src/main.rs
-@@ -1153,18 +1153,54 @@
- fn main() -> anyhow::Result<()> {
-     #[cfg(windows)]
--    cm_runtime::launcher::supervise_windows()?;
-+    {
-+        use clap::error::ErrorKind;
-+
-+        let mut args = std::env::args_os();
-+        let program = args.next().unwrap_or_default();
-+        let user_subcommand = args
-+            .next()
-+            .is_some_and(|arg| !arg.as_encoded_bytes().starts_with(b"-"));
-+        let user_command = std::path::Path::new(&program)
-+            .file_stem()
-+            .is_some_and(|name| name.eq_ignore_ascii_case("codex"))
-+            && user_subcommand;
-+        let uses_snapshot = match MultitoolCli::try_parse() {
-+            Ok(cli) => !matches!(
-+                cli.subcommand,
-+                Some(Subcommand::Mcp(_) | Subcommand::ExecServer(_))
-+            ),
-+            Err(error) if user_command && error.kind() == ErrorKind::InvalidSubcommand => {
-+                error.exit();
-+            }
-+            Err(error) => error.kind() != ErrorKind::DisplayVersion,
-+        };
-+        // Use the guarded snapshot path for CM Mod loading and unclassified invocations.
-+        if uses_snapshot {
-+            cm_runtime::launcher::supervise_windows()?;
-+        }
-+    }
-     codex_build_info::initialize!();
-     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
-     // Management must not create arg0 aliases or load .env from an inherited official home.
-     if cm_commands::try_parse().is_ok_and(|cli| matches!(cli.subcommand, Some(Subcommand::Cm(_)))) {
--        return tokio::runtime::Builder::new_current_thread()
--            .enable_all()
--            .build()?
--            .block_on(Box::pin(cli_main(
--                Arg0DispatchPaths::default(),
--                remote_control_disabled,
--            )));
-+        // Match the upstream arg0 dispatcher stack budget for the same CLI future.
-+        let management = std::thread::Builder::new()
-+            .name("codex-main".to_string())
-+            .stack_size(16 * 1024 * 1024)
-+            .spawn(move || {
-+                tokio::runtime::Builder::new_current_thread()
-+                    .enable_all()
-+                    .build()?
-+                    .block_on(Box::pin(cli_main(
-+                        Arg0DispatchPaths::default(),
-+                        remote_control_disabled,
-+                    )))
-+            })?;
-+        return match management.join() {
-+            Ok(result) => result,
-+            Err(payload) => std::panic::resume_unwind(payload),
-+        };
-     }
-     if cm_commands::try_parse().is_ok_and(|cli| {
-         matches!(
-             cli.subcommand,
-diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
-index 520004d..9263be6 100644
---- a/codex-rs/Cargo.lock
-+++ b/codex-rs/Cargo.lock
-@@ -5124,6 +5124,7 @@ dependencies = [
-  "dirs",
-  "pretty_assertions",
-  "tempfile",
-+ "windows-sys 0.61.2",
- ]
- 
- [[package]]
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DSLZL <DSLZL@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 00:00:00 +0800
+Subject: [PATCH] Resolve the Windows CODEX_HOME drive path
+
+
 diff --git a/codex-rs/utils/home-dir/Cargo.toml b/codex-rs/utils/home-dir/Cargo.toml
-index 2d2de02..6c3d05f 100644
+index 2d2de0230e38004d562b8ab5546888cd5da74851..6c3d05fb1c4c70cc3edff8ac9edfda4c137be1b0 100644
 --- a/codex-rs/utils/home-dir/Cargo.toml
 +++ b/codex-rs/utils/home-dir/Cargo.toml
 @@ -11,6 +11,9 @@ workspace = true
@@ -91,7 +19,7 @@ index 2d2de02..6c3d05f 100644
  pretty_assertions = { workspace = true }
  tempfile = { workspace = true }
 diff --git a/codex-rs/utils/home-dir/src/lib.rs b/codex-rs/utils/home-dir/src/lib.rs
-index caa4356..0a7db61 100644
+index caa43569c78bae9f5cc875092f378f4d935b8063..e296a4f801915de33728b87f91bb2f7ab6e1bace 100644
 --- a/codex-rs/utils/home-dir/src/lib.rs
 +++ b/codex-rs/utils/home-dir/src/lib.rs
 @@ -40,12 +40,23 @@ fn find_codex_home_from_env(codex_home_env: Option<&str>) -> std::io::Result<Abs
@@ -124,11 +52,10 @@ index caa4356..0a7db61 100644
                  AbsolutePathBuf::from_absolute_path(canonical)
              }
          }
-@@ -62,6 +73,80 @@ fn find_codex_home_from_env(codex_home_env: Option<&str>) -> std::io::Result<Abs
+@@ -62,6 +73,79 @@ fn find_codex_home_from_env(codex_home_env: Option<&str>) -> std::io::Result<Abs
      }
  }
  
-+
 +#[cfg(windows)]
 +fn canonicalize_local_windows_home(path: &std::path::Path) -> Option<PathBuf> {
 +    use std::ffi::OsString;

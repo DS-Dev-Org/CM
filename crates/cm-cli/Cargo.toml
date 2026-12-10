@@ -7,4 +7,5 @@ description = "CM 的命令行接口。This is not an official OpenAI project."
 publish = false
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
 cm-runtime = { path = "../cm-runtime" }

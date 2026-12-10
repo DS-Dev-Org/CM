@@ -1,0 +1,40 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+//! Codex 与 CM 命令、启动和扩展 API 的接线。
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use cm_cli::LoadError;
+pub use cm_cli::ManagementCommand;
+
+pub mod extension;
+pub mod tools;
+
+pub fn binary_name() -> &'static str {
+    "cm"
+}
+
+pub fn configure_cli(command: clap::Command) -> clap::Command {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    let version: &'static str =
+        VERSION.get_or_init(|| format!("{}-{}", env!("CM_UPSTREAM_VERSION"), cm_cli::VERSION));
+    command
+        .name(binary_name())
+        .bin_name(binary_name())
+        .version(version)
+        .long_version(version)
+        .override_usage("cm [OPTIONS] [PROMPT]\n       cm [OPTIONS] <COMMAND> [ARGS]")
+}
+
+pub fn startup(codex_home: &Path) -> Result<PathBuf, LoadError> {
+    cm_cli::bind_host()?;
+    Ok(codex_home.join("cm"))
+}
+
+pub fn cli(command: ManagementCommand, codex_home: &Path) -> Result<(), LoadError> {
+    cm_cli::run(command, &startup(codex_home)?)
+}

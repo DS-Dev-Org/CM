@@ -1,0 +1,13 @@
+# 补丁例外
+
+每行登记一个例外。记录补丁名、上游文件路径、hunk 新文件的起始行，以及保留该改动的原因。没有文本 hunk 的文件改动使用行号 0。
+
+| 补丁 | 文件 | 起始行 | 原因 |
+| --- | --- | --- | --- |
+| 0001-Connect-the-CM-host-hooks.patch | codex-rs/cli/Cargo.toml | 7 | 更新 Cargo 默认可执行文件名 |
+| 0001-Connect-the-CM-host-hooks.patch | codex-rs/cli/Cargo.toml | 10 | 生成名为 cm 的产品二进制 |
+| 0001-Connect-the-CM-host-hooks.patch | codex-rs/cli/Cargo.toml | 55 | 同一文件加入 CM 集成 crate 依赖 |
+| 0001-Connect-the-CM-host-hooks.patch | codex-rs/cli/src/main.rs | 144 | 把 cm-cli 的管理命令接入上游 Clap 命令表 |
+| 0002-Resolve-the-Windows-CODEX_HOME-drive-path.patch | codex-rs/utils/home-dir/Cargo.toml | 14 | Windows 目录句柄路径查询需要对应的 Windows API |
+| 0002-Resolve-the-Windows-CODEX_HOME-drive-path.patch | codex-rs/utils/home-dir/src/lib.rs | 43 | 处理 Windows 目录已打开时的 DOS 路径规范化失败，对应上游问题 #45871 |
+| 0002-Resolve-the-Windows-CODEX_HOME-drive-path.patch | codex-rs/utils/home-dir/src/lib.rs | 76 | 从已打开的目录句柄读取路径，并验证它所在的本地卷 |

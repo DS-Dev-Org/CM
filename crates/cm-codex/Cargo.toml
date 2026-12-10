@@ -1,0 +1,15 @@
+[package]
+name = "cm-codex"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "CM 与 Codex 的集成层。This is not an official OpenAI project."
+publish = false
+
+[dependencies]
+clap = "4"
+cm-cli = { path = "../cm-cli" }
+codex-extension-api = { path = "../../target/upstream/codex/codex-rs/ext/extension-api" }
+
+[build-dependencies]
+toml = "=0.9.11"

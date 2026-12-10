@@ -7,21 +7,22 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod lint;
+mod upstream;
 
 fn main() -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask 在 workspace 根目录下");
-    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [command] if command == "lint" => match lint::run(root) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::FAILURE
-            }
-        },
-        _ => {
-            eprintln!("用法 cargo xtask lint");
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let result = match args.as_slice() {
+        [command] if command == "lint" => lint::run(root),
+        [command, action] if command == "upstream" => upstream::run(root, action),
+        _ => Err("用法 cargo xtask lint 或 cargo xtask upstream <sync|export|check>".into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
             ExitCode::FAILURE
         }
     }
