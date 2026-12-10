@@ -43,23 +43,20 @@ impl HostIdentity {
         capabilities.sort();
         let abis: Vec<String> = serde_json::from_value(value["abis"].clone())
             .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
-        let patch_map_sha256: Option<String> =
-            serde_json::from_value(value["patch_map_sha256"].clone())
-                .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
-        if patch_map_sha256
-            .as_deref()
-            .is_some_and(|sha| !loader::digest(sha))
-            || value.get("patch_map").is_some_and(|map| {
-                patch_map_sha256.as_deref()
-                    != Some(loader::hash(&crate::config::json_bytes(map)).as_str())
-            })
-        {
-            return Err(LoadError::input(
-                "host_identity",
-                "",
-                "invalid patch map digest",
-            ));
-        }
+        let map = &value["patch_map"];
+        let patch_map_sha256 = match (map.is_null(), value["patch_map_sha256"].as_str()) {
+            (true, None) if value["patch_map_sha256"].is_null() => None,
+            (false, Some(sha)) if loader::hash(&crate::config::json_bytes(map)) == sha => {
+                Some(sha.to_owned())
+            }
+            _ => {
+                return Err(LoadError::input(
+                    "host_identity",
+                    "",
+                    "invalid patch map digest",
+                ));
+            }
+        };
         Ok(Self {
             build_id: field("host_build_id")?,
             executable_sha256,

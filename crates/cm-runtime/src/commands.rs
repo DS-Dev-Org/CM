@@ -1,3 +1,8 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
 //! One immutable metadata graph; no native entry is needed to inspect commands.
 use crate::{LoadError, config, loader, manifest, runtime_plan};
 use serde::{Deserialize, Serialize};

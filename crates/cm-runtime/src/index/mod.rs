@@ -1,3 +1,8 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
 //! Signed first-party binary discovery. Metadata and CAS writes never activate a generation.
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(windows))]
@@ -12,9 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::profile::{Directory, Transaction};
-use crate::{
-    LoadError, config, loader, mod_install, mod_lock, package, profile, provenance, runtime_plan,
-};
+use crate::{LoadError, config, loader, mod_install, mod_lock, package, profile, provenance};
 
 const INDEX_LIMIT: u64 = 4 * 1024 * 1024;
 const PROOF_LIMIT: u64 = 2 * 1024 * 1024;
@@ -277,15 +280,6 @@ impl Record {
             "target":self.target,"archive_sha256":self.archive.sha256,"archive_size":self.archive.size,
             "object_sha256":self.object_sha256,"manifest_sha256":self.manifest_sha256,
             "payload_sha256":self.payload_sha256})
-    }
-
-    fn subject(&self) -> String {
-        let mut value = serde_json::to_value(self).expect("record serializes");
-        value
-            .as_object_mut()
-            .expect("record object")
-            .remove("qualification");
-        loader::hash(&config::json_bytes(&value))
     }
 
     fn validate(&self) -> Result<(), LoadError> {

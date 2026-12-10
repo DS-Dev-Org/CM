@@ -1,3 +1,8 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
@@ -907,7 +912,7 @@ pub(crate) fn sealed_named_snapshot(
     Ok(snapshot)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), test))]
 fn file_path(snapshot: &File) -> PathBuf {
     format!("/proc/self/fd/{}", snapshot.as_raw_fd()).into()
 }
@@ -919,6 +924,7 @@ fn directory_path(directory: &Handle) -> PathBuf {
     file_path(directory)
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn snapshot_path(snapshot: &Snapshot) -> PathBuf {
     #[cfg(windows)]
     return snapshot.path().to_path_buf();

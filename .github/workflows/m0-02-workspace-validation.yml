@@ -20,14 +20,46 @@ jobs:
       - name: Verify candidate and workspace
         run: |
           test "$(uname -m)" = x86_64
-          test "$(git diff --name-only 0144e28fdc33d236d915d07cfc28212d1757234e HEAD)" = .github/workflows/m0-02-workspace-validation.yml
+          test "$(git diff --name-only c6806e35645c04eb55789b83c85379ee80b53c0f HEAD)" = .github/workflows/m0-02-workspace-validation.yml
           test -z "$(git log --format=%H -- docs/plan)"
           test -z "$(git ls-files -- docs/plan)"
+          test -z "$(git status --porcelain)"
           rustup toolchain install 1.95.0 --profile minimal
-          cargo metadata --locked --no-deps --format-version 1
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
       - name: Build root workspace
         run: cargo build --workspace --locked
       - name: Test the root workspace with injected Host identity
         run: |
           unset CM_HOST_IDENTITY_JSON
           cargo test --workspace --locked
+      - name: Lint the root workspace
+        run: cargo xtask lint
+      - name: Verify lint rejects three independent regressions
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/cm-lint-negative" HEAD
+          cd "$RUNNER_TEMP/cm-lint-negative"
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path('crates/cm-runtime/Cargo.toml')
+          old = manifest.read_text(encoding='utf-8')
+          fixture = '[dev-dependencies]\ncm-test-support = '
+          assert old.count(fixture) == 1
+          manifest.write_text(old.replace(fixture, 'cm-test-support = '), encoding='utf-8')
+          Path('crates/cm-runtime/src/lint_probe.rs').write_text(
+              '// include_str!(env!("CM_HOST_IDENTITY_JSON"))\n'
+              '// CM_NATIVE_TRACE\n'
+              '// advanced_hook\n',
+              encoding='utf-8',
+          )
+          PY
+          git add -- crates/cm-runtime/Cargo.toml crates/cm-runtime/src/lint_probe.rs
+          git -c user.name='CM validation' -c user.email='cm-validation@users.noreply.github.com' commit -m 'test: lint rejects forbidden changes'
+          if cargo xtask lint > "$RUNNER_TEMP/cm-lint-negative.log" 2>&1; then
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/cm-lint-negative.log"
+          grep -F 'cm-runtime → cm-test-support（normal）超出允许的依赖方向' "$RUNNER_TEMP/cm-lint-negative.log"
+          grep -F 'lint_probe.rs:1: include_str!(env!(' "$RUNNER_TEMP/cm-lint-negative.log"
+          grep -F 'lint_probe.rs:2: CM_NATIVE_TRACE' "$RUNNER_TEMP/cm-lint-negative.log"
+          grep -F 'lint_probe.rs:3: advanced_hook' "$RUNNER_TEMP/cm-lint-negative.log"
+          grep -F 'lint_probe.rs: 缺少 MPL-2.0 文件头或署名' "$RUNNER_TEMP/cm-lint-negative.log"
