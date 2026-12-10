@@ -59,9 +59,12 @@
     "crates/cm/Cargo.toml": "codex-rs/cm/Cargo.toml",
     "crates/cm/src/loader/mod.rs": "codex-rs/cm/src/loader/mod.rs",
     "crates/cm/src/loader/input.rs": "codex-rs/cm/src/loader/input.rs",
+    "crates/cm/src/loader/input/windows.rs": "codex-rs/cm/src/loader/input/windows.rs",
     "crates/cm/src/profile/directory.rs": "codex-rs/cm/src/profile/directory.rs",
     "crates/cm/src/loader/elf.rs": "codex-rs/cm/src/loader/elf.rs",
     "crates/cm/src/loader/native.rs": "codex-rs/cm/src/loader/native.rs",
+    "crates/cm/src/loader/pe.rs": "codex-rs/cm/src/loader/pe.rs",
+    "crates/cm/src/loader/windows.rs": "codex-rs/cm/src/loader/windows.rs",
     "crates/cm/src/lib.rs": "codex-rs/cm/src/lib.rs",
     "crates/cm/src/hooks.rs": "codex-rs/cm/src/hooks.rs",
     "crates/cm/src/tool_policy.rs": "codex-rs/cm/src/tool_policy.rs",
@@ -106,6 +109,7 @@
     "adapters/codex-e4568a3/core-tool-continuation.rs": "codex-rs/core/src/tools/cm_tool_continuation.rs",
     "adapters/codex-e4568a3/cli-commands.rs": "codex-rs/cli/src/cm_commands.rs",
     "crates/cm/src/provenance.rs": "codex-rs/cm/src/provenance.rs",
+    "crates/cm/src/provenance/windows.rs": "codex-rs/cm/src/provenance/windows.rs",
     "crates/cm/src/distribution-root.jsonl": "codex-rs/cm/src/distribution-root.jsonl",
     "crates/cm/src/index.rs": "codex-rs/cm/src/index.rs",
     "adapters/codex-e4568a3/cli-index.rs": "codex-rs/cli/src/cm_index.rs"
@@ -118,25 +122,17 @@
       "crates/cm/src/distribution-policy-arm64.json": "codex-rs/cm/src/distribution-policy-arm64.json"
     },
     "aarch64-pc-windows-msvc": {
-      "crates/cm/src/provenance/windows.rs": "codex-rs/cm/src/provenance/windows.rs",
       "crates/cm/src/distribution-policy-windows-arm64.json": "codex-rs/cm/src/distribution-policy-windows-arm64.json",
       "crates/cm/build.rs": "codex-rs/cm/build.rs",
       "crates/cm/native/windows-loader.c": "codex-rs/cm/native/windows-loader.c",
       "crates/cm/native/windows-loader.h": "codex-rs/cm/native/windows-loader.h",
-      "crates/cm/src/loader/windows.rs": "codex-rs/cm/src/loader/windows.rs",
-      "crates/cm/src/loader/input/windows.rs": "codex-rs/cm/src/loader/input/windows.rs",
-      "crates/cm/src/loader/pe.rs": "codex-rs/cm/src/loader/pe.rs",
       "adapters/codex-e4568a3/native-protoc-build.rs": "codex-rs/code-mode-protocol/build.rs"
     },
     "x86_64-pc-windows-msvc": {
-      "crates/cm/src/provenance/windows.rs": "codex-rs/cm/src/provenance/windows.rs",
       "crates/cm/src/distribution-policy-windows-x64.json": "codex-rs/cm/src/distribution-policy-windows-x64.json",
       "crates/cm/build.rs": "codex-rs/cm/build.rs",
       "crates/cm/native/windows-loader.c": "codex-rs/cm/native/windows-loader.c",
       "crates/cm/native/windows-loader.h": "codex-rs/cm/native/windows-loader.h",
-      "crates/cm/src/loader/windows.rs": "codex-rs/cm/src/loader/windows.rs",
-      "crates/cm/src/loader/input/windows.rs": "codex-rs/cm/src/loader/input/windows.rs",
-      "crates/cm/src/loader/pe.rs": "codex-rs/cm/src/loader/pe.rs",
       "adapters/codex-e4568a3/native-protoc-build.rs": "codex-rs/code-mode-protocol/build.rs"
     }
   },
