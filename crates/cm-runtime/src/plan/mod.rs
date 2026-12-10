@@ -7,7 +7,6 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
-use cm_abi::v2;
 use serde::Serialize;
 
 use crate::LoadError;
@@ -17,7 +16,6 @@ use crate::loader::InputPin;
 use crate::loader::Inventory;
 use crate::loader::Kind;
 use crate::loader::Manifest;
-use crate::loader::Preflighted;
 
 pub use crate::host::HostIdentity;
 
@@ -60,7 +58,6 @@ pub struct RuntimePlan {
     pub initialization_order: Vec<String>,
     pub hook_edges: Vec<(String, String)>,
     pub phases: BTreeMap<String, Vec<String>>,
-    pub exclusive: Option<String>,
 }
 
 impl RuntimePlan {
@@ -70,8 +67,6 @@ impl RuntimePlan {
     }
 }
 
-type CommittedPlan = (RuntimePlan, Vec<Preflighted>, BTreeMap<String, Vec<u8>>);
-
 /// Opaque, process-owned inputs. A serialized RuntimePlan cannot construct this.
 pub struct PreparedPlan {
     home: PathBuf,
@@ -79,36 +74,14 @@ pub struct PreparedPlan {
     managed: Option<crate::profile::Snapshot>,
     pins: Vec<(String, InputPin)>,
     config_present: bool,
-    config: BTreeMap<String, Vec<u8>>,
     trees: Vec<(PathBuf, BTreeSet<String>)>,
     plan: RuntimePlan,
-    modules: BTreeMap<String, Preflighted>,
     state_contracts: BTreeMap<String, crate::state::Owner>,
 }
 
 impl PreparedPlan {
     pub(crate) fn state_contracts(&self) -> &BTreeMap<String, crate::state::Owner> {
         &self.state_contracts
-    }
-
-    pub(crate) fn acquire_state(&self) -> Result<Option<crate::state::Guard>, LoadError> {
-        crate::state::acquire_runtime(
-            &self.home,
-            self.managed.as_ref(),
-            &self.state_contracts,
-            &self.plan.initialization_order,
-        )
-    }
-
-    pub(crate) fn managed(&self) -> bool {
-        self.managed.is_some()
-    }
-
-    pub(crate) fn validate_backend(&self) -> Result<(), LoadError> {
-        if self.managed() {
-            crate::profile::validate_environment(&self.home)?;
-        }
-        Ok(())
     }
 
     pub fn plan(&self) -> &RuntimePlan {
@@ -154,19 +127,6 @@ impl PreparedPlan {
         }
         Ok(())
     }
-
-    pub(crate) fn commit(self) -> Result<CommittedPlan, LoadError> {
-        self.revalidate()?;
-        // Input linearization: only owned snapshots are consumed after this point.
-        let mut modules = self.modules;
-        let ordered = self
-            .plan
-            .initialization_order
-            .iter()
-            .map(|id| modules.remove(id).expect("resolved module exists"))
-            .collect();
-        Ok((self.plan, ordered, self.config))
-    }
 }
 
 fn exists(path: &Path) -> Result<bool, String> {
@@ -183,21 +143,6 @@ fn reserved(id: &str) -> bool {
 
 fn failure(code: &str, id: &str, contribution: Option<&str>, message: &str) -> LoadError {
     LoadError::input(code, id, message).owner(id, contribution)
-}
-
-pub(crate) fn resource_error(mut error: LoadError, hooks: &[Contribution]) -> LoadError {
-    let limiter = if let Some(id) = error.contribution.as_deref() {
-        hooks
-            .iter()
-            .find(|hook| Some(hook.id.as_str()) == id.rsplit("::").next())
-            .is_some_and(|hook| hook.kind == Kind::OutputLimit)
-    } else {
-        !hooks.is_empty() && hooks.iter().all(|hook| hook.kind == Kind::OutputLimit)
-    };
-    if limiter {
-        error.resource = Some(cm_abi::v21::CAPABILITY.into());
-    }
-    error
 }
 
 fn stable_order(
@@ -243,16 +188,11 @@ fn stable_order(
 
 fn phase(kind: &Kind) -> &'static str {
     match kind {
-        Kind::Before => "before",
-        Kind::Around | Kind::Replacement => "body",
-        Kind::LegacyFilter => "legacy_filter",
-        Kind::After => "after",
         Kind::OutputLimit => "output_limit",
         Kind::Lifecycle => "lifecycle",
         Kind::Tool => "tool",
         Kind::ContextSection => "context_section",
         Kind::SamplingBudget => "sampling_budget",
-        Kind::SubmitReview => "submit_review",
         Kind::ToolConcurrency => "tool_concurrency",
         Kind::ToolAround | Kind::ToolReplacement => "tool_continuation",
         Kind::ResponseStream => "response_stream",
@@ -270,7 +210,6 @@ fn resolve(
     let mut dependency_edges = BTreeSet::new();
     let mut hooks: BTreeMap<String, (&str, Contribution)> = BTreeMap::new();
     let mut mods = BTreeMap::new();
-    let mut replacements = Vec::new();
     let mut payload_budget = 0_u64;
     let mut resource_budget = 0_u64;
     let mut resource_count = 0;
@@ -278,14 +217,9 @@ fn resolve(
     for (id, (manifest, manifest_sha256)) in selected {
         loader::check_manifest(manifest).map_err(|e| failure("manifest_contract", id, None, &e))?;
         if let Some(binary) = &manifest.binary_manifest {
-            binary.compatible(&host).map_err(|e| {
-                let code = if e.starts_with("compat.prepared_slot") {
-                    "hook_unsupported"
-                } else {
-                    "compatibility"
-                };
-                failure(code, id, None, &e)
-            })?;
+            binary
+                .compatible(&host)
+                .map_err(|e| failure("compatibility", id, None, &e))?;
         }
         if reserved(id) {
             return Err(failure("reserved_name", id, None, "reserved Mod namespace"));
@@ -306,10 +240,7 @@ fn resolve(
         for dependency in &manifest.dependencies {
             if !loader::identifier(&dependency.id)
                 || dependency.version.len() > 128
-                || (manifest.format_version < 3
-                    && (!loader::version(&dependency.version) || dependency.optional))
-                || (manifest.format_version == 3
-                    && semver::VersionReq::parse(&dependency.version).is_err())
+                || semver::VersionReq::parse(&dependency.version).is_err()
             {
                 return Err(failure(
                     "unsupported_version",
@@ -337,21 +268,17 @@ fn resolve(
                     &format!("missing {}", dependency.id),
                 ));
             };
-            let matches = if manifest.format_version == 3 {
-                let version = semver::Version::parse(&other.0.version).map_err(|_| {
-                    failure(
-                        "dependency_version",
-                        id,
-                        None,
-                        "dependencies: selected version is not SemVer",
-                    )
-                })?;
-                semver::VersionReq::parse(&dependency.version)
-                    .expect("checked range")
-                    .matches(&version)
-            } else {
-                other.0.version == dependency.version
-            };
+            let version = semver::Version::parse(&other.0.version).map_err(|_| {
+                failure(
+                    "dependency_version",
+                    id,
+                    None,
+                    "dependencies: selected version is not SemVer",
+                )
+            })?;
+            let matches = semver::VersionReq::parse(&dependency.version)
+                .expect("checked range")
+                .matches(&version);
             if !matches {
                 return Err(failure(
                     "dependency_version",
@@ -411,14 +338,10 @@ fn resolve(
                 .checked_add(resource.size)
                 .ok_or_else(|| failure("budget", id, None, "resource size overflow"))?;
         }
-        let mut contributions = manifest.hooks();
+        let mut contributions = manifest.contributions.clone();
         contributions.sort_by(|a, b| a.id.cmp(&b.id));
         for contribution in &mut contributions {
-            if manifest.abi_major == 2
-                && (!loader::identifier(&contribution.id)
-                    || reserved(&contribution.id)
-                    || contribution.kind == Kind::LegacyFilter)
-            {
+            if !loader::identifier(&contribution.id) || reserved(&contribution.id) {
                 return Err(failure(
                     "reserved_name",
                     id,
@@ -426,94 +349,63 @@ fn resolve(
                     "invalid/reserved contribution",
                 ));
             }
-            let capability = if manifest.abi_major == 1 {
-                cm_abi::CAPABILITY
-            } else {
-                v2::CAPABILITY
+            let capability = match contribution.kind {
+                Kind::Lifecycle => "runtime.lifecycle.v1",
+                Kind::Tool => "runtime.tool.v1",
+                Kind::ContextSection => "runtime.context_section.v1",
+                Kind::SamplingBudget => "core.turn_sampling_budget.v1",
+                Kind::ToolConcurrency => "core.turn_tool_concurrency.v1",
+                Kind::ToolAround | Kind::ToolReplacement => "core.tool_continuation.v1",
+                Kind::ResponseStream => "core.response_stream_observe.v1",
+                Kind::CliCommand => "cli.command.v1",
+                Kind::TuiCommand => "tui.command.v1",
+                Kind::OutputLimit => "core.exec_output_limit.v1",
             };
-            let limiter = contribution.kind == Kind::OutputLimit;
-            let contract = if contribution.kind.runtime() {
-                let capability = match contribution.kind {
-                    Kind::Lifecycle => cm_abi::v22::LIFECYCLE,
-                    Kind::Tool => cm_abi::v22::TOOL,
-                    Kind::ContextSection => cm_abi::v22::CONTEXT_SECTION,
-                    Kind::SamplingBudget => cm_abi::v22::SAMPLING_BUDGET_CAPABILITY,
-                    Kind::SubmitReview => cm_abi::v22::SUBMIT_REVIEW_CAPABILITY,
-                    Kind::ToolConcurrency => cm_abi::v22::TOOL_CONCURRENCY_CAPABILITY,
-                    Kind::ToolAround | Kind::ToolReplacement => cm_abi::v23::TOOL_CONTINUATION,
-                    Kind::ResponseStream => cm_abi::v23::RESPONSE_STREAM,
-                    Kind::CliCommand => cm_abi::v23::CLI_COMMAND,
-                    Kind::TuiCommand => cm_abi::v23::TUI_COMMAND,
-                    _ => unreachable!("runtime kind"),
-                };
-                let continuation =
-                    matches!(contribution.kind, Kind::ToolAround | Kind::ToolReplacement);
-                let ordered = continuation || contribution.kind == Kind::ResponseStream;
-                let sdk = contribution.kind.abi() >= cm_abi::v23::KIND_TOOL_AROUND;
-                let valid_resource = if continuation {
-                    contribution.resource == "exec_command"
-                } else if matches!(
-                    contribution.kind,
-                    Kind::SamplingBudget
-                        | Kind::SubmitReview
-                        | Kind::ToolConcurrency
-                        | Kind::ResponseStream
-                ) {
-                    contribution.resource == capability
-                } else {
-                    crate::runtime::valid_name(id, &contribution.resource)
-                };
-                manifest.format_version == 3
-                    && manifest.abi_major == 2
-                    && manifest.abi_minor >= if sdk { 3 } else { 2 }
-                    && contribution.capability == capability
-                    && manifest
-                        .required_capabilities
-                        .contains(&contribution.capability)
-                    && valid_resource
-                    && contribution.priority == 0
-                    && (ordered || contribution.order_before.is_empty())
-                    && (ordered || contribution.order_after.is_empty())
-            } else if limiter {
-                manifest.abi_major == 2
-                    && manifest.abi_minor >= 1
-                    && contribution.resource == cm_abi::v21::CAPABILITY
-                    && contribution.capability == cm_abi::v21::CAPABILITY
-                    && manifest
-                        .required_capabilities
-                        .contains(&contribution.capability)
-                    && contribution.priority == 0
-                    && contribution.order_before.is_empty()
-                    && contribution.order_after.is_empty()
+            let continuation =
+                matches!(contribution.kind, Kind::ToolAround | Kind::ToolReplacement);
+            let ordered = continuation || contribution.kind == Kind::ResponseStream;
+            let valid_resource = if continuation {
+                contribution.resource == "exec_command"
+            } else if matches!(
+                contribution.kind,
+                Kind::SamplingBudget
+                    | Kind::ToolConcurrency
+                    | Kind::ResponseStream
+                    | Kind::OutputLimit
+            ) {
+                contribution.resource == capability
             } else {
-                contribution.resource == cm_abi::CAPABILITY
-                    && contribution.capability == capability
-                    && manifest
-                        .required_capabilities
-                        .contains(&contribution.capability)
+                crate::commands::valid_name(id, &contribution.resource)
             };
-            if !contract || !(-1_000_000..=1_000_000).contains(&contribution.priority) {
+            if contribution.capability != capability
+                || !manifest
+                    .required_capabilities
+                    .contains(&contribution.capability)
+                || !valid_resource
+                || contribution.priority != 0
+                || (!ordered
+                    && (!contribution.order_before.is_empty()
+                        || !contribution.order_after.is_empty()))
+            {
                 return Err(failure(
                     "contribution_contract",
                     id,
                     Some(&contribution.id),
-                    "unknown resource/capability or priority out of bounds",
+                    "invalid capability, resource or order",
                 ));
             }
-            if contribution.kind.runtime()
-                && !matches!(contribution.kind, Kind::ToolAround | Kind::ResponseStream)
-            {
-                let name = (contribution.kind.abi(), contribution.resource.clone());
+            if !matches!(
+                contribution.kind,
+                Kind::ToolAround | Kind::ResponseStream | Kind::OutputLimit
+            ) {
+                let name = (contribution.kind.clone(), contribution.resource.clone());
                 if let Some(previous) =
                     runtime_names.insert(name, format!("{id}::{}", contribution.id))
                 {
                     let mut error = failure(
                         if matches!(
                             contribution.kind,
-                            Kind::SamplingBudget
-                                | Kind::SubmitReview
-                                | Kind::ToolConcurrency
-                                | Kind::ToolReplacement
+                            Kind::SamplingBudget | Kind::ToolConcurrency | Kind::ToolReplacement
                         ) {
                             "exclusive_conflict"
                         } else {
@@ -555,9 +447,6 @@ fn resolve(
                 }
             }
             let key = format!("{id}::{}", contribution.id);
-            if contribution.kind == Kind::Replacement {
-                replacements.push(key.clone());
-            }
             if hooks.insert(key, (id, contribution.clone())).is_some() {
                 return Err(failure(
                     "duplicate_contribution",
@@ -580,7 +469,7 @@ fn resolve(
                 payload_size: manifest.payload_size,
                 abi: format!("{}.{}", manifest.abi_major, manifest.abi_minor),
                 content_tree_sha256,
-                package_format: "directory".into(),
+                package_format: "cm.content.v1".into(),
                 format_version: manifest.format_version,
                 dependencies: manifest.dependencies.clone(),
                 metadata: manifest
@@ -621,20 +510,6 @@ fn resolve(
             return Err(error);
         }
     }
-    // Exclusive claims are rejected before priority or order can influence resolution.
-    if replacements.len() > 1 {
-        let mut error = failure(
-            "exclusive_conflict",
-            replacements[0].split("::").next().unwrap(),
-            Some(&replacements[0]),
-            &format!(
-                "exclusive {} claimed by {replacements:?}",
-                cm_abi::CAPABILITY
-            ),
-        );
-        error.related_contributions = replacements;
-        return Err(error);
-    }
     let mut hook_edges = BTreeSet::new();
     for (key, (owner, contribution)) in &hooks {
         for (references, before) in [
@@ -661,17 +536,6 @@ fn resolve(
                         &format!("self, cross-resource or cross-phase reference {reference}"),
                     ));
                 }
-                // Replacement is terminal; an order edge cannot move it outside around wrappers.
-                if (contribution.kind == Kind::Replacement && before)
-                    || (target.kind == Kind::Replacement && !before)
-                {
-                    return Err(failure(
-                        "unsupported_hook_order",
-                        owner,
-                        Some(key),
-                        "replacement must remain terminal",
-                    ));
-                }
                 hook_edges.insert(if before {
                     (key.clone(), reference.clone())
                 } else {
@@ -687,16 +551,11 @@ fn resolve(
     )?;
     let mut phases = BTreeMap::new();
     for name in [
-        "before",
-        "body",
-        "legacy_filter",
-        "after",
         "output_limit",
         "lifecycle",
         "tool",
         "context_section",
         "sampling_budget",
-        "submit_review",
         "tool_concurrency",
         "tool_continuation",
         "response_stream",
@@ -713,28 +572,8 @@ fn resolve(
             .filter(|(from, _)| nodes.contains(from))
             .cloned()
             .collect();
-        let mut order = stable_order(nodes, &edges, "hook_cycle")?;
-        if name == "body"
-            && let Some(replacement) = replacements.first()
-        {
-            order.retain(|key| key != replacement);
-            order.push(replacement.clone());
-        }
-        if !matches!(
-            name,
-            "output_limit"
-                | "lifecycle"
-                | "tool"
-                | "context_section"
-                | "sampling_budget"
-                | "submit_review"
-                | "tool_concurrency"
-                | "tool_continuation"
-                | "response_stream"
-                | "cli_command"
-                | "tui_command"
-        ) || !order.is_empty()
-        {
+        let order = stable_order(nodes, &edges, "hook_cycle")?;
+        if !order.is_empty() {
             phases.insert(name.into(), order);
         }
     }
@@ -750,7 +589,6 @@ fn resolve(
         initialization_order,
         hook_edges: hook_edges.into_iter().collect(),
         phases,
-        exclusive: replacements.pop(),
     })
 }
 
@@ -849,7 +687,12 @@ fn prepare_selection(
     let mut trees = Vec::new();
     let mut snapshot_bytes = 0_usize;
     for (directory, package, expected) in packages {
-        let mut candidate = loader::candidate(&package).map_err(|mut error| {
+        let candidate = if expected.is_some() && !variants.contains_key(&directory) {
+            loader::stored_candidate(&package)
+        } else {
+            loader::candidate(&package)
+        }
+        .map_err(|mut error| {
             if error.mod_id.is_none() {
                 error.mod_id = Some(directory.clone());
             }
@@ -857,18 +700,7 @@ fn prepare_selection(
         })?;
         let manifest = &candidate.manifest;
         if let Some(expected) = expected {
-            let actual = if manifest.format_version == 3 {
-                candidate.content_sha256.clone()
-            } else {
-                let full = loader::installation_snapshot(&package)?;
-                pins.extend(full.pins.into_iter().map(|pin| (manifest.id.clone(), pin)));
-                if let Some(tree) = full.tree {
-                    trees.push((package.clone(), tree));
-                }
-                snapshot_bytes += full.files.values().map(Vec::len).sum::<usize>();
-                full.sha256
-            };
-            if actual != expected || manifest.id != directory {
+            if candidate.content_sha256 != expected || manifest.id != directory {
                 return Err(failure(
                     "input_drift",
                     &directory,
@@ -876,7 +708,6 @@ fn prepare_selection(
                     "managed object content/ID differs from its address",
                 ));
             }
-            candidate.content_sha256 = actual;
         }
         snapshot_bytes += candidate.snapshot_size();
         if snapshot_bytes > 256 * 1024 * 1024 {
@@ -907,17 +738,16 @@ fn prepare_selection(
     }
     let config_path = home.join("cm-runtime.toml");
     let config_present = exists(&config_path).map_err(|e| failure("selection", "", None, &e))?;
-    let (config, mut selection, config_sha) = if config_present {
+    let (mut selection, config_sha) = if config_present {
         let (bytes, pin) = loader::read_input(&config_path, loader::MAX_MANIFEST)
             .map_err(|e| failure("selection", "", None, &e))?;
         let selection = crate::config::Selection::parse(&bytes)
             .map_err(|e| failure("selection", "", None, &e))?;
         let sha = Some(pin.sha256.clone());
         pins.push((String::new(), pin));
-        (bytes, selection, sha)
+        (selection, sha)
     } else {
         (
-            Vec::new(),
             crate::config::absent(candidates.keys().cloned().collect()),
             None,
         )
@@ -957,13 +787,7 @@ fn prepare_selection(
                 .map(|result| result.map(|owner| (id.clone(), owner)))
         })
         .collect::<Result<BTreeMap<_, _>, LoadError>>()?;
-    let original = if managed.is_some() {
-        b"cm.managed.v1".as_slice()
-    } else {
-        &config
-    };
-    let (config_values, config_identities) =
-        selection.resolve(options, &manifests, original, managed.is_some())?;
+    let (_, config_identities) = selection.resolve(options, &manifests, managed.is_some())?;
     let selected: BTreeMap<_, _> = candidates
         .iter()
         .filter(|(id, _)| enabled.contains(*id))
@@ -993,35 +817,19 @@ fn prepare_selection(
             mods: config_identities,
         },
         candidate_manifests,
-    )
-    .map_err(|error| {
-        if let Some((manifest, _)) = error.mod_id.as_ref().and_then(|id| selected.get(id)) {
-            resource_error(error, &manifest.hooks())
-        } else {
-            error
-        }
-    })?;
+    )?;
     plan.candidate_contents = candidates
         .iter()
         .map(|(id, candidate)| (id.clone(), candidate.content_sha256.clone()))
         .collect();
     for (id, module) in &mut plan.mods {
-        if module.format_version == 3 || managed.is_some() {
-            module.content_tree_sha256 = candidates[id].content_sha256.clone();
-            module.package_format = "cm.content.v1".into();
-        }
-    }
-    let mut modules = BTreeMap::new();
-    for id in &plan.initialization_order {
-        let candidate = candidates.remove(id).unwrap();
-        let hooks = candidate.manifest.hooks();
-        let (module, inputs) = candidate.prepare().map_err(|e| {
+        let candidate = &candidates[id];
+        module.content_tree_sha256 = candidate.content_sha256.clone();
+        candidate.verify().map_err(|e| {
             let mut error = failure("package_input", id, None, &e);
             error.field = Some("binary.native".into());
-            resource_error(error, &hooks)
+            error
         })?;
-        pins.extend(inputs.into_iter().map(|pin| (id.clone(), pin)));
-        modules.insert(id.clone(), module);
     }
     Ok(PreparedPlan {
         home: home.into(),
@@ -1029,10 +837,8 @@ fn prepare_selection(
         managed,
         pins,
         config_present,
-        config: config_values,
         trees,
         plan,
-        modules,
         state_contracts,
     })
 }
@@ -1040,146 +846,6 @@ fn prepare_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn historical_host_records_and_empty_phases_preserve_lock_identity() {
-        let mut record = serde_json::json!({
-            "host_build_id": format!("sha256:{}", "a".repeat(64)),
-            "host_api_version": "0.10.0",
-            "capabilities": []
-        });
-        let hash = "b".repeat(64);
-        let host = HostIdentity::from_record(&record, hash.clone()).unwrap();
-        assert_eq!(host.abis, ["1.0", "2.0", "2.1", "2.2"]);
-        let config = ConfigIdentity {
-            present: false,
-            sha256: None,
-            mods: BTreeMap::new(),
-        };
-        let plan = resolve(&BTreeMap::new(), host, config, BTreeMap::new()).unwrap();
-        assert_eq!(
-            plan.phases.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["after", "before", "body", "legacy_filter"]
-        );
-        record["abis"] = serde_json::json!(["1.0", "2.0", "2.1", "2.2", "2.3"]);
-        let current = HostIdentity::from_record(&record, hash.clone()).unwrap();
-        assert_eq!(current.abis, ["1.0", "2.0", "2.1", "2.2", "2.3"]);
-        record["abis"] = serde_json::json!([23]);
-        assert!(HostIdentity::from_record(&record, hash).is_err());
-    }
-
-    fn policy_manifest(id: &str, capability: &str, kind: &str, api: &str) -> Manifest {
-        let hash = "a".repeat(64);
-        let revision = "b".repeat(40);
-        let target = loader::TARGET;
-        let cpu = loader::CPU;
-        let (payload, system_minimum) = if cfg!(windows) {
-            ("payload.dll", r#"windows_min = "10.0.26100""#)
-        } else {
-            ("payload.so", r#"glibc_min = "2.17""#)
-        };
-        let text = format!(
-            r#"format_version = 3
-id = "{id}"
-version = "0.1.0"
-kind = "sdk"
-[binary]
-path = "{payload}"
-size = 1
-sha256 = "{hash}"
-target = "{target}"
-entry = "cm_mod_entry_v2"
-{system_minimum}
-cpu = "{cpu}"
-[compat]
-abi_major = 2
-abi_minor_min = 2
-abi_minor_max = 2
-host_api_min = "{api}"
-required_capabilities = ["{capability}"]
-[[contributions]]
-id = "budget"
-kind = "{kind}"
-capability = "{capability}"
-resource = "{capability}"
-[provenance]
-repository = "https://example.com/fixture"
-revision = "{revision}"
-release_notes = "metadata-only fixture"
-license = "Apache-2.0"
-"#
-        );
-        crate::manifest::parse(text.as_bytes()).unwrap()
-    }
-
-    #[test]
-    fn turn_policies_are_exclusive_and_require_the_exact_host_capability() {
-        for (capability, kind, api) in [
-            (
-                cm_abi::v22::SAMPLING_BUDGET_CAPABILITY,
-                "sampling_budget",
-                "0.7.0",
-            ),
-            (
-                cm_abi::v22::TOOL_CONCURRENCY_CAPABILITY,
-                "tool_concurrency",
-                "0.9.0",
-            ),
-        ] {
-            let host = HostIdentity {
-                build_id: format!("sha256:{}", "a".repeat(64)),
-                executable_sha256: "b".repeat(64),
-                target: loader::TARGET.into(),
-                api_version: api.into(),
-                capabilities: vec![capability.into()],
-                abis: vec!["2.2".into()],
-                patch_map_sha256: None,
-                prepared_slots: Vec::new(),
-            };
-            let config = ConfigIdentity {
-                present: false,
-                sha256: None,
-                mods: BTreeMap::new(),
-            };
-            let mut selected = BTreeMap::from([(
-                "budget-a".into(),
-                (
-                    policy_manifest("budget-a", capability, kind, api),
-                    "c".repeat(64),
-                ),
-            )]);
-            let plan = resolve(&selected, host.clone(), config.clone(), BTreeMap::new()).unwrap();
-            assert_eq!(plan.phases[kind], ["budget-a::budget"]);
-            let mut missing = host.clone();
-            missing.capabilities.clear();
-            let error = resolve(&selected, missing, config.clone(), BTreeMap::new())
-                .err()
-                .unwrap();
-            assert_eq!(error.code, "unknown_capability");
-            assert!(!error.already_native_executed);
-            let mut older = host.clone();
-            older.api_version = "0.6.0".into();
-            let error = resolve(&selected, older, config.clone(), BTreeMap::new())
-                .err()
-                .unwrap();
-            assert_eq!(error.code, "compatibility");
-            assert!(!error.already_native_executed);
-            selected.insert(
-                "budget-b".into(),
-                (
-                    policy_manifest("budget-b", capability, kind, api),
-                    "d".repeat(64),
-                ),
-            );
-            let error = resolve(&selected, host, config, BTreeMap::new())
-                .err()
-                .unwrap();
-            assert_eq!(error.code, "exclusive_conflict");
-            assert_eq!(error.resource.as_deref(), Some(capability));
-            assert_eq!(error.related_contributions.len(), 2);
-            assert!(!error.already_native_executed);
-        }
-    }
 
     #[test]
     fn stable_topology_is_independent_of_edge_insertion_and_detects_cycles() {

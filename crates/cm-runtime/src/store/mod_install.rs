@@ -176,7 +176,7 @@ fn ingest_mode(
     let stage_identity = loader::identity(&stage.file).map_err(|e| profile::failure(&e))?;
     let result = (|| -> Result<(), LoadError> {
         write_staged_package(&stage, &snapshot.files).map_err(|e| profile::failure(&e))?;
-        let staged = loader::installation_snapshot(&stage.path)?;
+        let staged = loader::stored_snapshot(&stage.path)?;
         if staged.sha256 != snapshot.sha256 || staged.id != snapshot.id {
             return Err(profile::failure(
                 "staged package differs from owned snapshot",
@@ -190,7 +190,7 @@ fn ingest_mode(
             .map_err(|e| profile::failure(&e))?
         {
             let existing =
-                loader::installation_snapshot(&transaction.objects.path.join(&snapshot.sha256))?;
+                loader::stored_snapshot(&transaction.objects.path.join(&snapshot.sha256))?;
             if existing.id != snapshot.id || existing.sha256 != snapshot.sha256 {
                 return Err(profile::failure("CAS content/address mismatch"));
             }

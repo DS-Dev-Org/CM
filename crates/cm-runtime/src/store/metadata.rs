@@ -34,26 +34,30 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
                 .collect()
         };
         let mut mods = BTreeMap::new();
-        let mut managed_pins = Vec::new();
-        let mut managed_trees = Vec::new();
+        let mut input_pins = Vec::new();
+        let mut stored_trees = Vec::new();
         let executable = loader::current_executable()
             .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
         let host = runtime_plan::HostIdentity::read(&executable)?;
         for (slot, path, expected) in paths {
-            let candidate = loader::candidate(&path).map_err(|mut error| {
+            let candidate = if expected.is_some() {
+                loader::stored_candidate(&path)
+            } else {
+                loader::candidate(&path)
+            }
+            .map_err(|mut error| {
                 if error.mod_id.is_none() {
                     error.mod_id = Some(slot.clone());
                 }
                 error
             })?;
             let id = candidate.manifest.id.clone();
+            input_pins.extend(candidate.pins.iter().cloned());
+            if let Some(tree) = &candidate.tree {
+                stored_trees.push((path, tree.clone()));
+            }
             let content = if let Some(expected) = expected {
-                let full = loader::installation_snapshot(&path)?;
-                managed_pins.extend(full.pins);
-                if let Some(tree) = full.tree {
-                    managed_trees.push((path.clone(), tree));
-                }
-                let actual = full.sha256;
+                let actual = candidate.content_sha256.clone();
                 if actual != expected || id != slot {
                     return Err(LoadError::input(
                         "input_drift",
@@ -84,17 +88,17 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
                 "metadata": candidate.manifest.binary_manifest.as_ref().map(crate::manifest::BinaryManifest::summary),
                 "qualification": {"declared":true,"verified":false,"unsupported":unsupported}});
             candidate
-                .prepare()
+                .verify()
                 .map_err(|e| LoadError::input("package_input", &id, &e))?;
             if mods.insert(id.clone(), declared).is_some() {
                 return Err(LoadError::input("duplicate_mod", &id, "duplicate Mod ID"));
             }
         }
-        for pin in managed_pins {
+        for pin in input_pins {
             pin.revalidate()
                 .map_err(|e| LoadError::input("input_drift", "", &e))?;
         }
-        for (path, entries) in managed_trees {
+        for (path, entries) in stored_trees {
             if loader::directory_entries(&path)
                 .map_err(|e| LoadError::input("input_drift", "", &e))?
                 != entries

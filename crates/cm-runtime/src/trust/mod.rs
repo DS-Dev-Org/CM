@@ -277,7 +277,7 @@ pub(crate) fn verify_index_statement(
     let policy: Value = serde_json::from_str(POLICY).expect("compiled policy");
     let value: Value =
         serde_json::from_slice(bytes).map_err(|_| failure("invalid signed index statement"))?;
-    if !matches!(domain, "cm.mod-index.v1" | "cm.index-qualification.v1")
+    if domain != "cm.mod-index.v1"
         || value["domain"] != domain
         || value["schema_version"] != 1
         || crate::config::json_bytes(&value) != bytes
@@ -509,7 +509,7 @@ pub(crate) fn verify_generation(
             return Err(failure("provenance association is stale"));
         }
         let path = crate::profile::object_path(home, &proof.object_sha256);
-        let snapshot = loader::installation_snapshot(&path)?;
+        let snapshot = loader::stored_snapshot(&path)?;
         pins.push(proof.verify(&snapshot)?);
         pins.extend(snapshot.pins);
     }

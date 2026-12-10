@@ -20,7 +20,7 @@ jobs:
       - name: Verify candidate and workspace
         run: |
           test "$(uname -m)" = x86_64
-          test "$(git diff --name-only 518e488effc72eb4d720c92dc40dbbfe76517e15 HEAD)" = .github/workflows/m0-02-workspace-validation.yml
+          test "$(git diff --name-only 0144e28fdc33d236d915d07cfc28212d1757234e HEAD)" = .github/workflows/m0-02-workspace-validation.yml
           test -z "$(git log --format=%H -- docs/plan)"
           test -z "$(git ls-files -- docs/plan)"
           rustup toolchain install 1.95.0 --profile minimal

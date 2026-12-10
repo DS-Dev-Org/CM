@@ -62,7 +62,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
     let (expected, next) = match error.code.as_str() {
         "index_offline_missing" => (
             "the complete cached signed snapshot and every selected archive and proof",
-            "Restore the exact missing cached inputs or fetch and review them online, then preview again. Do not build locally.",
+            "Restore the exact missing cached inputs or fetch and review them online, then preview again.",
         ),
         "index_source" | "index_http" | "index_redirect" | "index_timeout" | "index_size" => (
             "an explicit bounded file source or the original HTTP(S) origin",
@@ -78,7 +78,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
         ),
         code if code.starts_with("index_") => (
             "an intact first-party signed record with unchanged release identity and matching precompiled bytes",
-            "Review the record and exact archive/proof hashes; obtain corrected official inputs and preview again. Do not build locally.",
+            "Review the record and exact archive/proof hashes; obtain corrected official inputs and preview again.",
         ),
         "hook_unsupported" => (
             "the exact Host's registered ABI-2 prepared eligibility policy slot",
@@ -114,7 +114,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
         ),
         _ => (
             "an intact precompiled package compatible with this Host, ABI and capabilities",
-            "Run cm-host-identity and cm doctor; compare the package and verified CI receipt. Do not build locally.",
+            "Run cm-host-identity and cm doctor; compare the package and verified CI receipt.",
         ),
     };
     json!({
@@ -127,9 +127,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
         "graph": optional(&error.graph),
         "native_status": error.native_status,
         "message": "CM operation rejected; raw error text is omitted from public diagnostics.",
-        "reason": if error.native_status == Some(cm_abi::PANICKED) {
-            "native_reported_panic"
-        } else if error.already_native_executed { "native_failure" } else { "input_rejected" },
+        "reason": if error.already_native_executed { "native_failure" } else { "input_rejected" },
         "expected": expected,
         "actual": {"stage": identifier(&error.stage), "code": identifier(&error.code),
             "native_executed": error.already_native_executed},
@@ -205,7 +203,6 @@ mod tests {
         let mut failure = LoadError::input("manifest_contract", "example-tool", secret);
         failure.resource = Some(format!("https://user:{secret}@invalid/\u{1b}[2J"));
         failure.already_native_executed = true;
-        failure.native_status = Some(cm_abi::PANICKED);
         failure.contribution = Some("example-tool::greet".into());
         failure.related_contributions = vec![
             "example-tool::greet".into(),
@@ -217,7 +214,7 @@ mod tests {
         assert_eq!(diagnostic["code"], "manifest_contract");
         assert_eq!(diagnostic["mod_id"], "example-tool");
         assert_eq!(diagnostic["already_native_executed"], true);
-        assert_eq!(diagnostic["reason"], "native_reported_panic");
+        assert_eq!(diagnostic["reason"], "native_failure");
         assert_eq!(diagnostic["contribution"], "example-tool::greet");
         assert_eq!(
             diagnostic["related_contributions"],
