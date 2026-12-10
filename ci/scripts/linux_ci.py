@@ -236,7 +236,8 @@ def main():
             env = dict(os.environ)
             env["CARGO_TARGET_DIR"] = str(Path(os.environ["CARGO_TARGET_DIR"]) / unit["id"])
             commands = build_commands(unit, cfg)
-            execute(root, logs, unit["id"] + "-fmt", commands["fmt"], env)
+            with host.format_workspace(root, unit) as workspace:
+                execute(workspace, logs, unit["id"] + "-fmt", commands["fmt"], env)
             if unit["id"] == "host" and reused is not None:
                 print("CM CI: reuse verified Host binaries and original Cargo checks from", json.dumps(reused["origin"]), flush=True)
                 continue

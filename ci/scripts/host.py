@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Pinned CM Host producer. Executable phases require the independent Actions runner."""
+from contextlib import contextmanager
 import copy
 import hashlib
 import json
@@ -189,6 +190,26 @@ def prepare(root, logs):
     append_environment({"CM_HOST_PRISTINE": str(pristine), "CODEX_REPO_ROOT": str(host)})
 
 
+@contextmanager
+def format_workspace(root, unit):
+    if unit["id"] != "host" or TARGET.endswith("-windows-msvc"):
+        yield root
+        return
+
+    # Rustfmt follows cfg-gated modules. Keep the extra sources out of the sealed Host tree.
+    overlay = read(root / ADAPTER / "source.json")["target_overlay"]["x86_64-pc-windows-msvc"]
+    with tempfile.TemporaryDirectory(prefix="cm-host-fmt-", dir=os.environ["RUNNER_TEMP"]) as directory:
+        workspace = Path(directory)
+        tree = workspace / HOST
+        shutil.copytree(root / HOST, tree, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        for name, relative in overlay.items():
+            if name.startswith("crates/cm/src/") and name.endswith(".rs"):
+                destination = tree / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source_file(root, name), destination)
+        yield workspace
+
+
 def schemas(root, logs):
     """Regenerate pinned schema assets on the hosted worker before sealing Host inputs."""
     cfg = load_config(root)
@@ -200,7 +221,8 @@ def schemas(root, logs):
 def generate_schemas(root, logs, cfg, target_dir):
     verify_sources(root, logs)
     for unit in cfg["units"]:
-        execute(root, logs, "g03-" + unit["id"] + "-early-fmt", build_commands(unit, cfg)["fmt"])
+        with format_workspace(root, unit) as workspace:
+            execute(workspace, logs, "g03-" + unit["id"] + "-early-fmt", build_commands(unit, cfg)["fmt"])
     if cfg["task_id"] in ("CM-G06", "CM-S01", "CM-S02", "CM-S03"):
         execute(root, logs, "g06-fixture-early-fmt", ["rustfmt", "--edition", "2024", "--check",
             *(str(root / "fixtures/sdk-seams" / name) for name in

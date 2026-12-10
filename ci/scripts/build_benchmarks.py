@@ -355,7 +355,11 @@ def host_build(logs):
     target = Path(os.environ["CARGO_TARGET_DIR"]) / "host"
     assert not target.exists(), "No linked Host reuse is permitted in an actual build measurement"
     env = {**os.environ, "CARGO_TARGET_DIR": str(target), "CARGO_NET_OFFLINE": "true"}
-    for phase, args in build_commands(cfg["units"][0], cfg).items():
+    unit = cfg["units"][0]
+    commands = build_commands(unit, cfg)
+    with host.format_workspace(root(), unit) as workspace:
+        command(logs, "host-fmt", commands.pop("fmt"), cwd=workspace, env=env, trace=True)
+    for phase, args in commands.items():
         command(logs, "host-" + phase, args + (["--timings"] if phase == "build" else []), env=env, trace=True)
     executable = target / TARGET / cfg["build_profile"] / "codex"
     host.verify_sources(root(), logs)

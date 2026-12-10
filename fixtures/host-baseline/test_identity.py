@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Producer regression checks; run only in the independent Linux worker."""
+from contextlib import nullcontext
 import copy
 import json
 import os
@@ -219,6 +220,22 @@ class IdentityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 host.require_build_success([*current, {"phase": "host-test", "return_code": 1}], receipt)
 
+    def test_host_format_workspace_leaves_producer_sources_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = "crates/cm/src/loader/input/windows.rs"
+            destination = "codex-rs/cm/src/loader/input/windows.rs"
+            (root / source).parent.mkdir(parents=True)
+            (root / source).write_text("// Windows module\n", encoding="utf-8")
+            (root / host.HOST).mkdir(parents=True)
+            host.write(root / host.ADAPTER / "source.json", {
+                "target_overlay": {"x86_64-pc-windows-msvc": {source: destination}},
+            })
+            with patch.dict(os.environ, {"RUNNER_TEMP": tmp}), host.format_workspace(root, {"id": "host"}) as workspace:
+                self.assertEqual((workspace / host.HOST / destination).read_bytes(), (root / source).read_bytes())
+                self.assertFalse((root / host.HOST / destination).exists())
+            self.assertFalse(workspace.exists())
+
     def test_verified_cache_hit_skips_host_compile_but_reruns_formatting(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -227,10 +244,12 @@ class IdentityTests(unittest.TestCase):
             with patch.dict(os.environ, {"CM_SOURCE_DIR": str(root), "GITHUB_WORKSPACE": str(root), "CM_CI_LOG_DIR": str(root)}), \
                     patch.object(linux_ci, "require_hosted_linux"), patch.object(linux_ci, "load_config", return_value=cfg), \
                     patch.object(host, "reused_build") as reused, patch.object(linux_ci, "execute") as run, \
+                    patch.object(host, "format_workspace", return_value=nullcontext(root)), patch.object(host, "clean") as clean, \
                     patch.object(sys, "argv", ["linux_ci.py", "build-test"]):
                 reused.return_value = {"origin": {"run_id": "original"}}
                 linux_ci.main()
                 self.assertEqual([call.args[2] for call in run.call_args_list], ["host-fmt"])
+                clean.assert_called_once_with(root)
                 reused.return_value = None
                 run.reset_mock()
                 linux_ci.main()
@@ -245,6 +264,7 @@ class IdentityTests(unittest.TestCase):
             with patch.dict(os.environ, {"CM_SOURCE_DIR": str(root), "GITHUB_WORKSPACE": str(root), "CM_CI_LOG_DIR": str(root)}), \
                     patch.object(linux_ci, "require_hosted_linux"), patch.object(linux_ci, "load_config", return_value=cfg), \
                     patch.object(host, "reused_build", return_value={"origin": {"run_id": "original"}}) as reused, \
+                    patch.object(host, "format_workspace", return_value=nullcontext(root)), patch.object(host, "clean"), \
                     patch.object(linux_ci, "execute") as run, patch.object(sys, "argv", ["linux_ci.py", "build-test"]):
                 expected = ["m02-lifecycle-audit-fmt", "m02-example-tool-fmt"]
                 run.side_effect = [RuntimeError(label) for label in expected]
