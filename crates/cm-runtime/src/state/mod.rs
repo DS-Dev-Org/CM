@@ -1,3 +1,8 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
 //! Owned file state is separate from the ABI's process-local scope values.
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -1324,6 +1329,7 @@ pub(crate) fn reconcile(
     Ok(())
 }
 
+#[expect(dead_code, reason = "运行时状态租约在 M1 恢复接线")]
 pub(crate) fn acquire_runtime(
     home: &Path,
     snapshot: Option<&Snapshot>,

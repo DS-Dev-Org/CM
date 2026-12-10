@@ -1,0 +1,14 @@
+CM（Codex Modloader）
+Copyright 2026 DSLZL
+原仓库 https://github.com/DSLZL/CM
+本项目是对 OpenAI Codex 的第三方修改，非 OpenAI 官方项目。
+集成补丁修改 Codex 源文件时保留原有 Apache-2.0 许可与署名。
+
+以下为 OpenAI Codex 的 NOTICE 原文。
+
+OpenAI Codex
+Copyright 2025 OpenAI
+
+This project includes code derived from [Ratatui](https://github.com/ratatui/ratatui), licensed under the MIT license.
+Copyright (c) 2016-2022 Florian Dehau
+Copyright (c) 2023-2025 The Ratatui Developers

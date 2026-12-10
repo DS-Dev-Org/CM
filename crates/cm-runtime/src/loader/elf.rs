@@ -1,3 +1,8 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
 // Bounded ELF64 program-header/dynamic-table inspection, before any native code.
 const SYSTEM_LIBRARIES: &[&str] = &[
     "libc.so.6",
@@ -34,6 +39,7 @@ fn number(data: &[u8], offset: u64, size: u64) -> Result<u64, String> {
         }))
 }
 
+#[cfg(test)]
 pub(super) fn check(data: &[u8]) -> Result<Vec<String>, String> {
     inspect(data, None)
 }

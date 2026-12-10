@@ -1,3 +1,8 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
 //! format 3 包的声明与验证。
 use serde::Deserialize;
 use serde::Serialize;
@@ -392,6 +397,16 @@ pub(crate) fn windows_version(value: &str) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requires_format_three() {
+        for version in [1, 2] {
+            let bytes = format!("format_version = {version}\nid = 'obsolete'");
+            let error = parse(bytes.as_bytes()).unwrap_err();
+            assert_eq!(error.code, "manifest_parse");
+            assert_eq!(error.message, "manifest: format 3 required");
+        }
+    }
 
     #[test]
     fn exact_host_and_abi_are_checked_without_native_loading() {
