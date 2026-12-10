@@ -2043,6 +2043,7 @@ mod tests {
 
     impl Home {
         fn new() -> Self {
+            crate::host::bind_fixture();
             let path = std::env::temp_dir().join(format!("cm-state-test-{}", random_id().unwrap()));
             #[cfg(not(windows))]
             fs::DirBuilder::new().mode(0o700).create(&path).unwrap();

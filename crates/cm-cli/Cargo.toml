@@ -1,0 +1,10 @@
+[package]
+name = "cm-cli"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "CM 的命令行接口。This is not an official OpenAI project."
+publish = false
+
+[dependencies]
+cm-runtime = { path = "../cm-runtime" }

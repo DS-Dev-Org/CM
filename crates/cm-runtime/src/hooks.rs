@@ -89,12 +89,61 @@ pub(crate) fn identity(value: &Value) -> Result<(Option<String>, Vec<String>), S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cm_test_support::FixtureIdentity;
+    use serde_json::json;
+
+    fn recorded_identity() -> Value {
+        let mut record = FixtureIdentity::record();
+        let fingerprints: serde_json::Map<String, Value> = [
+            "codex-rs/core/src/tools/parallel.rs",
+            "codex-rs/cm/src/tool_policy.rs",
+            "codex-rs/cm/src/loader/registration.rs",
+            "codex-rs/cm-abi/src/lib.rs",
+            "codex-rs/cm-abi/src/v2.rs",
+            "codex-rs/Cargo.toml",
+        ]
+        .into_iter()
+        .map(|path| (path.to_owned(), json!("0".repeat(64))))
+        .collect();
+        record["patch_map"] = json!({
+            "schema_version": 1,
+            "domain": "cm.hook-map.v1",
+            "descriptor": {
+                "schema_version": 1,
+                "domain": "cm.prepared-slots.v1",
+                "backend": "prepared_slots",
+                "upstream": "e4568a3538c9cab6627d64ff8cdfc7d98b79b7db",
+                "adapter": "codex-e4568a3",
+                "bridge_contract": 1,
+                "target": loader::TARGET,
+                "slots": [{
+                    "id": SLOT, "resource": SLOT, "capability": CAPABILITY,
+                    "kinds": ["before", "around", "replacement", "after"],
+                    "abi_major": 2, "abi_minor_min": 0, "abi_minor_max": 2,
+                    "continuation_contract": "cm.policy-next.v1",
+                    "thread_contract": "synchronous-owner-thread.v1",
+                    "cancellation_contract": "first-failure-drain.v1"
+                }]
+            },
+            "build": {
+                "target": loader::TARGET,
+                "toolchain": {"test": true},
+                "profiles": {"test": true},
+                "profile_definitions": {"test": true},
+                "flags": {"test": true},
+                "cargo_configuration": {"test": true}
+            },
+            "source_fingerprints": fingerprints
+        });
+        record["patch_map_sha256"] =
+            loader::hash(&crate::config::json_bytes(&record["patch_map"])).into();
+        record
+    }
 
     #[test]
     fn missing_and_tampered_maps_fail_closed() {
         assert_eq!(identity(&serde_json::json!({})).unwrap(), (None, vec![]));
-        let mut value: Value =
-            serde_json::from_str(include_str!(env!("CM_HOST_IDENTITY_JSON"))).unwrap();
+        let mut value = recorded_identity();
         assert_eq!(identity(&value).unwrap().1, vec![SLOT.to_string()]);
         value["patch_map"]["descriptor"]["slots"][0]["id"] = "unknown.slot".into();
         assert!(identity(&value).is_err());
@@ -107,8 +156,7 @@ mod tests {
 
     #[test]
     fn matching_digest_does_not_qualify_an_incomplete_contract() {
-        let original: Value =
-            serde_json::from_str(include_str!(env!("CM_HOST_IDENTITY_JSON"))).unwrap();
+        let original = recorded_identity();
         for pointer in [
             "/patch_map/build/target",
             "/patch_map/build/profile_definitions",

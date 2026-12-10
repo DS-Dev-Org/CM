@@ -713,6 +713,7 @@ mod tests {
     use std::os::unix::fs::DirBuilderExt;
 
     fn root() -> PathBuf {
+        crate::host::bind_fixture();
         let path = std::env::temp_dir().join(temporary("cm-profile-test"));
         #[cfg(windows)]
         Directory::create_home(&path).unwrap();

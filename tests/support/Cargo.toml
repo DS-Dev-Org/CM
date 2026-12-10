@@ -1,0 +1,11 @@
+[package]
+name = "cm-test-support"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "CM 的测试夹具。This is not an official OpenAI project."
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

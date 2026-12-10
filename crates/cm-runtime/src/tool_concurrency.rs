@@ -62,7 +62,7 @@ pub fn validate_backend(
     enabled: bool,
 ) -> Result<(), LoadError> {
     if version != 1
-        || build_id != crate::runtime_plan::embedded_build_id()?
+        || build_id != crate::host::current()?.build_id
         || capability != v22::TOOL_CONCURRENCY_CAPABILITY
         || !enabled
     {
@@ -461,9 +461,10 @@ mod tests {
 
     #[test]
     fn backend_is_bound_to_this_build_and_an_enabled_provider() {
-        let id = crate::runtime_plan::embedded_build_id().unwrap();
+        crate::host::bind_fixture();
+        let id = &crate::host::current().unwrap().build_id;
         let cap = v22::TOOL_CONCURRENCY_CAPABILITY;
-        assert!(validate_backend(1, &id, cap, true).is_ok());
+        assert!(validate_backend(1, id, cap, true).is_ok());
         for (version, build, capability, enabled) in [
             (0, id.as_str(), cap, true),
             (1, "wrong-build", cap, true),

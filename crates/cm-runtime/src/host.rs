@@ -1,0 +1,132 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{LoadError, loader};
+
+static HOST: OnceLock<HostIdentity> = OnceLock::new();
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HostIdentity {
+    pub build_id: String,
+    pub executable_sha256: String,
+    pub target: String,
+    pub api_version: String,
+    pub capabilities: Vec<String>,
+    pub abis: Vec<String>,
+    pub patch_map_sha256: Option<String>,
+    pub prepared_slots: Vec<String>,
+}
+
+impl HostIdentity {
+    pub fn from_record(
+        value: &serde_json::Value,
+        executable_sha256: String,
+    ) -> Result<Self, LoadError> {
+        let field = |name: &str| -> Result<String, LoadError> {
+            value[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| LoadError::input("host_identity", "", name))
+        };
+        let mut capabilities: Vec<String> =
+            serde_json::from_value(value["capabilities"].clone())
+                .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
+        capabilities.sort();
+        // Pre-2.3 packages omitted this field. It is part of their lock identity.
+        let abis = match value.get("abis") {
+            Some(abis) => serde_json::from_value(abis.clone())
+                .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?,
+            None => vec!["1.0".into(), "2.0".into(), "2.1".into(), "2.2".into()],
+        };
+        let (patch_map_sha256, prepared_slots) = crate::hooks::identity(value)
+            .map_err(|error| LoadError::input("host_identity", "", &error))?;
+        Ok(Self {
+            build_id: field("host_build_id")?,
+            executable_sha256,
+            target: loader::TARGET.into(),
+            api_version: field("host_api_version")?,
+            capabilities,
+            abis,
+            patch_map_sha256,
+            prepared_slots,
+        })
+    }
+
+    pub fn for_executable(value: &serde_json::Value, executable: &Path) -> Result<Self, LoadError> {
+        let digest = loader::executable_hash(executable)
+            .map_err(|error| LoadError::input("host_identity", "", &error))?;
+        Self::from_record(value, digest)
+    }
+
+    pub(crate) fn read(executable: &Path) -> Result<Self, LoadError> {
+        let identity = current()?;
+        let digest = loader::executable_hash(executable)
+            .map_err(|error| LoadError::input("host_identity", "", &error))?;
+        Ok(Self {
+            executable_sha256: digest,
+            ..identity.clone()
+        })
+    }
+}
+
+/// 将调用方验证的身份绑定到当前进程。重试同一身份时保持幂等。
+pub fn bind(identity: HostIdentity) -> Result<(), LoadError> {
+    if let Err(candidate) = HOST.set(identity)
+        && HOST.get() != Some(&candidate)
+    {
+        return Err(LoadError::input(
+            "host_identity",
+            "",
+            "conflicting Host identity",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn current() -> Result<&'static HostIdentity, LoadError> {
+    HOST.get()
+        .ok_or_else(|| LoadError::input("host_identity", "", "Host identity is not bound"))
+}
+
+#[cfg(test)]
+pub(crate) fn bind_fixture() {
+    HOST.get_or_init(|| {
+        let record = cm_test_support::FixtureIdentity::record();
+        let executable = loader::current_executable().unwrap();
+        HostIdentity::for_executable(&record, &executable).unwrap()
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cm_test_support::FixtureIdentity;
+
+    #[test]
+    fn injected_identity_is_idempotent_and_conflicting_identity_fails() {
+        bind_fixture();
+        let mut other = current().unwrap().clone();
+        bind(other.clone()).unwrap();
+        other.build_id.push('x');
+        assert!(bind(other).is_err());
+        assert_eq!(
+            Some(current().unwrap().build_id.as_str()),
+            FixtureIdentity::record()["host_build_id"].as_str()
+        );
+    }
+
+    #[test]
+    fn identity_record_requires_a_build_id() {
+        let mut record = FixtureIdentity::record();
+        record.as_object_mut().unwrap().remove("host_build_id");
+        assert!(HostIdentity::from_record(&record, "0".repeat(64)).is_err());
+    }
+}

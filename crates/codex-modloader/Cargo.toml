@@ -1,8 +1,9 @@
 [package]
-name = "cm-sdk"
-version = "0.1.0"
-edition = "2024"
+name = "codex-modloader"
+version.workspace = true
+edition.workspace = true
 license = "Apache-2.0"
+description = "CM 的 mod 作者 SDK。This is not an official OpenAI project."
 
 [dependencies]
-cm-abi = { path = "../cm-abi" }
+cm-abi = { package = "codex-modloader-abi", path = "../codex-modloader-abi" }

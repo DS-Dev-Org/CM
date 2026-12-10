@@ -1,8 +1,9 @@
 [package]
-name = "cm-abi"
-version = "0.1.0"
-edition = "2024"
+name = "codex-modloader-abi"
+version.workspace = true
+edition.workspace = true
 license = "Apache-2.0"
+description = "CM 的底层 ABI。This is not an official OpenAI project."
 
 [lib]
 path = "src/lib.rs"

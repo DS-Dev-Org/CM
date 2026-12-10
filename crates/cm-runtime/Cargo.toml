@@ -1,20 +1,25 @@
 [package]
 name = "cm-runtime"
-version = "0.1.0"
-edition = "2024"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+description = "CM 的运行时。This is not an official OpenAI project."
+publish = false
 
 [dependencies]
-cm-abi = { path = "../cm-abi" }
+cm-abi = { package = "codex-modloader-abi", path = "../codex-modloader-abi" }
 libc = "=0.2.186"
 libloading = "=0.8.9"
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.149"
+serde_json.workspace = true
 semver = "=1.0.27"
 sha2 = "=0.10.9"
 toml = "=0.9.11"
 tokio = { version = "=1.52.3", features = ["rt", "sync"] }
 zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+cm-test-support = { path = "../../tests/support" }
 
 [target.'cfg(windows)'.dependencies]
 object = { version = "=0.37.3", default-features = false, features = ["read_core", "pe", "std"] }

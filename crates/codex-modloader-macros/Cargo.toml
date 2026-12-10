@@ -1,0 +1,9 @@
+[package]
+name = "codex-modloader-macros"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "CM 的 mod 声明宏。This is not an official OpenAI project."
+
+[lib]
+proc-macro = true

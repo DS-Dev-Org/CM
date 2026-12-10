@@ -6,7 +6,6 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use cm_abi::v2;
-use serde::Deserialize;
 use serde::Serialize;
 
 use crate::LoadError;
@@ -18,74 +17,9 @@ use crate::loader::Kind;
 use crate::loader::Manifest;
 use crate::loader::Preflighted;
 
-const IDENTITY: &str = include_str!(env!("CM_HOST_IDENTITY_JSON"));
+pub use crate::host::HostIdentity;
+
 const DOMAIN: &str = "cm.runtime-plan.v1";
-
-pub fn embedded_build_id() -> Result<String, LoadError> {
-    let value: serde_json::Value = serde_json::from_str(IDENTITY)
-        .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
-    value["host_build_id"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| LoadError::input("host_identity", "", "host_build_id"))
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct HostIdentity {
-    pub build_id: String,
-    pub executable_sha256: String,
-    pub target: String,
-    pub api_version: String,
-    pub capabilities: Vec<String>,
-    pub abis: Vec<String>,
-    pub patch_map_sha256: Option<String>,
-    pub prepared_slots: Vec<String>,
-}
-
-impl HostIdentity {
-    pub(crate) fn read(executable: &Path) -> Result<Self, LoadError> {
-        let value: serde_json::Value = serde_json::from_str(IDENTITY)
-            .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
-        let executable_sha256 = loader::executable_hash(executable)
-            .map_err(|e| LoadError::input("host_identity", "", &e))?;
-        Self::from_record(&value, executable_sha256)
-    }
-
-    pub(crate) fn from_record(
-        value: &serde_json::Value,
-        executable_sha256: String,
-    ) -> Result<Self, LoadError> {
-        let field = |name: &str| -> Result<String, LoadError> {
-            value[name]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| LoadError::input("host_identity", "", name))
-        };
-        let mut capabilities: Vec<String> =
-            serde_json::from_value(value["capabilities"].clone())
-                .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
-        capabilities.sort();
-        // Pre-2.3 packages omitted this field; preserve their original lock identity.
-        let abis = match value.get("abis") {
-            Some(abis) => serde_json::from_value(abis.clone())
-                .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?,
-            None => vec!["1.0".into(), "2.0".into(), "2.1".into(), "2.2".into()],
-        };
-        let (patch_map_sha256, prepared_slots) =
-            crate::hooks::identity(value).map_err(|e| LoadError::input("host_identity", "", &e))?;
-        Ok(Self {
-            build_id: field("host_build_id")?,
-            executable_sha256,
-            target: loader::TARGET.into(),
-            api_version: field("host_api_version")?,
-            capabilities,
-            abis,
-            patch_map_sha256,
-            prepared_slots,
-        })
-    }
-}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ConfigIdentity {
