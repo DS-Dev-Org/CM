@@ -2,6 +2,8 @@
 
 每行登记一个例外。记录补丁名、上游文件路径、hunk 新文件的起始行，以及保留该改动的原因。没有文本 hunk 的文件改动使用行号 0。
 
+Cargo 生成的 `codex-rs/Cargo.lock` 可以用 `*` 登记指定补丁中的整个文件。
+
 | 补丁 | 文件 | 起始行 | 原因 |
 | --- | --- | --- | --- |
 | 0001-Connect-the-CM-host-hooks.patch | codex-rs/cli/Cargo.toml | 7 | 更新 Cargo 默认可执行文件名 |
@@ -11,3 +13,4 @@
 | 0002-Resolve-the-Windows-CODEX_HOME-drive-path.patch | codex-rs/utils/home-dir/Cargo.toml | 14 | Windows 目录句柄路径查询需要对应的 Windows API |
 | 0002-Resolve-the-Windows-CODEX_HOME-drive-path.patch | codex-rs/utils/home-dir/src/lib.rs | 43 | 处理 Windows 目录已打开时的 DOS 路径规范化失败，对应上游问题 #45871 |
 | 0002-Resolve-the-Windows-CODEX_HOME-drive-path.patch | codex-rs/utils/home-dir/src/lib.rs | 76 | 从已打开的目录句柄读取路径，并验证它所在的本地卷 |
+| 0004-Refresh-the-upstream-Cargo-lock.patch | codex-rs/Cargo.lock | * | Linux x64 托管作业使用 Cargo 生成的集成依赖锁 |

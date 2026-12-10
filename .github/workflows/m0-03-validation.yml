@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  CM_VALIDATION_SOURCE: cd2d18b7c3b71f756315453a745165cdd7def86d
+  CM_VALIDATION_SOURCE: d0094030283f3e8f8e75fe07c38801b806176557
 
 jobs:
   workspace:
@@ -45,18 +45,12 @@ jobs:
           test -z "$(git log --format=%H -- docs/plan openspec)"
           rustup toolchain install 1.95.0 --profile minimal
           cargo xtask upstream sync
-      - name: Resolve Codex dependencies and capture the lock
+      - name: Verify the integrated Cargo lock
         working-directory: target/upstream/codex/codex-rs
         run: |
           rustup show
-          cargo metadata --filter-platform x86_64-unknown-linux-gnu --format-version 1 > /dev/null
-          cp Cargo.lock "$RUNNER_TEMP/cm-integrated-Cargo.lock"
-      - name: Retain the generated integration lock
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: m0-03-integrated-lock
-          path: ${{ runner.temp }}/cm-integrated-Cargo.lock
-          if-no-files-found: error
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
+          git diff --exit-code -- Cargo.lock
       - name: Build the pinned Host binary
         working-directory: target/upstream/codex/codex-rs
         env:
