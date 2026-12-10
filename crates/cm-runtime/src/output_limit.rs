@@ -9,7 +9,6 @@ use serde_json::json;
 use crate::LoadError;
 use crate::NativeCall;
 use crate::RUNTIME;
-use crate::event;
 use crate::tool_policy::Context;
 use crate::tool_policy::NEXT_VIOLATION;
 use crate::tool_policy::PolicyError;
@@ -95,14 +94,9 @@ pub fn evaluate(
                     "thread_id": context.thread_id, "turn_id": context.turn_id,
                     "original_limit": original, "plan_sha256": registration.digest,
                 });
-                event("output-limit-enter", detail.clone());
                 let result = registration.limit(key, &input);
                 let observed_cancel = cancelled();
                 let (output, reported_cancel) = result.map_err(|error| {
-                    event(
-                        "output-limit-failed",
-                        json!({"context":detail,"error":error}),
-                    );
                     PolicyError::Failed(error.to_string())
                 })?;
                 if NEXT_VIOLATION.load(Ordering::Acquire) || (reported_cancel && !observed_cancel) {
@@ -112,17 +106,8 @@ pub fn evaluate(
                     )
                     .owner(&binding.owner, Some(&binding.local_id));
                     error.resource = Some(v21::CAPABILITY.into());
-                    event(
-                        "output-limit-failed",
-                        json!({"context":detail,"error":error}),
-                    );
                     return Err(PolicyError::Failed(error.to_string()));
                 }
-                event(
-                    "output-limit-exit",
-                    json!({"context": detail, "decision": output.decision,
-                        "limit": output.limit, "cancelled": observed_cancel}),
-                );
                 if observed_cancel {
                     return Err(PolicyError::Cancelled);
                 }
@@ -136,12 +121,6 @@ pub fn evaluate(
         if cancelled() {
             return Err(PolicyError::Cancelled);
         }
-        event(
-            "output-limit-decision",
-            json!({"call_id": context.call_id, "thread_id": context.thread_id,
-                "turn_id": context.turn_id, "tool": context.tool, "original_limit": original,
-                "limit": limit, "plan_sha256": registration.digest}),
-        );
         Ok(limit)
     })();
     if let Err(PolicyError::Failed(message)) = &result {

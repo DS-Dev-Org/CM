@@ -168,13 +168,8 @@ impl Continuation {
                 while !error.message.is_char_boundary(end) { end -= 1; }
                 error.message.truncate(end);
             }
-            event("runtime-next-finished", json!({"request": handle_json(request.handle()), "task": handle_json(task), "ok": result.is_ok()}));
             next.finish(result);
         });
-        event(
-            "runtime-next-consumed",
-            json!({"request": handle_json(request_handle), "task": handle_json(task)}),
-        );
         Ok(task)
     }
 }

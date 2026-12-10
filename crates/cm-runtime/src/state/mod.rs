@@ -1402,10 +1402,6 @@ pub(crate) fn acquire_runtime(
     }
     snapshot.revalidate()?;
     held.store.revalidate()?;
-    crate::event(
-        "state-lease",
-        json!({"shared":true, "process_lifetime":true, "persistent":snapshot.generation.state.is_some()}),
-    );
     Ok(Some(held))
 }
 

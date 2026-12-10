@@ -12,7 +12,6 @@ use libloading::os::windows::Library;
 use super::Preflighted;
 use super::snapshot_path;
 use crate::LoadError;
-use crate::event;
 
 #[repr(C)]
 struct ErrorStorage {
@@ -114,18 +113,6 @@ pub(crate) fn open(
     needed: &[String],
 ) -> Result<&'static Library, LoadError> {
     let path = snapshot_path(&snapshot);
-    event(
-        "preflighted",
-        serde_json::json!({
-            "id": manifest.id, "version": manifest.version,
-            "payload_sha256": manifest.payload_sha256,
-            "needed": needed, "load_path": path, "sealed": true,
-        }),
-    );
-    event(
-        "dlopen-start",
-        serde_json::json!({"id": manifest.id, "already_native_executed": true}),
-    );
     #[cfg(windows)]
     return snapshot
         .load(needed)
@@ -185,10 +172,6 @@ impl NativeMod {
                 "callbacks or dynamic declarations disagree with manifest",
             ));
         }
-        event(
-            "negotiated",
-            serde_json::json!({"abi_major": ABI_MAJOR, "abi_minor": ABI_MINOR}),
-        );
         let mut loaded = Self {
             api,
             userdata: ptr::null_mut(),
@@ -204,10 +187,6 @@ impl NativeMod {
         }
         if let Err(error) = result {
             if let Err(cleanup) = loaded.release() {
-                event(
-                    "release-failed",
-                    serde_json::json!(cleanup.owner(&manifest.id, None)),
-                );
             }
             return Err(error);
         }
@@ -253,7 +232,6 @@ impl NativeMod {
                 .release
                 .ok_or_else(|| LoadError::native("release", "missing release"))?;
             invoke("release", |error| unsafe { release(userdata, error) })?;
-            event("userdata-released", serde_json::json!({"count": 1}));
         }
         Ok(())
     }

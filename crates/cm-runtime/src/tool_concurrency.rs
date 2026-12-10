@@ -11,7 +11,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::runtime::{self, Contribution, Kind, Scope};
 use crate::sampling_budget::TurnScope;
-use crate::{LoadError, event};
+use crate::{LoadError};
 
 /// Inserted by Core before opening this actual turn's extension scope.
 pub struct RequestedLimit(pub Option<u32>);
@@ -324,7 +324,6 @@ pub struct Prepared {
 
 impl Prepared {
     pub async fn acquire(self, lease: &Lease) -> Result<(), LoadError> {
-        event("tool-concurrency-wait", self.detail.clone());
         let permit = match self.semaphore {
             Some(semaphore) => Some(
                 semaphore
@@ -346,7 +345,6 @@ impl Prepared {
             .as_str()
             .ok_or_else(|| error("missing invocation identity"))?;
         self.scope.retain_tool_lease(call_id, lease)?;
-        event("tool-concurrency-acquired", self.detail.clone());
         *slot = Some(Acquired {
             _permit: permit,
             _scope: self.scope,
@@ -368,7 +366,6 @@ struct Acquired {
 
 impl Drop for Acquired {
     fn drop(&mut self) {
-        event("tool-concurrency-released", self.detail.clone());
     }
 }
 

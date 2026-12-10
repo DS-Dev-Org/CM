@@ -62,7 +62,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
     let (expected, next) = match error.code.as_str() {
         "index_offline_missing" => (
             "the complete cached signed snapshot and every selected archive and proof",
-            "Restore the exact missing cached inputs or fetch and review them online, then preview again. Do not build locally.",
+            "Restore the exact missing cached inputs or fetch and review them online, then preview again.",
         ),
         "index_source" | "index_http" | "index_redirect" | "index_timeout" | "index_size" => (
             "an explicit bounded file source or the original HTTP(S) origin",
@@ -78,7 +78,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
         ),
         code if code.starts_with("index_") => (
             "an intact first-party signed record with unchanged release identity and matching precompiled bytes",
-            "Review the record and exact archive/proof hashes; obtain corrected official inputs and preview again. Do not build locally.",
+            "Review the record and exact archive/proof hashes; obtain corrected official inputs and preview again.",
         ),
         "hook_unsupported" => (
             "the exact Host's registered ABI-2 prepared eligibility policy slot",
@@ -114,7 +114,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
         ),
         _ => (
             "an intact precompiled package compatible with this Host, ABI and capabilities",
-            "Run cm-host-identity and cm doctor; compare the package and verified CI receipt. Do not build locally.",
+            "Run cm-host-identity and cm doctor; compare the package and verified CI receipt.",
         ),
     };
     json!({

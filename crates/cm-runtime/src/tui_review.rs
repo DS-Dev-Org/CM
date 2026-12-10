@@ -1,6 +1,6 @@
 //! The UI owns content and authorization; native code can only require review.
 use crate::runtime::{self, Kind, UiScope};
-use crate::{LoadError, event};
+use crate::{LoadError};
 use cm_abi::v22;
 use serde::{Deserialize, Serialize};
 
@@ -84,12 +84,6 @@ pub fn configured() -> bool {
 }
 
 pub fn panel_ready(actor: &str, review_id: u64) {
-    event(
-        "tui-review-ready",
-        serde_json::json!({
-            "actor": actor, "review_id": review_id,
-        }),
-    );
 }
 
 pub async fn request(scope: &UiScope, input: &ReviewInput) -> Result<(), LoadError> {
@@ -118,13 +112,6 @@ pub async fn request(scope: &UiScope, input: &ReviewInput) -> Result<(), LoadErr
             "UI provider must require review, never authorize submission",
         ));
     }
-    event(
-        "tui-review-required",
-        serde_json::json!({
-            "actor": input.actor, "review_id": input.review_id,
-            "content_sha256": input.content_sha256, "intent": input.intent,
-        }),
-    );
     Ok(())
 }
 

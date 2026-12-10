@@ -19,7 +19,7 @@ pub use continuation::Continuation;
 pub(crate) use continuation::services as continuation_services;
 
 use crate::loader::native;
-use crate::{LoadError, NativeCall, event};
+use crate::{LoadError, NativeCall};
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const CLEANUP_DEADLINE: Duration = Duration::from_secs(5);
@@ -316,10 +316,6 @@ pub(crate) fn new_instance(owner: &str) -> Result<Handle, LoadError> {
         scope.owner = handle;
     }
     tables.scopes += 1;
-    event(
-        "runtime-instance",
-        json!({"mod": owner, "instance": handle_json(handle)}),
-    );
     Ok(handle)
 }
 
@@ -412,7 +408,6 @@ pub(crate) fn install(
                 }
                 Job::Release(request) => {
                     // Release is never retried, even when the owner reports failure.
-                    event("runtime-request-released", json!({"mod": request.module.owner, "request": handle_json(request.handle()), "ok": result.is_ok()}));
                     if let Ok(mut tables) = hub.tables.lock()
                         && tables.remove(hub.epoch, request.handle()).is_ok()
                     {
@@ -451,7 +446,6 @@ pub fn contributions() -> Result<Vec<Contribution>, LoadError> {
 }
 
 pub fn fail_registration(error: LoadError) {
-    event("runtime-registration-failed", json!(error));
     if let Ok(hub) = hub()
         && let Ok(mut tables) = hub.tables.lock()
     {
@@ -500,14 +494,6 @@ pub fn ordered_contributions(kind: Kind) -> Result<Vec<Contribution>, LoadError>
 }
 
 pub fn original_tool_event(call_id: &str, started: bool) {
-    event(
-        if started {
-            "runtime-original-tool-start"
-        } else {
-            "runtime-original-tool-end"
-        },
-        json!({"call_id": call_id, "target": "exec_command"}),
-    );
 }
 
 pub fn bind_level(level: &str, scope: &Result<Scope, LoadError>) -> Result<(), LoadError> {
@@ -706,7 +692,6 @@ impl RequestOwner {
                 {
                     tables.shutdown_error.get_or_insert(error.clone());
                 }
-                event("runtime-ui-failed", json!(error));
             }
         }
     }
@@ -781,11 +766,6 @@ impl Scope {
             },
             &parents,
         )?;
-        event(
-            "runtime-scope-open",
-            json!({"thread": thread_id, "turn": turn_id,
-            "members": members.values().copied().map(handle_json).collect::<Vec<_>>()}),
-        );
         Ok(Self(Arc::new(ScopeInner {
             registry,
             members,
@@ -870,10 +850,6 @@ impl Scope {
     }
 
     pub fn fail(&self, error: LoadError) {
-        event(
-            "runtime-scope-failed",
-            json!({"thread": self.0.thread_id, "turn": self.0.turn_id, "error": error}),
-        );
         if let Ok(mut errors) = self.0.errors.lock() {
             errors.push(error.clone());
         }
@@ -947,10 +923,6 @@ impl Scope {
                 tables.scopes -= 1;
             }
         }
-        event(
-            "runtime-scope-closed",
-            json!({"thread": self.0.thread_id, "turn": self.0.turn_id}),
-        );
         drop(tables);
         self.check()
     }
@@ -1069,10 +1041,6 @@ impl RequestData {
             if timeout {
                 self.latch(self.error("request timeout"));
             }
-            event(
-                "runtime-request-cancel",
-                json!({"mod": self.module.owner, "request": handle_json(self.handle()), "timeout": timeout}),
-            );
             if self
                 .module
                 .sender
@@ -1391,11 +1359,6 @@ fn dispatch_owned(
     }
     tables.requests += 1;
     drop(tables);
-    event(
-        "runtime-request",
-        json!({"mod": contribution.owner, "contribution": contribution.id, "resource": contribution.name,
-        "event_kind": event_kind, "request": handle_json(handle), "thread": owner.identity().0, "turn": owner.identity().1}),
-    );
     let job = Job::Dispatch(
         Arc::clone(&request),
         OwnedInput {
@@ -1553,11 +1516,6 @@ unsafe extern "C" fn complete(
         if child_pending && let Some(next) = &request.continuation {
             next.cancel();
         }
-        event(
-            "runtime-complete",
-            json!({"mod": request.module.owner, "request": handle_json(value.request),
-            "status": value.status, "quiescent": value.flags & v22::QUIESCENT != 0, "code": code}),
-        );
         request.wake();
         request.progress();
         if code == cm_abi::OK {

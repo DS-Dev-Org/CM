@@ -171,12 +171,6 @@ impl Serialize for LoadError {
 
 impl std::error::Error for LoadError {}
 
-struct Trace {
-    file: File,
-    sequence: u64,
-}
-
-static TRACE: OnceLock<Option<Mutex<Trace>>> = OnceLock::new();
 static STARTED: AtomicBool = AtomicBool::new(false);
 static RUNTIME: OnceLock<Result<Runtime, LoadError>> = OnceLock::new();
 
@@ -198,35 +192,6 @@ impl NativeCall {
 impl Drop for NativeCall {
     fn drop(&mut self) {
         IN_NATIVE.with(|flag| flag.set(false));
-    }
-}
-
-/// Record an embedded Core event in the active Host trace.
-pub fn event(kind: &str, detail: Value) {
-    if let Some(Some(trace)) = TRACE.get() {
-        match trace.lock() {
-            Ok(mut trace) => {
-                trace.sequence += 1;
-                #[cfg(not(windows))]
-                let os_thread = unsafe { libc::syscall(libc::SYS_gettid) };
-                #[cfg(windows)]
-                let os_thread = unsafe {
-                    unsafe extern "system" {
-                        #[link_name = "GetCurrentThreadId"]
-                        fn thread_id() -> u32;
-                    }
-                    thread_id()
-                };
-                let value = json!({
-                    "event": kind, "seq": trace.sequence, "detail": detail,
-                    "os_thread": os_thread,
-                });
-                if let Err(error) = writeln!(trace.file, "{value}") {
-                    eprintln!("CM trace write failed: {error}");
-                }
-            }
-            Err(_) => eprintln!("CM trace lock poisoned"),
-        }
     }
 }
 
@@ -298,10 +263,6 @@ pub fn initialize_tui_embedded() -> Result<(), LoadError> {
 
 pub fn confirm_tui_embedded() {
     if tui_embedded_required() {
-        event(
-            "backend-selected",
-            json!({"backend":"Embedded", "transport":"InProcess", "pid":std::process::id()}),
-        );
     }
 }
 
@@ -358,25 +319,7 @@ fn initialize_mode(
         ));
     }
     let result = (|| {
-        let trace = std::env::var_os("CM_NATIVE_TRACE")
-            .map(|path| {
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)
-                    .map(|file| Mutex::new(Trace { file, sequence: 0 }))
-                    .map_err(|e| LoadError::new("trace", false, &e.to_string()))
-            })
-            .transpose()?;
-        let _ = TRACE.set(trace);
         let prepared = prepare()?;
-        event(
-            "planned",
-            json!({
-                "plan_sha256": prepared.plan().sha256(), "plan": prepared.plan(),
-                "already_native_executed": false,
-            }),
-        );
         prepared.validate_backend()?;
         if prepared.plan().phases.contains_key("submit_review") && !tui_embedded_required() {
             return Err(LoadError::new(
@@ -401,13 +344,6 @@ fn initialize_mode(
         let (plan, modules, config) = prepared.commit()?;
         let _call = NativeCall::enter().map_err(|e| LoadError::new("startup", false, &e))?;
         let registration = RegistrationSet::load(plan, modules, config)?;
-        event(
-            "ready",
-            json!({
-                "mod_count": registration.len(), "immutable": true,
-                "plan_sha256": registration.digest, "plan": registration.plan,
-            }),
-        );
         Ok(Runtime {
             stopping: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -420,7 +356,6 @@ fn initialize_mode(
         })
     })();
     if let Err(error) = &result {
-        event("startup-failed", json!(error));
     }
     let failure = result.as_ref().err().cloned();
     let _ = RUNTIME.set(result);
@@ -435,7 +370,6 @@ fn shutdown() -> Result<(), LoadError> {
         return Ok(());
     };
     runtime.stopping.store(true, Ordering::Release);
-    event("stopping-requested", json!({}));
     let runtime_cleanup = crate::runtime::shutdown();
     let _call = NativeCall::enter().map_err(|e| LoadError::native("shutdown", &e))?;
     let mut state = runtime
@@ -446,7 +380,6 @@ fn shutdown() -> Result<(), LoadError> {
         return Ok(());
     }
     state.stopping = true;
-    event("stopping", json!({"active_tools": state.active_tools}));
     while state.active_tools != 0 {
         state = runtime
             .drained
@@ -457,10 +390,6 @@ fn shutdown() -> Result<(), LoadError> {
         registration.release()?;
     }
     runtime_cleanup?;
-    event(
-        "stopped",
-        json!({"active_tools": 0, "libraries_unloaded": 0}),
-    );
     Ok(())
 }
 

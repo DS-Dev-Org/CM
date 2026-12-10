@@ -18,7 +18,6 @@ use super::Preflighted;
 use super::native;
 use super::native::NativeMod;
 use crate::LoadError;
-use crate::event;
 use crate::runtime_plan::RuntimePlan;
 
 enum Module {
@@ -58,10 +57,6 @@ impl RegistrationSet {
             let owner = prepared.manifest.id.clone();
             let config = Box::leak(config.remove(&owner).unwrap_or_default().into_boxed_slice());
             let hooks = prepared.manifest.hooks();
-            event(
-                "init-start",
-                json!({"mod": owner, "plan_sha256": staged.digest}),
-            );
             let loaded = if prepared.manifest.abi_major == 1 {
                 NativeMod::load(prepared).map(Module::Legacy)
             } else {
@@ -74,7 +69,6 @@ impl RegistrationSet {
                     let error =
                         crate::runtime_plan::resource_error(error.owner(&owner, None), &hooks);
                     if let Err(cleanup) = staged.release() {
-                        event("release-failed", json!(cleanup));
                     }
                     return Err(error);
                 }
@@ -98,23 +92,11 @@ impl RegistrationSet {
                     &staged.plan.mods[&owner].contributions,
                 );
                 if let Err(cleanup) = staged.release() {
-                    event("release-failed", json!(cleanup));
                 }
                 return Err(error);
             }
-            event(
-                "init-complete",
-                json!({"mod": owner, "plan_sha256": staged.digest}),
-            );
         }
         crate::runtime::order_contributions(&staged.plan)?;
-        event(
-            "registration-commit",
-            json!({
-                "mod_count": staged.modules.len(), "plan_sha256": staged.digest,
-                "initialization_order": staged.plan.initialization_order,
-            }),
-        );
         Ok(staged)
     }
 
@@ -171,7 +153,6 @@ impl RegistrationSet {
     pub(crate) fn release(&mut self) -> Result<(), LoadError> {
         let mut first = None;
         for (owner, module) in self.modules.iter_mut().rev() {
-            event("release-start", json!({"mod": owner}));
             let result = match module {
                 Module::Legacy(module) => module.release(),
                 Module::Composition(module) => module.release(),
@@ -181,12 +162,10 @@ impl RegistrationSet {
                     error.owner(owner, None),
                     &self.plan.mods[owner.as_str()].contributions,
                 );
-                event("release-failed", json!(error));
                 if first.is_none() {
                     first = Some(error);
                 }
             }
-            event("release-complete", json!({"mod": owner}));
         }
         first.map_or(Ok(()), Err)
     }
@@ -611,10 +590,6 @@ impl CompositionMod {
                 "undeclared actual contribution",
             ));
         }
-        event(
-            "negotiated",
-            json!({"mod": manifest.id, "abi_major": 2, "abi_minor": manifest.abi_minor}),
-        );
         // Exposed snapshots stay pinned even if native code violates the borrow contract.
         let resources = Box::leak(resources.into_boxed_slice());
         let views: Vec<_> = resources
@@ -657,13 +632,6 @@ impl CompositionMod {
         }
         if let Err(error) = result {
             if let Err(cleanup) = loaded.release() {
-                event(
-                    "release-failed",
-                    json!(crate::runtime_plan::resource_error(
-                        cleanup.owner(&manifest.id, None),
-                        &manifest.hooks(),
-                    )),
-                );
             }
             return Err(error);
         }
@@ -678,7 +646,6 @@ impl CompositionMod {
             )
         {
             if let Err(cleanup) = loaded.release() {
-                event("release-failed", json!(cleanup));
             }
             return Err(error);
         }
@@ -786,7 +753,6 @@ impl CompositionMod {
                 .release
                 .ok_or_else(|| LoadError::native("release", "missing v2 release"))?;
             native::invoke("release", |error| unsafe { release(userdata, error) })?;
-            event("userdata-released", json!({"mod": self.owner, "count": 1}));
         }
         Ok(())
     }

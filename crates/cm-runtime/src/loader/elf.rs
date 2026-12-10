@@ -194,7 +194,7 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
             5 | 10 => return Err("duplicate ELF string-table declaration".into()),
             15 | 29 | 0x7fff_fffd | 0x7fff_ffff | 0x6fff_fefb | 0x6fff_fefc => {
                 return Err(
-                    "P02 rejects RPATH/RUNPATH, filters and native audit resolution".into(),
+                    "RPATH/RUNPATH, filters and native audit resolution are unsupported".into(),
                 );
             }
             _ => {}

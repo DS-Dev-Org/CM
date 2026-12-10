@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::runtime::{self, Contribution, Kind, Scope};
-use crate::{LoadError, event};
+use crate::{LoadError};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -215,11 +215,6 @@ impl Gate {
             Ok(None) => json!({"charged":false}),
             Err(error) => json!({"charged":false, "error":error}),
         };
-        event(
-            "sampling-budget-admission",
-            json!({"thread":thread, "turn":turn, "turn_handle":turn_handle, "source":source,
-                "request_kind":request_kind, "mod":provider.owner, "detail":detail}),
-        );
         result.map(|_| ())
     }
 }

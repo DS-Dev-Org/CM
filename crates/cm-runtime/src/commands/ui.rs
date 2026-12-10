@@ -146,10 +146,6 @@ impl UiOwner {
             .take()
             .ok_or_else(|| error("UI completion already consumed"))?;
         queue.pending = None;
-        crate::event(
-            "tui-command-applied",
-            json!({"id": completion.id, "ok": result.is_ok()}),
-        );
         result
     }
 }

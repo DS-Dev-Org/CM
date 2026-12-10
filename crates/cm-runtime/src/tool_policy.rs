@@ -17,7 +17,6 @@ use crate::LoadError;
 use crate::NativeCall;
 use crate::RUNTIME;
 use crate::Runtime;
-use crate::event;
 use crate::loader::Kind;
 use crate::loader::registration::RegistrationSet;
 
@@ -43,7 +42,6 @@ pub struct ToolDecision {
 
 impl ToolDecision {
     pub fn record(&self, kind: &str) {
-        event(kind, self.detail.clone());
     }
 }
 
@@ -136,16 +134,6 @@ impl Dispatch<'_> {
 
     fn trace(&self, event_name: &str, key: &str, extra: Value) {
         let binding = &self.registration.bindings[key];
-        event(
-            event_name,
-            json!({
-                "plan_sha256": self.registration.digest,
-                "mod": binding.owner, "contribution": binding.local_id, "phase": binding.kind,
-                "call_id": self.detail["call_id"], "thread_id": self.detail["thread_id"],
-                "turn_id": self.detail["turn_id"], "original_parallel": self.input.original_parallel,
-                "extra": extra,
-            }),
-        );
     }
 
     fn callback(&mut self, key: &str, token: u64) -> u32 {
@@ -333,16 +321,8 @@ impl Dispatch<'_> {
 
     fn finish(self) -> Result<u32, PolicyError> {
         if let Some(error) = self.fatal {
-            event(
-                "policy-failed",
-                json!({"call_id": self.detail["call_id"], "error": error}),
-            );
             Err(PolicyError::Failed(error.to_string()))
         } else if self.cancelled_seen {
-            event(
-                "policy-cancelled",
-                json!({"call_id": self.detail["call_id"], "boundary": "callback-chain"}),
-            );
             Err(PolicyError::Cancelled)
         } else {
             Ok(u32::from(self.force_serial))
@@ -379,10 +359,6 @@ pub(crate) unsafe extern "C" fn next(
         let pointer = DISPATCH.with(Cell::get);
         if pointer.is_null() {
             NEXT_VIOLATION.store(true, Ordering::Release);
-            event(
-                "next-rejected",
-                json!({"token": token, "reason": "no active dispatch on this OS thread"}),
-            );
             return cm_abi::FAILED;
         }
         // The scope guard installs this pointer only during synchronous callback execution.
@@ -497,7 +473,6 @@ pub fn evaluate(
         "guard": if supports_parallel { "read" } else { "write" },
         "mod_loaded": registration.len() != 0, "plan_sha256": registration.digest,
     }).as_object().unwrap().clone());
-    event("policy-decision", detail.clone());
     state.active_tools += 1;
     Ok(ToolDecision {
         supports_parallel,
