@@ -126,13 +126,15 @@ class IdentityTests(unittest.TestCase):
         targets = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-pc-windows-msvc")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            pin = {"patches": [], "overlay": {}, "runtime_slots": "runtime-slots.json",
+            pin = {"patches": [], "patched_paths": [], "overlay": {}, "runtime_slots": "runtime-slots.json",
                    "target_overlay": {target: {target + ".json": "cm/policy.json"} for target in targets},
                    "official_asset": {"sha256": "readonly-fixture"}, "official_assets": {}}
             slot = {"targets": list(targets), "backend": "prepared_slots"}
             pin_path, slot_path = (root / host.ADAPTER / name for name in ("source.json", "runtime-slots.json"))
             host.write(pin_path, pin)
             host.write(slot_path, slot)
+            for name in ("windows-arm64-cli-tests.patch", "windows-arm64-cli.patch"):
+                (pin_path.parent / name).write_text("platform patch fixture\n", encoding="utf-8")
             for target in targets:
                 (root / (target + ".json")).write_text("original policy")
             with patch.object(host, "cm_manifest", side_effect=lambda _: host.manifest(root)):
