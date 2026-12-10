@@ -57,7 +57,9 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: 0
           CARGO_PROFILE_DEV_INCREMENTAL: false
-        run: cargo build --locked -p codex-cli --bin cm
+        run: |
+          cargo build --locked --config 'profile.dev.package.sha2.opt-level=3' -p codex-cli --bin cm
+          stat -c 'Host executable size %s bytes' target/debug/cm
       - name: Fetch the same upstream release and verify its asset
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,7 +95,7 @@ jobs:
           assert data.count('"command":"list"') == 1
           source.write_text(data.replace('"command":"list"', '"command":"rebuild-probe"'), encoding="utf-8")
           PY
-          (cd target/upstream/codex/codex-rs && cargo build --locked -p codex-cli --bin cm)
+          (cd target/upstream/codex/codex-rs && cargo build --locked --config 'profile.dev.package.sha2.opt-level=3' -p codex-cli --bin cm)
           python3 - <<'PY'
           import json, os, subprocess, tempfile
           from pathlib import Path
