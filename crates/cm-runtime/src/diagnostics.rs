@@ -127,9 +127,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
         "graph": optional(&error.graph),
         "native_status": error.native_status,
         "message": "CM operation rejected; raw error text is omitted from public diagnostics.",
-        "reason": if error.native_status == Some(cm_abi::PANICKED) {
-            "native_reported_panic"
-        } else if error.already_native_executed { "native_failure" } else { "input_rejected" },
+        "reason": if error.already_native_executed { "native_failure" } else { "input_rejected" },
         "expected": expected,
         "actual": {"stage": identifier(&error.stage), "code": identifier(&error.code),
             "native_executed": error.already_native_executed},
@@ -205,7 +203,6 @@ mod tests {
         let mut failure = LoadError::input("manifest_contract", "example-tool", secret);
         failure.resource = Some(format!("https://user:{secret}@invalid/\u{1b}[2J"));
         failure.already_native_executed = true;
-        failure.native_status = Some(cm_abi::PANICKED);
         failure.contribution = Some("example-tool::greet".into());
         failure.related_contributions = vec![
             "example-tool::greet".into(),
@@ -217,7 +214,7 @@ mod tests {
         assert_eq!(diagnostic["code"], "manifest_contract");
         assert_eq!(diagnostic["mod_id"], "example-tool");
         assert_eq!(diagnostic["already_native_executed"], true);
-        assert_eq!(diagnostic["reason"], "native_reported_panic");
+        assert_eq!(diagnostic["reason"], "native_failure");
         assert_eq!(diagnostic["contribution"], "example-tool::greet");
         assert_eq!(
             diagnostic["related_contributions"],

@@ -24,7 +24,6 @@ pub struct HostIdentity {
     pub capabilities: Vec<String>,
     pub abis: Vec<String>,
     pub patch_map_sha256: Option<String>,
-    pub prepared_slots: Vec<String>,
 }
 
 impl HostIdentity {
@@ -42,14 +41,25 @@ impl HostIdentity {
             serde_json::from_value(value["capabilities"].clone())
                 .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
         capabilities.sort();
-        // Pre-2.3 packages omitted this field. It is part of their lock identity.
-        let abis = match value.get("abis") {
-            Some(abis) => serde_json::from_value(abis.clone())
-                .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?,
-            None => vec!["1.0".into(), "2.0".into(), "2.1".into(), "2.2".into()],
-        };
-        let (patch_map_sha256, prepared_slots) = crate::hooks::identity(value)
-            .map_err(|error| LoadError::input("host_identity", "", &error))?;
+        let abis: Vec<String> = serde_json::from_value(value["abis"].clone())
+            .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
+        let patch_map_sha256: Option<String> =
+            serde_json::from_value(value["patch_map_sha256"].clone())
+                .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
+        if patch_map_sha256
+            .as_deref()
+            .is_some_and(|sha| !loader::digest(sha))
+            || value.get("patch_map").is_some_and(|map| {
+                patch_map_sha256.as_deref()
+                    != Some(loader::hash(&crate::config::json_bytes(map)).as_str())
+            })
+        {
+            return Err(LoadError::input(
+                "host_identity",
+                "",
+                "invalid patch map digest",
+            ));
+        }
         Ok(Self {
             build_id: field("host_build_id")?,
             executable_sha256,
@@ -58,7 +68,6 @@ impl HostIdentity {
             capabilities,
             abis,
             patch_map_sha256,
-            prepared_slots,
         })
     }
 

@@ -104,13 +104,6 @@ fn text(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 
-fn ci_request_id(value: &str) -> bool {
-    text(value, 128)
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
 fn timestamp(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() != 20
@@ -955,294 +948,20 @@ async fn stage(
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Consumer {
-    run_id: u64,
-    attempt: u64,
-    job_id: u64,
-    source_sha: String,
-    worker_sha: String,
-    image_os: String,
-    image_version: String,
-    report: Reference,
-    audit: Reference,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Conditions {
-    backend: String,
-    target: String,
-    cpu: String,
-    #[serde(default)]
-    glibc_version: String,
-    #[serde(default)]
-    windows_version: Option<String>,
-    mods: BTreeMap<String, String>,
-    config_sha256: Option<String>,
-    state_contracts_sha256: String,
-    exclusions: Vec<String>,
-}
-
-impl Conditions {
-    fn system_version(&self) -> Option<&str> {
-        match self.target.as_str() {
-            "x86_64-pc-windows-msvc" | "aarch64-pc-windows-msvc"
-                if self.glibc_version.is_empty() =>
-            {
-                let version = self.windows_version.as_deref()?;
-                crate::manifest::windows_version(version)?;
-                Some(version)
-            }
-            "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu"
-                if self.windows_version.is_none() =>
-            {
-                crate::manifest::system_version(&self.glibc_version)?;
-                Some(&self.glibc_version)
-            }
-            _ => None,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ArtifactOrigin {
-    id: u64,
-    name: String,
-    digest: String,
-    size_in_bytes: u64,
-}
-
-impl ArtifactOrigin {
-    fn valid(&self) -> bool {
-        self.id > 0
-            && text(&self.name, 256)
-            && self.size_in_bytes > 0
-            && self
-                .digest
-                .strip_prefix("sha256:")
-                .is_some_and(loader::digest)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProductionOrigin {
-    source_sha: String,
-    workflow_sha: String,
-    run_id: u64,
-    run_attempt: u64,
-    request_id: String,
-    job: String,
-    job_id: u64,
-    product_artifact: ArtifactOrigin,
-    input_artifact: ArtifactOrigin,
-}
-
-impl ProductionOrigin {
-    fn valid(&self) -> bool {
-        [&self.source_sha, &self.workflow_sha].iter().all(|v| {
-            v.len() == 40
-                && v.bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        }) && self.run_id > 0
-            && self.run_attempt > 0
-            && self.job_id > 0
-            && ci_request_id(&self.request_id)
-            && matches!(
-                (loader::CPU, self.job.as_str()),
-                (
-                    "x86-64",
-                    "build-read / linux-x64" | "build-write / linux-x64"
-                ) | (
-                    "armv8-a",
-                    "build-read / linux-arm64" | "build-write / linux-arm64"
-                )
-            )
-            && self.product_artifact.valid()
-            && self.input_artifact.valid()
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Qualification {
-    schema_version: u32,
-    domain: String,
-    source: provenance::Source,
-    signer: provenance::Signer,
-    policy_sha256: String,
-    record_sha256: String,
-    host: runtime_plan::HostIdentity,
-    abi_major: u16,
-    abi_minor_min: u16,
-    capabilities: Vec<String>,
-    support_level: String,
-    maturity: String,
-    consumer: Consumer,
-    production_origin: ProductionOrigin,
-    conditions: Conditions,
-}
-
-fn qualification_host(host: &runtime_plan::HostIdentity) -> bool {
-    host.build_id
-        .strip_prefix("sha256:")
-        .is_some_and(loader::digest)
-        && loader::digest(&host.executable_sha256)
-        && host.target == loader::TARGET
-        && text(&host.api_version, 128)
-        && semver::Version::parse(&host.api_version).is_ok()
-        && host.capabilities.len() <= 128
-        && host
-            .capabilities
-            .iter()
-            .all(|v| loader::identifier(v) && v.len() <= 128)
-        && host.capabilities.iter().collect::<BTreeSet<_>>().len() == host.capabilities.len()
-        && host.abis.len() <= 8
-        && host.abis.iter().all(|v| {
-            text(v, 16)
-                && v.split_once('.').is_some_and(|(major, minor)| {
-                    major.parse::<u16>().is_ok() && minor.parse::<u16>().is_ok()
-                })
-        })
-        && host.abis.iter().collect::<BTreeSet<_>>().len() == host.abis.len()
-        && host
-            .patch_map_sha256
-            .as_ref()
-            .is_none_or(|v| loader::digest(v))
-        && host.prepared_slots.len() <= 32
-        && host
-            .prepared_slots
-            .iter()
-            .all(|v| loader::identifier(v) && v.len() <= 128)
-        && host.prepared_slots.iter().collect::<BTreeSet<_>>().len() == host.prepared_slots.len()
-}
-
-async fn support(
-    cache: &mut Cache,
-    transport: &mut impl Transport,
-    record: &Record,
-    prepared: &runtime_plan::PreparedPlan,
-    offline: bool,
-) -> Result<Value, LoadError> {
-    let Some(evidence) = &record.qualification else {
-        return Ok(
-            json!({"origin_verified":true,"declared_compatible":true,"platform_verified":false,
-            "reason":"qualification_missing"}),
-        );
-    };
-    cache
-        .artifact(transport, &evidence.statement, "json", 512 * 1024, offline)
-        .await?;
-    cache
-        .artifact(transport, &evidence.bundle, "jsonl", PROOF_LIMIT, offline)
-        .await?;
-    let bytes = cache.read(&evidence.statement.sha256, "json", 512 * 1024)?;
-    let bundle = cache.read(&evidence.bundle.sha256, "jsonl", PROOF_LIMIT)?;
-    let qualification: Qualification = parse(&bytes, 512 * 1024)?;
-    cache.pins.push(provenance::verify_index_statement(
-        &bytes,
-        &bundle,
-        &qualification.domain,
-        &qualification.source,
-        &qualification.signer,
-        &qualification.policy_sha256,
-    )?);
-    let consumer = &qualification.consumer;
-    if qualification.schema_version != 1
-        || qualification.domain != "cm.index-qualification.v1"
-        || !qualification_host(&qualification.host)
-        || qualification.record_sha256 != record.subject()
-        || qualification.abi_major != record.declarations.compat.abi_major
-        || qualification.abi_minor_min != record.declarations.compat.abi_minor_min
-        || qualification.capabilities != record.declarations.compat.required_capabilities
-        || !matches!(
-            qualification.support_level.as_str(),
-            "sdk" | "exact_host" | "prepared_slot"
-        )
-        || !matches!(qualification.maturity.as_str(), "stable" | "experimental")
-        || (qualification.abi_major == 2
-            && qualification.abi_minor_min == 3
-            && qualification.maturity != "experimental")
-        || consumer.run_id == 0
-        || consumer.attempt == 0
-        || consumer.job_id == 0
-        || consumer.run_id != qualification.signer.run_id
-        || consumer.attempt != qualification.signer.attempt
-        || consumer.source_sha != qualification.source.sha
-        || consumer.worker_sha != qualification.signer.workflow_sha
-        || !matches!(
-            (loader::TARGET, consumer.image_os.as_str()),
-            ("x86_64-unknown-linux-gnu", "ubuntu24")
-                | ("aarch64-unknown-linux-gnu", "ubuntu24-arm64")
-                | ("aarch64-pc-windows-msvc", "win11-vs2026-arm64")
-                | ("x86_64-pc-windows-msvc", "win25")
-        )
-        || !text(&consumer.image_version, 64)
-        || !consumer.report.valid(16 * 1024 * 1024)
-        || !consumer.audit.valid(16 * 1024 * 1024)
-        || !qualification.production_origin.valid()
-        || qualification.support_level
-            != match &record.declarations.kind {
-                crate::manifest::ModKind::Sdk => "sdk",
-                crate::manifest::ModKind::ExactHost => "exact_host",
-                crate::manifest::ModKind::AdvancedHook => "prepared_slot",
-            }
-        || qualification.conditions.backend != "Embedded"
-        || qualification.conditions.target != loader::TARGET
-        || qualification.conditions.cpu != loader::CPU
-        || qualification.conditions.system_version().is_none()
-        || qualification.conditions.mods.len() > 32
-        || qualification
-            .conditions
-            .mods
-            .iter()
-            .any(|(id, sha)| !loader::identifier(id) || !loader::digest(sha))
-        || qualification
-            .conditions
-            .config_sha256
-            .as_ref()
-            .is_some_and(|sha| !loader::digest(sha))
-        || !loader::digest(&qualification.conditions.state_contracts_sha256)
-        || qualification.conditions.exclusions.len() > 32
-        || qualification
-            .conditions
-            .exclusions
-            .iter()
-            .any(|v| !loader::identifier(v) || v.len() > 128)
-    {
+fn support(record: &Record) -> Result<Value, LoadError> {
+    if record.qualification.is_some() {
         return Err(reject(
             record,
             "index_qualification",
-            "invalid mandatory qualification evidence",
+            "qualification requires an active mod ABI",
         ));
     }
-    let plan = prepared.plan();
-    let state = loader::hash(&profile::canonical(prepared.state_contracts()));
-    #[cfg(not(windows))]
-    let system = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
-        .to_str()
-        .map_err(|_| failure("index_qualification", "cannot identify glibc"))?
-        .to_owned();
-    #[cfg(windows)]
-    let system =
-        loader::windows_system_version().map_err(|e| failure("index_qualification", &e))?;
-    let exact = qualification.host == plan.host
-        && qualification.conditions.system_version() == Some(system.as_str())
-        && qualification.conditions.mods == plan.candidate_contents
-        && qualification.conditions.config_sha256 == plan.config.sha256
-        && qualification.conditions.state_contracts_sha256 == state;
-    Ok(
-        json!({"origin_verified":true,"declared_compatible":true,"platform_verified":exact,
-        "reason":if exact {"exact_qualification"} else {"qualification_conditions_differ"},
-        "qualification_sha256":evidence.statement.sha256,"support_level":qualification.support_level,
-        "maturity":qualification.maturity,"exclusions":qualification.conditions.exclusions,
-        "consumer":{"run_id":consumer.run_id,"attempt":consumer.attempt,"job_id":consumer.job_id,
-            "report_sha256":consumer.report.sha256,"audit_sha256":consumer.audit.sha256,
-            "image_os":consumer.image_os,"image_version":consumer.image_version}}),
-    )
+    Ok(json!({
+        "origin_verified": true,
+        "declared_compatible": true,
+        "platform_verified": false,
+        "reason": "qualification_missing",
+    }))
 }
 
 pub async fn run(
@@ -1317,12 +1036,7 @@ pub async fn run(
     let lock_sha256 = loader::hash(&mod_lock::canonical(prepared.plan()));
     let mut labels = BTreeMap::new();
     for record in &records {
-        labels.insert(
-            record.id.clone(),
-            support(&mut cache, transport, record, &prepared, offline)
-                .await
-                .map_err(|error| record_error(record, error))?,
-        );
+        labels.insert(record.id.clone(), support(record)?);
     }
     cache.revalidate()?;
     host_pin.revalidate()?;
@@ -1442,50 +1156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn production_request_ids_match_worker_ascii_contract() {
-        for value in ["cm-mp01-lx01-20261108T170615Z-1739473d", "A_1.z-2", "._-"] {
-            assert!(ci_request_id(value), "{value:?}");
-        }
-        assert!(ci_request_id(&"x".repeat(128)));
-        for value in [
-            "",
-            "a/b",
-            "a\\b",
-            "a:b",
-            "a+b",
-            "white space",
-            "é",
-            "line\nbreak",
-        ] {
-            assert!(!ci_request_id(value), "{value:?}");
-        }
-        assert!(!ci_request_id(&"x".repeat(129)));
-        assert!(!loader::identifier("A_1.z-2"));
-    }
-
-    #[test]
-    fn qualification_host_claims_reject_unbounded_or_repeated_identities() {
-        let mut host = runtime_plan::HostIdentity {
-            build_id: format!("sha256:{}", "a".repeat(64)),
-            executable_sha256: "b".repeat(64),
-            target: loader::TARGET.into(),
-            api_version: "0.8.0".into(),
-            capabilities: vec!["state.files.v1".into()],
-            abis: vec!["2.2".into()],
-            patch_map_sha256: None,
-            prepared_slots: vec![],
-        };
-        assert!(qualification_host(&host));
-        host.capabilities.push("state.files.v1".into());
-        assert!(!qualification_host(&host));
-        host.capabilities.pop();
-        host.abis = vec!["2.2".into(); 9];
-        assert!(!qualification_host(&host));
-        host.abis = vec!["2.2.extra".into()];
-        assert!(!qualification_host(&host));
-    }
-
-    #[test]
     fn untrusted_json_and_transport_paths_are_closed() {
         for path in [
             "../a",
@@ -1532,25 +1202,6 @@ mod native_policy_tests {
     use super::*;
 
     #[test]
-    fn qualification_system_versions_are_target_bound() {
-        let mut conditions: Conditions = serde_json::from_value(json!({
-            "backend":"native", "target":"aarch64-pc-windows-msvc", "cpu":"armv8-a",
-            "windows_version":"10.0.26100", "mods":{}, "config_sha256":null,
-            "state_contracts_sha256":"a".repeat(64), "exclusions":[]
-        }))
-        .unwrap();
-        assert_eq!(conditions.system_version(), Some("10.0.26100"));
-        conditions.glibc_version = "2.39".into();
-        assert!(conditions.system_version().is_none());
-        conditions.target = "aarch64-unknown-linux-gnu".into();
-        assert!(conditions.system_version().is_none());
-        conditions.windows_version = None;
-        assert_eq!(conditions.system_version(), Some("2.39"));
-        conditions.target = "unknown".into();
-        assert!(conditions.system_version().is_none());
-    }
-
-    #[test]
     fn declarations_bind_the_cpu_to_its_declared_target() {
         let mut declaration: Declaration = serde_json::from_value(json!({
             "kind": "sdk",
@@ -1576,24 +1227,5 @@ mod native_policy_tests {
         }
         declaration.binary.target = "unknown-target".into();
         assert!(!declaration.valid());
-    }
-
-    #[test]
-    fn production_origin_rejects_a_foreign_native_build_job() {
-        let artifact = json!({"id": 1, "name": "fixture", "size_in_bytes": 1,
-            "digest": format!("sha256:{}", "a".repeat(64))});
-        let mut origin: ProductionOrigin = serde_json::from_value(json!({
-            "source_sha": "a".repeat(40), "workflow_sha": "b".repeat(40),
-            "run_id": 1, "run_attempt": 1, "request_id": "native-policy-fixture",
-            "job": "unknown", "job_id": 1, "product_artifact": artifact, "input_artifact": artifact
-        }))
-        .unwrap();
-        assert!(!origin.valid());
-        for (platform, cpu) in [("linux-x64", "x86-64"), ("linux-arm64", "armv8-a")] {
-            for mode in ["read", "write"] {
-                origin.job = format!("build-{mode} / {platform}");
-                assert_eq!(origin.valid(), loader::CPU == cpu);
-            }
-        }
     }
 }

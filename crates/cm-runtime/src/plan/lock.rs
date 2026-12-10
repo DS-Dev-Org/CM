@@ -191,12 +191,12 @@ mod tests {
         #[cfg(windows)]
         crate::profile::Directory::create_home(&home).unwrap();
         let selected = home.join("cm-runtime.toml");
-        std::fs::write(&selected, "format_version = 1\nenabled = []\n").unwrap();
+        std::fs::write(&selected, "format_version = 2\nenabled = []\n").unwrap();
         let prepared = crate::runtime_plan::prepare(&home).unwrap();
         write(&home, &prepared).unwrap();
         let original = std::fs::read(home.join("mod.lock")).unwrap();
         check(&home, prepared.plan()).unwrap();
-        std::fs::write(&selected, "format_version = 1\nenabled = []\n# drift\n").unwrap();
+        std::fs::write(&selected, "format_version = 2\nenabled = []\n# drift\n").unwrap();
         assert!(write(&home, &prepared).is_err());
         assert_eq!(std::fs::read(home.join("mod.lock")).unwrap(), original);
         assert!(std::fs::read_dir(&home).unwrap().all(|entry| {

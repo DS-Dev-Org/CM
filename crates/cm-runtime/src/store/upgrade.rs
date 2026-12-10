@@ -286,7 +286,7 @@ pub fn run(
                 continue;
             }
             let path = object_path(home, &digest);
-            let snapshot = loader::installation_snapshot(&path)?;
+            let snapshot = loader::stored_snapshot(&path)?;
             if snapshot.id != id || snapshot.sha256 != digest {
                 return Err(LoadError::input(
                     "input_drift",

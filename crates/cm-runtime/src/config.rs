@@ -379,19 +379,8 @@ impl Selection {
         let text = std::str::from_utf8(bytes).map_err(|_| "selection: invalid UTF-8")?;
         let value: toml::Value = toml::from_str(text).map_err(|_| "selection: invalid TOML")?;
         convert(&value, 0)?;
-        if value
-            .get("format_version")
-            .and_then(toml::Value::as_integer)
-            == Some(1)
-            && value.as_table().is_some_and(|t| {
-                t.keys()
-                    .any(|k| !["format_version", "enabled"].contains(&k.as_str()))
-            })
-        {
-            return Err("selection: format 1 only supports enabled".into());
-        }
         let selection: Self = value.try_into().map_err(|_| "selection: invalid fields")?;
-        if ![1, 2].contains(&selection.format_version) {
+        if selection.format_version != 2 {
             return Err("selection.format_version: unsupported".into());
         }
         Ok(selection)
@@ -401,7 +390,6 @@ impl Selection {
         &self,
         options: &Options,
         manifests: &BTreeMap<String, loader::Manifest>,
-        original: &[u8],
         retain_uninstalled: bool,
     ) -> Result<Resolution, crate::LoadError> {
         for id in self
@@ -467,18 +455,6 @@ impl Selection {
             }
             merge(cli.entry(owner.clone()).or_insert_with(|| json!({})), value);
         }
-        let legacy = if self.format_version == 1 || original.is_empty() {
-            original.to_vec()
-        } else {
-            let mut enabled = self.enabled.clone();
-            enabled.sort();
-            toml::to_string(&LegacySelection {
-                format_version: 1,
-                enabled,
-            })
-            .map_err(|_| failure("", "config: selection projection failed"))?
-            .into_bytes()
-        };
         let mut values = BTreeMap::new();
         let mut identities = BTreeMap::new();
         for (id, manifest) in manifests {
@@ -509,14 +485,7 @@ impl Selection {
                 if user.is_some() || selected.is_some() || parameters.is_some() {
                     return Err(failure(id, "config: Mod has no configuration contract"));
                 }
-                values.insert(
-                    id.clone(),
-                    if manifest.format_version < 3 {
-                        legacy.clone()
-                    } else {
-                        b"{}".to_vec()
-                    },
-                );
+                values.insert(id.clone(), b"{}".to_vec());
             }
         }
         Ok((values, identities))
@@ -540,33 +509,21 @@ value = "also-preserved"
         let manifests = BTreeMap::new();
         assert!(
             selection
-                .resolve(&Options::default(), &manifests, bytes, false)
+                .resolve(&Options::default(), &manifests, false)
                 .is_err()
         );
         let options = Options {
             profile: Some("review".into()),
             overrides: Vec::new(),
         };
-        let (values, identities) = selection
-            .resolve(&options, &manifests, bytes, true)
-            .unwrap();
+        let (values, identities) = selection.resolve(&options, &manifests, true).unwrap();
         assert!(values.is_empty() && identities.is_empty());
         let options = Options {
             overrides: vec!["removed.value=1".into()],
             ..Options::default()
         };
-        assert!(
-            selection
-                .resolve(&options, &manifests, bytes, true)
-                .is_err()
-        );
+        assert!(selection.resolve(&options, &manifests, true).is_err());
     }
-}
-
-#[derive(Serialize)]
-struct LegacySelection {
-    format_version: u32,
-    enabled: Vec<String>,
 }
 
 pub(crate) fn absent(enabled: Vec<String>) -> Selection {

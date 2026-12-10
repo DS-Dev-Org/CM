@@ -14,11 +14,6 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
-use cm_abi::ABI_MAJOR;
-use cm_abi::ABI_MINOR;
-use cm_abi::CAPABILITY;
-use cm_abi::CONTRIBUTION;
-use cm_abi::v2;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
@@ -34,10 +29,8 @@ pub(crate) use input::{
 };
 #[cfg(windows)]
 pub(crate) use input::{Information, information};
-pub(crate) mod native;
 #[cfg(windows)]
 mod pe;
-pub(crate) mod registration;
 #[cfg(windows)]
 mod windows;
 #[cfg(not(windows))]
@@ -48,7 +41,6 @@ pub(crate) use windows::Snapshot;
 pub(crate) const MAX_MANIFEST: u64 = 64 * 1024;
 pub(crate) const MAX_PAYLOAD: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_RESOURCE: u64 = 8 * 1024 * 1024;
-pub(crate) const MAX_CONTRIBUTIONS: usize = 128;
 #[cfg(all(not(windows), target_arch = "x86_64"))]
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 #[cfg(all(not(windows), target_arch = "aarch64"))]
@@ -65,64 +57,17 @@ pub(crate) const CPU: &str = "armv8-a";
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Kind {
-    Before,
-    Around,
-    Replacement,
-    After,
-    LegacyFilter,
     OutputLimit,
     Lifecycle,
     Tool,
     ContextSection,
     SamplingBudget,
-    SubmitReview,
     ToolConcurrency,
     ToolAround,
     ToolReplacement,
     ResponseStream,
     CliCommand,
     TuiCommand,
-}
-
-impl Kind {
-    pub(crate) fn abi(&self) -> u32 {
-        match self {
-            Self::Before => v2::BEFORE,
-            Self::Around => v2::AROUND,
-            Self::Replacement => v2::REPLACEMENT,
-            Self::After => v2::AFTER,
-            Self::LegacyFilter => 0,
-            Self::OutputLimit => 5,
-            Self::Lifecycle => cm_abi::v22::KIND_LIFECYCLE,
-            Self::Tool => cm_abi::v22::KIND_TOOL,
-            Self::ContextSection => cm_abi::v22::KIND_CONTEXT_SECTION,
-            Self::SamplingBudget => cm_abi::v22::KIND_SAMPLING_BUDGET,
-            Self::SubmitReview => cm_abi::v22::KIND_SUBMIT_REVIEW,
-            Self::ToolConcurrency => cm_abi::v22::KIND_TOOL_CONCURRENCY,
-            Self::ToolAround => cm_abi::v23::KIND_TOOL_AROUND,
-            Self::ToolReplacement => cm_abi::v23::KIND_TOOL_REPLACEMENT,
-            Self::ResponseStream => cm_abi::v23::KIND_RESPONSE_STREAM,
-            Self::CliCommand => cm_abi::v23::KIND_CLI_COMMAND,
-            Self::TuiCommand => cm_abi::v23::KIND_TUI_COMMAND,
-        }
-    }
-
-    pub(crate) fn runtime(&self) -> bool {
-        matches!(
-            self,
-            Self::Lifecycle
-                | Self::Tool
-                | Self::ContextSection
-                | Self::SamplingBudget
-                | Self::SubmitReview
-                | Self::ToolConcurrency
-                | Self::ToolAround
-                | Self::ToolReplacement
-                | Self::ResponseStream
-                | Self::CliCommand
-                | Self::TuiCommand
-        )
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -176,8 +121,6 @@ pub(crate) struct Manifest {
     pub required_capabilities: Vec<String>,
     pub dependencies: Vec<Dependency>,
     #[serde(default)]
-    pub contribution: String,
-    #[serde(default)]
     pub conflicts: Vec<String>,
     #[serde(default)]
     pub contributions: Vec<Contribution>,
@@ -185,36 +128,6 @@ pub(crate) struct Manifest {
     pub resources: Vec<Resource>,
     #[serde(skip)]
     pub binary_manifest: Option<crate::manifest::BinaryManifest>,
-}
-
-impl Manifest {
-    pub(crate) fn hooks(&self) -> Vec<Contribution> {
-        if self.abi_major == 1 {
-            vec![Contribution {
-                id: self.contribution.clone(),
-                capability: CAPABILITY.into(),
-                resource: CAPABILITY.into(),
-                kind: Kind::LegacyFilter,
-                order_before: Vec::new(),
-                order_after: Vec::new(),
-                priority: 0,
-            }]
-        } else {
-            self.contributions.clone()
-        }
-    }
-}
-
-pub(crate) struct ResourceSnapshot {
-    pub path: String,
-    pub bytes: Vec<u8>,
-}
-
-pub(crate) struct Preflighted {
-    pub manifest: Manifest,
-    pub snapshot: Snapshot,
-    pub needed: Vec<String>,
-    pub resources: Vec<ResourceSnapshot>,
 }
 
 #[cfg(windows)]
@@ -418,13 +331,9 @@ pub(crate) fn inventory(home: &Path) -> Result<Inventory, String> {
         if packages.len() >= 32 {
             return Err("runtime set exceeds 32 packages".into());
         }
-        let package = open_at(
-            &directory,
-            std::ffi::OsStr::new(&name),
-            !name.ends_with(".cmod"),
-        )?;
+        let package = open_at(&directory, std::ffi::OsStr::new(&name), false)?;
         let metadata = input::information(&package)?;
-        if name.ends_with(".cmod") && (!metadata.regular || metadata.links != 1) {
+        if !name.ends_with(".cmod") || !metadata.regular || metadata.links != 1 {
             return Err(".cmod must be a regular file with one link".into());
         }
         packages.insert(name, input::identity(&package)?);
@@ -492,98 +401,16 @@ pub(crate) fn check_manifest(manifest: &Manifest) -> Result<(), String> {
     {
         return Err("unsupported manifest id/version/target/digest/size".into());
     }
-    match manifest.format_version {
-        3 if manifest.binary_manifest.is_some() => {}
-        1 if manifest.abi_major == ABI_MAJOR
-            && manifest.abi_minor == ABI_MINOR
-            && manifest.contribution == CONTRIBUTION
-            && manifest.required_capabilities == [CAPABILITY]
-            && manifest.dependencies.is_empty()
-            && manifest.conflicts.is_empty()
-            && manifest.contributions.is_empty()
-            && manifest.resources.is_empty() => {}
-        2 if manifest.abi_major == v2::ABI_MAJOR
-            && manifest.abi_minor == v2::ABI_MINOR
-            && manifest.contribution.is_empty()
-            && manifest.required_capabilities == [v2::CAPABILITY]
-            && !manifest.contributions.is_empty()
-            && manifest.contributions.len() <= MAX_CONTRIBUTIONS => {}
-        2 if manifest.abi_major == 2
-            && manifest.abi_minor == 1
-            && manifest.contribution.is_empty()
-            && !manifest.required_capabilities.is_empty()
-            && manifest.required_capabilities.len() <= 2
-            && manifest
-                .required_capabilities
-                .iter()
-                .all(|cap| [v2::CAPABILITY, cm_abi::v21::CAPABILITY].contains(&cap.as_str()))
-            && manifest
-                .required_capabilities
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                == manifest.required_capabilities.len()
-            && !manifest.contributions.is_empty()
-            && manifest.contributions.len() <= MAX_CONTRIBUTIONS => {}
-        _ => return Err("unsupported manifest format/ABI/capability/contribution".into()),
+    if manifest.format_version != 3 || manifest.binary_manifest.is_none() {
+        return Err("manifest: format 3 required".into());
     }
     Ok(())
 }
-
 pub(crate) fn read_manifest(package: &Path) -> Result<(Manifest, InputPin), crate::LoadError> {
     let (bytes, pin) = read_input(&package.join("mod.toml"), MAX_MANIFEST)
         .map_err(|e| crate::LoadError::input("manifest_parse", "", &e))?;
     let manifest = crate::manifest::parse(&bytes)?;
     Ok((manifest, pin))
-}
-
-pub(crate) fn prepare_package(
-    package: &Path,
-    manifest: Manifest,
-) -> Result<(Preflighted, Vec<InputPin>), String> {
-    let mut pins = Vec::new();
-    let prepared = prepare_bytes(manifest, |relative, limit| {
-        let (bytes, pin) = read_input(&payload_path(package, relative)?, limit)?;
-        pins.push(pin);
-        Ok(bytes)
-    })?;
-    Ok((prepared, pins))
-}
-
-fn prepare_bytes(
-    manifest: Manifest,
-    mut read: impl FnMut(&str, u64) -> Result<Vec<u8>, String>,
-) -> Result<Preflighted, String> {
-    let bytes = read(&manifest.payload, MAX_PAYLOAD)?;
-    if bytes.len() as u64 != manifest.payload_size || hash(&bytes) != manifest.payload_sha256 {
-        return Err("payload size or SHA-256 mismatch".into());
-    }
-    let needed = native_dependencies(&manifest, &bytes)?;
-    let snapshot = sealed_snapshot(&bytes)?;
-    let mut resources = Vec::new();
-    for resource in &manifest.resources {
-        if resource.size > MAX_RESOURCE || !digest(&resource.sha256) {
-            return Err("invalid resource size or digest".into());
-        }
-        let bytes = read(&resource.path, MAX_RESOURCE)?;
-        if bytes.len() as u64 != resource.size || hash(&bytes) != resource.sha256 {
-            return Err(format!(
-                "resource size or SHA-256 mismatch: {}",
-                resource.path
-            ));
-        }
-        resources.push(ResourceSnapshot {
-            path: resource.path.clone(),
-            bytes,
-        });
-    }
-    resources.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Preflighted {
-        manifest,
-        snapshot,
-        needed,
-        resources,
-    })
 }
 
 pub(crate) const MAX_PACKAGE: u64 = 128 * 1024 * 1024;
@@ -595,8 +422,7 @@ pub(crate) struct Candidate {
     pub content_sha256: String,
     pub pins: Vec<InputPin>,
     pub tree: Option<BTreeSet<String>>,
-    pub package: PathBuf,
-    files: Option<BTreeMap<String, Vec<u8>>>,
+    files: BTreeMap<String, Vec<u8>>,
 }
 
 pub(crate) struct InstallationSnapshot {
@@ -612,84 +438,50 @@ pub(crate) struct InstallationSnapshot {
 pub(crate) fn installation_snapshot(
     package: &Path,
 ) -> Result<InstallationSnapshot, crate::LoadError> {
-    let candidate = candidate(package)?;
-    let invalid = |e: String| crate::LoadError::input("installation", &candidate.manifest.id, &e);
-    let mut captured = candidate.pins.clone();
-    let tree = if candidate.files.is_none() {
-        Some(directory_entries(package).map_err(&invalid)?)
-    } else {
-        candidate.tree.clone()
-    };
-    let files = if let Some(files) = &candidate.files {
-        files.clone()
-    } else {
-        let mut files = BTreeMap::new();
-        let mut total = 0_u64;
-        for path in tree
-            .as_ref()
-            .expect("directory inventory")
-            .iter()
-            .filter(|s| !s.ends_with('/'))
-        {
-            let limit = if path == &candidate.manifest.payload {
-                MAX_PAYLOAD
-            } else if path == "mod.toml" {
-                MAX_MANIFEST
-            } else {
-                MAX_RESOURCE
-            };
-            let (bytes, pin) = read_input(&payload_path(package, path).map_err(&invalid)?, limit)
-                .map_err(&invalid)?;
-            captured.push(pin);
-            total += bytes.len() as u64;
-            if total > MAX_PACKAGE {
-                return Err(invalid("package: total byte limit".into()));
-            }
-            files.insert(path.clone(), bytes);
-        }
-        files
-    };
-    let id = candidate.manifest.id.clone();
-    let manifest_hash = candidate.manifest_sha256.clone();
-    let (_, pins) = candidate
-        .prepare()
-        .map_err(|e| crate::LoadError::input("installation", &id, &e))?;
-    captured.extend(pins);
-    for pin in &captured {
+    snapshot(candidate(package)?, package)
+}
+
+pub(crate) fn stored_snapshot(path: &Path) -> Result<InstallationSnapshot, crate::LoadError> {
+    snapshot(stored_candidate(path)?, path)
+}
+
+fn snapshot(candidate: Candidate, path: &Path) -> Result<InstallationSnapshot, crate::LoadError> {
+    let id = &candidate.manifest.id;
+    candidate
+        .verify()
+        .map_err(|e| crate::LoadError::input("installation", id, &e))?;
+    for pin in &candidate.pins {
         pin.revalidate()
-            .map_err(|e| crate::LoadError::input("input_drift", &id, &e))?;
+            .map_err(|e| crate::LoadError::input("input_drift", id, &e))?;
     }
-    if files
-        .get("mod.toml")
-        .is_none_or(|raw| hash(raw) != manifest_hash)
-        || tree
-            .as_ref()
-            .is_some_and(|before| directory_entries(package).as_ref() != Ok(before))
+    if candidate
+        .tree
+        .as_ref()
+        .is_some_and(|before| directory_entries(path).as_ref() != Ok(before))
     {
         return Err(crate::LoadError::input(
             "input_drift",
-            &id,
+            id,
             "installation snapshot changed",
         ));
     }
-    let identities: BTreeMap<_, _> = files
-        .iter()
-        .map(|(path, bytes)| (path, (bytes.len(), hash(bytes))))
-        .collect();
+    let archive = if candidate.tree.is_none() {
+        candidate
+            .pins
+            .first()
+            .map(|pin| (pin.size, pin.sha256.clone()))
+    } else {
+        None
+    };
     Ok(InstallationSnapshot {
-        id,
-        sha256: hash(&serde_json::to_vec(&identities).expect("content identities serialize")),
-        files,
-        archive: if package.extension().is_some_and(|s| s == "cmod") {
-            captured.first().map(|pin| (pin.size, pin.sha256.clone()))
-        } else {
-            None
-        },
-        pins: captured,
-        tree,
+        id: candidate.manifest.id,
+        sha256: candidate.content_sha256,
+        files: candidate.files,
+        archive,
+        pins: candidate.pins,
+        tree: candidate.tree,
     })
 }
-
 pub(crate) fn index_native_dependencies(
     snapshot: &InstallationSnapshot,
 ) -> Result<Vec<String>, crate::LoadError> {
@@ -705,55 +497,59 @@ pub(crate) fn index_native_dependencies(
 }
 
 fn native_dependencies(manifest: &Manifest, bytes: &[u8]) -> Result<Vec<String>, String> {
+    let binary = &manifest
+        .binary_manifest
+        .as_ref()
+        .ok_or("manifest: format 3 required")?
+        .binary;
     #[cfg(windows)]
     {
         #[cfg(target_arch = "aarch64")]
         const MACHINE: u16 = 0xaa64;
         #[cfg(target_arch = "x86_64")]
         const MACHINE: u16 = 0x8664;
-        let entry = match manifest.abi_major {
-            1 => "cm_mod_entry_v1",
-            2 => "cm_mod_entry_v2",
-            _ => return Err("unsupported native ABI".into()),
-        };
-        pe::check(bytes, MACHINE, entry)
+        pe::check(bytes, MACHINE, &binary.entry)
             .map(|audit| audit.dependencies)
             .map_err(str::to_owned)
     }
     #[cfg(not(windows))]
     {
-        if let Some(binary) = &manifest.binary_manifest {
-            elf::check_declared(bytes, &binary.binary.glibc_min)
-        } else {
-            elf::check(bytes)
-        }
+        elf::check_declared(bytes, &binary.glibc_min)
     }
 }
 
 impl Candidate {
     pub(crate) fn snapshot_size(&self) -> usize {
-        self.files
-            .as_ref()
-            .map_or(0, |files| files.values().map(Vec::len).sum())
+        self.files.values().map(Vec::len).sum()
     }
 
-    pub(crate) fn prepare(mut self) -> Result<(Preflighted, Vec<InputPin>), String> {
-        if let Some(mut files) = self.files.take() {
-            let prepared = prepare_bytes(self.manifest, |path, limit| {
-                let bytes = files
-                    .remove(path)
-                    .ok_or("package: declared file is missing")?;
-                if bytes.len() as u64 > limit {
-                    return Err("package: file exceeds its bound".into());
-                }
-                Ok(bytes)
-            })?;
-            Ok((prepared, self.pins))
-        } else {
-            let (prepared, mut pins) = prepare_package(&self.package, self.manifest)?;
-            pins.extend(self.pins);
-            Ok((prepared, pins))
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        let manifest = &self.manifest;
+        let payload = self
+            .files
+            .get(&manifest.payload)
+            .ok_or("package: declared payload is missing")?;
+        if payload.len() as u64 != manifest.payload_size || hash(payload) != manifest.payload_sha256
+        {
+            return Err("payload size or SHA-256 mismatch".into());
         }
+        native_dependencies(manifest, payload)?;
+        for resource in &manifest.resources {
+            let bytes = self
+                .files
+                .get(&resource.path)
+                .ok_or("package: declared resource is missing")?;
+            if resource.size > MAX_RESOURCE
+                || bytes.len() as u64 != resource.size
+                || hash(bytes) != resource.sha256
+            {
+                return Err(format!(
+                    "resource size or SHA-256 mismatch: {}",
+                    resource.path
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -807,95 +603,91 @@ pub(crate) fn directory_entries(package: &Path) -> Result<BTreeSet<String>, Stri
 
 pub(crate) fn candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
     let invalid = |message: String| crate::LoadError::input("manifest_parse", "", &message);
-    let archive = package.extension().is_some_and(|s| s == "cmod");
-    let (manifest, manifest_sha256, mut pins, mut files, tree) = if archive {
-        let (bytes, pin) = read_input(package, MAX_PACKAGE).map_err(invalid)?;
-        let files = zip_files(&bytes).map_err(invalid)?;
-        let raw = files
-            .get("mod.toml")
-            .ok_or_else(|| invalid("package: mod.toml is missing".into()))?;
-        if raw.len() as u64 > MAX_MANIFEST {
-            return Err(invalid("manifest: byte limit".into()));
-        }
-        (
-            crate::manifest::parse(raw)?,
-            hash(raw),
-            vec![pin],
-            Some(files),
-            None,
+    if package.extension().is_none_or(|s| s != "cmod") {
+        return Err(invalid("package: expected a .cmod archive".into()));
+    }
+    let (bytes, pin) = read_input(package, MAX_PACKAGE).map_err(invalid)?;
+    let files = zip_files(&bytes).map_err(invalid)?;
+    let raw = files
+        .get("mod.toml")
+        .ok_or_else(|| invalid("package: mod.toml is missing".into()))?;
+    if raw.len() as u64 > MAX_MANIFEST {
+        return Err(invalid("manifest: byte limit".into()));
+    }
+    let manifest = crate::manifest::parse(raw)?;
+    let manifest_sha256 = hash(raw);
+    collect_candidate(manifest, manifest_sha256, files, vec![pin], None)
+}
+
+// 托管存储把验证后的归档内容解包到私有内容寻址目录。
+pub(crate) fn stored_candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
+    let invalid = |message: String| crate::LoadError::input("manifest_parse", "", &message);
+    let (manifest, pin) = read_manifest(package)?;
+    let manifest_sha256 = pin.sha256.clone();
+    let tree = directory_entries(package).map_err(invalid)?;
+    let mut files = BTreeMap::new();
+    let mut pins = vec![pin];
+    let mut total = 0_u64;
+    for path in tree.iter().filter(|s| !s.ends_with('/')) {
+        let (bytes, input) = read_input(
+            &payload_path(package, path).map_err(invalid)?,
+            attachment_limit(&manifest, path),
         )
-    } else {
-        let (manifest, pin) = read_manifest(package)?;
-        if manifest.format_version == 3 {
-            let tree = directory_entries(package).map_err(invalid)?;
-            let mut files = BTreeMap::new();
-            let mut pins = vec![pin.clone()];
-            let mut total = 0_u64;
-            for path in tree.iter().filter(|s| !s.ends_with('/')) {
-                let limit = if path == &manifest.payload {
-                    MAX_PAYLOAD
-                } else if path == "mod.toml" {
-                    MAX_MANIFEST
-                } else {
-                    MAX_RESOURCE
-                };
-                let (bytes, input) =
-                    read_input(&payload_path(package, path).map_err(invalid)?, limit)
-                        .map_err(invalid)?;
-                total += bytes.len() as u64;
-                if total > MAX_PACKAGE {
-                    return Err(invalid("package: total byte limit".into()));
-                }
-                pins.push(input);
-                files.insert(path.clone(), bytes);
-            }
-            if files
-                .get("mod.toml")
-                .is_none_or(|raw| hash(raw) != pin.sha256)
-            {
-                return Err(invalid("manifest: changed during package snapshot".into()));
-            }
-            (manifest, pin.sha256, pins, Some(files), Some(tree))
-        } else {
-            (manifest, pin.sha256.clone(), vec![pin], None, None)
+        .map_err(invalid)?;
+        total += bytes.len() as u64;
+        if total > MAX_PACKAGE {
+            return Err(invalid("package: total byte limit".into()));
         }
-    };
-    if archive && manifest.format_version != 3 {
-        return Err(invalid("package: .cmod requires format 3".into()));
+        pins.push(input);
+        files.insert(path.clone(), bytes);
     }
-    if manifest.format_version == 3 {
-        check_manifest(&manifest).map_err(invalid)?;
+    if files
+        .get("mod.toml")
+        .is_none_or(|raw| hash(raw) != manifest_sha256)
+    {
+        return Err(invalid("manifest: changed during package snapshot".into()));
     }
-    if let Some(files) = &files {
-        for (path, bytes) in files {
-            let limit = if path == &manifest.payload {
-                MAX_PAYLOAD
-            } else if path == "mod.toml" {
-                MAX_MANIFEST
-            } else {
-                MAX_RESOURCE
-            };
-            if bytes.len() as u64 > limit {
-                return Err(invalid("package: attachment byte limit".into()));
-            }
-        }
-    }
-    let content_sha256 = if let Some(files) = files.as_mut() {
-        let identities: BTreeMap<_, _> = files
-            .iter()
-            .map(|(path, bytes)| (path, (bytes.len(), hash(bytes))))
-            .collect();
-        hash(&serde_json::to_vec(&identities).expect("content identities serialize"))
+    collect_candidate(manifest, manifest_sha256, files, pins, Some(tree))
+}
+
+fn attachment_limit(manifest: &Manifest, path: &str) -> u64 {
+    if path == manifest.payload {
+        MAX_PAYLOAD
+    } else if path == "mod.toml" {
+        MAX_MANIFEST
     } else {
-        manifest_sha256.clone()
-    };
+        MAX_RESOURCE
+    }
+}
+
+fn collect_candidate(
+    manifest: Manifest,
+    manifest_sha256: String,
+    files: BTreeMap<String, Vec<u8>>,
+    pins: Vec<InputPin>,
+    tree: Option<BTreeSet<String>>,
+) -> Result<Candidate, crate::LoadError> {
+    let invalid =
+        |message: String| crate::LoadError::input("manifest_parse", &manifest.id, &message);
+    check_manifest(&manifest).map_err(invalid)?;
+    if files
+        .iter()
+        .any(|(path, bytes)| bytes.len() as u64 > attachment_limit(&manifest, path))
+    {
+        return Err(invalid("package: attachment byte limit".into()));
+    }
+    let identities: BTreeMap<_, _> = files
+        .iter()
+        .map(|(path, bytes)| (path, (bytes.len(), hash(bytes))))
+        .collect();
+    let content_sha256 =
+        hash(&serde_json::to_vec(&identities).expect("content identities serialize"));
     Ok(Candidate {
         manifest,
         manifest_sha256,
         content_sha256,
-        pins: std::mem::take(&mut pins),
+        pins,
         tree,
-        package: package.into(),
         files,
     })
 }
@@ -1244,50 +1036,5 @@ mod tests {
             assert!(read_input(&base.join("link"), 3).is_err());
         }
         fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    #[ignore = "requires the separately built author Mod after Host freeze"]
-    fn replacement_and_in_place_edits_cannot_change_preflight_snapshot() {
-        let original = fs::read(std::env::var_os("CM_P02_FIXTURE_LIBRARY").unwrap()).unwrap();
-        let replacement =
-            fs::read(std::env::var_os("CM_P02_REPLACEMENT_LIBRARY").unwrap()).unwrap();
-        for replace in [true, false] {
-            let home =
-                std::env::temp_dir().join(format!("cm-snapshot-{}-{replace}", std::process::id()));
-            let package = home.join("mods/fixture");
-            fs::create_dir_all(&package).unwrap();
-            let path = package.join("payload.so");
-            fs::write(&path, &original).unwrap();
-            fs::write(package.join("mod.toml"), format!(
-                "format_version=1\nid='serial-fixture'\nversion='0.1.0'\npayload='payload.so'\npayload_size={}\npayload_sha256='{}'\ntarget='{}'\nabi_major=1\nabi_minor=0\nrequired_capabilities=['{}']\ndependencies=[]\ncontribution='{}'\n",
-                original.len(), hash(&original), TARGET, CAPABILITY, CONTRIBUTION,
-            )).unwrap();
-            let (manifest, _) = read_manifest(&package).unwrap();
-            check_manifest(&manifest).unwrap();
-            let (candidate, _) = prepare_package(&package, manifest).unwrap();
-            if replace {
-                fs::rename(&path, path.with_extension("old")).unwrap();
-            }
-            fs::write(&path, &replacement).unwrap();
-            assert_eq!(
-                hash(&fs::read(snapshot_path(&candidate.snapshot)).unwrap()),
-                hash(&original)
-            );
-            let mut loaded = native::NativeMod::load(candidate).unwrap();
-            let input = cm_abi::PolicyInput {
-                header: cm_abi::Header::of::<cm_abi::PolicyInput>(),
-                namespace: cm_abi::Bytes::from_static("functions"),
-                tool: cm_abi::Bytes::from_static("exec_command"),
-                call_id: cm_abi::Bytes::from_static("snapshot-call"),
-                thread_id: cm_abi::Bytes::from_static("snapshot-thread"),
-                turn_id: cm_abi::Bytes::from_static("snapshot-turn"),
-                original_parallel: 1,
-                reserved: 0,
-            };
-            assert_eq!(loaded.policy(&input).unwrap(), cm_abi::FORCE_SERIAL);
-            loaded.release().unwrap();
-        }
-        assert!(!Path::new(&std::env::var_os("CM_REPLACEMENT_SENTINEL").unwrap()).exists());
     }
 }
