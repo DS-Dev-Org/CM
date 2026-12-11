@@ -505,4 +505,23 @@ mod tests {
         assert_eq!(row["tests_matched"], 1);
         assert_eq!(row["tests_paired"], 2);
     }
+
+    #[test]
+    fn ignores_the_recorded_linux_x64_cold_compile_in_the_warm_median() {
+        // Linux x64 作业 48847458401 和 48855240513 的报告节录。
+        let mut cold = fixture("sccache", "manual", 2274.67206196, "failed", 5_131_609_494);
+        cold.runs[0].report.as_mut().unwrap()["restore"]["sccache"] = json!({
+            "status": "miss",
+            "key": null
+        });
+        let mut warm = fixture("sccache", "manual", 308.321901694, "passed", 5_131_313_209);
+        warm.runs[0].report.as_mut().unwrap()["restore"]["sccache"] = json!({
+            "status": "prefix",
+            "key": "cm-g1-sccache-linux-x64-1.95.0-main-48847458401-1"
+        });
+        assert_eq!(
+            warm_seconds(&[&cold.runs[0], &warm.runs[0]], "sccache"),
+            Some(308.321901694)
+        );
+    }
 }
