@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-//! format 3 包的声明与验证。
+//! format 3 包的声明解析与验证。
 use serde::Deserialize;
 use serde::Serialize;
 
