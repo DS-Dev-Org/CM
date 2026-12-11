@@ -27,7 +27,7 @@ pub(super) struct Entry {
     pub(super) size_in_bytes: u64,
 }
 
-pub(super) fn rest(root: &Path, method: &str, path: &str) -> Result<Value> {
+fn rest(root: &Path, method: &str, path: &str) -> Result<Value> {
     let token = env::var("GH_TOKEN").or_else(|_| env::var("GITHUB_TOKEN"))?;
     if token.is_empty() || token.contains(['\r', '\n']) {
         return Err("GitHub API 令牌为空或格式错误".into());
@@ -285,7 +285,11 @@ pub(super) fn record_worker(root: &Path, plan: Option<&Value>, report: &mut Valu
     let attempt: u64 = env::var("GITHUB_RUN_ATTEMPT")?.parse()?;
     let path = format!("repos/{repo}/actions/runs/{id}/attempts/{attempt}/jobs");
     match rest(root, "GET", &path) {
-        Ok(mut jobs) => report["job_steps"] = jobs["jobs"][0]["steps"].take(),
+        Ok(mut jobs) => {
+            if let Some(steps) = jobs.pointer_mut("/jobs/0/steps") {
+                report["job_steps"] = steps.take();
+            }
+        }
         Err(error) => eprintln!("读取作业步骤耗时失败：{error}"),
     }
     Ok(())

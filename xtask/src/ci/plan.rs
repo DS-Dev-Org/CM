@@ -14,7 +14,7 @@ use super::{CACHE_GENERATION, MBX_VERSION, Platform, Result, SCCACHE_DIR, captur
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(super) enum Trigger {
+enum Trigger {
     Push,
     Tag,
     Warmup,

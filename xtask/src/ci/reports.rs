@@ -76,14 +76,14 @@ fn mbx_restore_log(log: &str) -> Option<&str> {
 fn mbx_results(
     root: &Path,
     repo: &str,
-    id: u64,
+    job: Option<u64>,
     report: &mut Value,
     reference: &str,
     success: bool,
 ) -> Result {
     let entries = cache::entries(root, repo)?;
     let mbx = &report["mbx"];
-    let key = mbx["cache_key"].as_str().unwrap_or("");
+    let key = mbx["cache_key"].as_str().unwrap_or("").to_owned();
     let exact = mbx["cache_hit"] == true;
     let size = |key: &str, current_ref: bool| {
         entries
@@ -95,7 +95,7 @@ fn mbx_results(
             .max_by_key(|entry| entry.reference == reference)
             .map(|entry| entry.size_in_bytes)
     };
-    let bytes = size(key, true);
+    let bytes = size(&key, true);
     let result = if report["cache_write"] == false || mbx["cache_save_eligible"] == false {
         "not_allowed"
     } else if exact {
@@ -107,27 +107,26 @@ fn mbx_results(
     } else {
         "error"
     };
-    let save = json!({
+    report["save"]["mbx"] = json!({
         "status": result,
         "reason": mbx["cache_save_reason"],
         "key": key,
         "bytes": bytes,
     });
     let restore = if exact {
-        Some(cache::restore(key, key, size(key, false)))
-    } else {
-        let jobs = api(root, &format!("repos/{repo}/actions/runs/{id}/jobs"))?;
-        let job = jobs["jobs"][0]["id"].as_u64().ok_or("mbx 运行缺少作业")?;
+        Some(cache::restore(&key, &key, size(&key, false)))
+    } else if let Some(job) = job {
         let log = capture(
             command(root, "gh").args(["api", &format!("repos/{repo}/actions/jobs/{job}/logs")]),
         )?;
         mbx_restore_log(&String::from_utf8_lossy(&log.stdout))
-            .map(|matched| cache::restore(matched, key, size(matched, false)))
+            .map(|matched| cache::restore(matched, &key, size(matched, false)))
+    } else {
+        None
     };
     if let Some(restore) = restore {
         report["restore"]["mbx"] = restore;
     }
-    report["save"]["mbx"] = save;
     Ok(())
 }
 
@@ -158,13 +157,28 @@ pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
                         && build["pipeline"] == state.pipeline
                         && build["trigger"] == state.trigger =>
                 {
+                    let job = match api(
+                        root,
+                        &format!("repos/{}/actions/runs/{id}/jobs", worker.repo),
+                    ) {
+                        Ok(mut data) => {
+                            if let Some(steps) = data.pointer_mut("/jobs/0/steps") {
+                                build["job_steps"] = steps.take();
+                            }
+                            data["jobs"][0]["id"].as_u64()
+                        }
+                        Err(error) => {
+                            eprintln!("{} 作业步骤：{error}", worker.repo);
+                            None
+                        }
+                    };
                     if let Some(version) = &state.version {
                         passed &= build["mbx"]["version"] == version.as_str();
                         if state.trigger == "mbx-upgrade" {
                             passed &= build["tests"] == "passed";
                         }
                         if let Err(error) =
-                            mbx_results(root, &worker.repo, id, &mut build, &reference, success)
+                            mbx_results(root, &worker.repo, job, &mut build, &reference, success)
                         {
                             eprintln!("{} mbx 缓存条目：{error}", worker.repo);
                         }
