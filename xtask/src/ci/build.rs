@@ -72,8 +72,6 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
             "GH_TOKEN",
             "--env",
             "CARGO_BUILD_JOBS",
-            "--env",
-            "CARGO_TARGET_DIR=/cm/target/ci-bootstrap",
             "--workdir",
             "/cm",
             image,

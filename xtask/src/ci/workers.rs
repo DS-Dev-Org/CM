@@ -13,12 +13,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{PLATFORMS, Platform, Result, capture, command, run_command};
+use super::{MBX_VERSION, PLATFORMS, Platform, Result, capture, command, run_command};
 
 const WORKFLOW: &str = "build.yml";
 const STATE: &str = "target/ci-dispatched.json";
 const METRICS: &str = "cm-mbx-metrics";
-const VERSION: &str = include_str!("mbx-version.txt");
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
@@ -31,7 +30,7 @@ impl std::str::FromStr for Kind {
 
     fn from_str(value: &str) -> Result<Self> {
         match value {
-            "standard" => Ok(Self::Standard),
+            "standard" | "sccache" => Ok(Self::Standard),
             "mbx" => Ok(Self::Mbx),
             _ => Err(format!("未知构建类型 {value}").into()),
         }
@@ -213,7 +212,7 @@ pub(super) fn dispatch(root: &Path, kind: Kind) -> Result {
         let selected = env::var("CM_CI_MBX_VERSION")
             .ok()
             .filter(|version| !version.is_empty())
-            .unwrap_or_else(|| VERSION.trim().to_owned());
+            .unwrap_or_else(|| MBX_VERSION.trim().to_owned());
         if !release_version(&selected) {
             return Err("mbx 版本应为正式版 x.y.z".into());
         }
@@ -269,7 +268,7 @@ pub(super) fn dispatch(root: &Path, kind: Kind) -> Result {
     save_state(root, &dispatch)
 }
 
-fn release_version(version: &str) -> bool {
+pub(super) fn release_version(version: &str) -> bool {
     let mut parts = version.split('.');
     (0..3).all(|_| {
         parts.next().is_some_and(|part| {
