@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   plan:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -24,6 +24,12 @@ jobs:
           cargo xtask lint
       - name: 核对命令实际输出
         run: |
+          for pair in linux-x64:ubuntu-26.04 linux-arm64:ubuntu-26.04-arm; do
+            for pipeline in sccache mbx; do
+              cargo xtask ci render-shell "$GITHUB_REPOSITORY" "${pair%%:*}" "$pipeline" |
+                grep -Fx "    runs-on: ${pair#*:}"
+            done
+          done
           for platform in linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64; do
             cargo xtask ci dispatch-plan "$platform" sccache --trigger push --ref refs/heads/main |
               jq -e --arg platform "$platform" --arg sha "$GITHUB_SHA" '
@@ -42,11 +48,11 @@ jobs:
       matrix:
         include:
           - platform: linux-x64
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             image: quay.io/pypa/manylinux_2_28_x86_64:latest
             rust_host: x86_64-unknown-linux-gnu
           - platform: linux-arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             image: quay.io/pypa/manylinux_2_28_aarch64:latest
             rust_host: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
