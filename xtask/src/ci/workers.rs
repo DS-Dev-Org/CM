@@ -343,26 +343,77 @@ struct MbxStats {
     bypasses: u64,
 }
 
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct MbxCompilations {
+    hits: u64,
+    misses: u64,
+    bypasses: u64,
+    unconsulted: u64,
+}
+
+impl MbxCompilations {
+    fn delta(self, before: Self) -> Result<Self> {
+        let difference =
+            |after: u64, before| after.checked_sub(before).ok_or("mbx 编译累计计数减少");
+        Ok(Self {
+            hits: difference(self.hits, before.hits)?,
+            misses: difference(self.misses, before.misses)?,
+            bypasses: difference(self.bypasses, before.bypasses)?,
+            unconsulted: difference(self.unconsulted, before.unconsulted)?,
+        })
+    }
+}
+
+pub(super) fn mbx_compilations(upstream: &Path) -> Result<MbxCompilations> {
+    let report = capture(command(upstream, "mbx").args(["stats", "--json"]))?;
+    let stats: Value = serde_json::from_slice(&report.stdout)?;
+    let Some(compilations) = stats
+        .pointer("/savings/compilations")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(MbxCompilations::default());
+    };
+    Ok(MbxCompilations::deserialize(compilations)?)
+}
+
+pub(super) fn mbx_run_stats(upstream: &Path, before: MbxCompilations) -> Result<Value> {
+    let compilations = mbx_compilations(upstream)?.delta(before)?;
+    let version = capture(command(upstream, "mbx").arg("--version"))?;
+    let version = std::str::from_utf8(&version.stdout)?
+        .trim()
+        .strip_prefix("mbx ")
+        .filter(|version| release_version(version))
+        .ok_or("无法读取 mbx 正式版本")?;
+    let action_bool = |name| -> Result<Option<bool>> {
+        env::var(name)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(|value| value.parse().map_err(Into::into))
+            .transpose()
+    };
+    Ok(json!({
+        "version": version,
+        "cache_hit": action_bool("CM_MBX_CACHE_HIT")?,
+        "cache_save_eligible": action_bool("CM_MBX_CACHE_SAVE_ELIGIBLE")?,
+        "cache_save_reason": env::var("CM_MBX_CACHE_SAVE_REASON").ok(),
+        "action_version": env::var("CM_CI_MBX_VERSION").ok(),
+        "compilations": compilations,
+    }))
+}
+
 pub(super) fn write_mbx_stats(
     root: &Path,
     upstream: &Path,
     version: &str,
     duration: Duration,
 ) -> Result {
-    let report = capture(command(upstream, "mbx").args(["stats", "--json"]))?;
-    let stats: Value = serde_json::from_slice(&report.stdout)?;
-    let reported = &stats["savings"]["compilations"];
-    let count = |key: &str| {
-        reported[key]
-            .as_u64()
-            .ok_or_else(|| format!("mbx 统计缺少 {key}"))
-    };
+    let compile = mbx_compilations(upstream)?;
     let metrics = MbxStats {
         version: version.to_owned(),
         seconds: duration.as_secs_f64(),
-        hits: count("hits")?,
-        misses: count("misses")?,
-        bypasses: count("bypasses")?,
+        hits: compile.hits,
+        misses: compile.misses,
+        bypasses: compile.bypasses,
     };
     fs::write(
         root.join("target/ci-metrics.json"),
@@ -498,5 +549,34 @@ mod tests {
         let standard = render("example/CM", &PLATFORMS[0], Kind::Standard).unwrap();
         assert!(mbx.contains(condition));
         assert!(!standard.contains(condition));
+    }
+
+    #[test]
+    fn mbx_report_counts_only_this_compile() {
+        let before = MbxCompilations {
+            hits: 12,
+            misses: 1,
+            bypasses: 3,
+            unconsulted: 5,
+        };
+        let after = MbxCompilations {
+            hits: 15,
+            misses: 3,
+            bypasses: 6,
+            unconsulted: 9,
+        };
+        let delta = serde_json::to_value(after.delta(before).unwrap()).unwrap();
+        assert_eq!(
+            delta,
+            json!({"hits": 3, "misses": 2, "bypasses": 3, "unconsulted": 4})
+        );
+        assert!(
+            MbxCompilations::default()
+                .delta(MbxCompilations {
+                    unconsulted: 1,
+                    ..Default::default()
+                })
+                .is_err()
+        );
     }
 }
