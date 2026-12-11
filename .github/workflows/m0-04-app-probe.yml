@@ -1,0 +1,39 @@
+name: M0-04 组织 App 派发验证
+on:
+  push:
+    branches: [validation/m0-04-app]
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: CM-build-linux-x64
+          permission-actions: write
+          permission-contents: read
+      - name: 派发只读验证
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SOURCE_SHA: 68996bf1ca74ab6c442bec157db1140dd226d8e9
+        run: |
+          set -euo pipefail
+          worker="$GITHUB_REPOSITORY_OWNER/CM-build-linux-x64"
+          input="$(jq -n --arg sha "$SOURCE_SHA" '{
+            ref: "main",
+            return_run_details: true,
+            inputs: {source_sha: $sha, platform: "linux-x64", cache_write: false}
+          }')"
+          run_id="$(gh api "repos/$worker/actions/workflows/build.yml/dispatches" \
+            --method POST --input - --jq '.workflow_run_id' <<<"$input")"
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          printf 'Source `%s`\n\n[Worker run %s](https://github.com/%s/actions/runs/%s)\n' \
+            "$SOURCE_SHA" "$run_id" "$worker" "$run_id" | tee -a "$GITHUB_STEP_SUMMARY"
