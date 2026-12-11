@@ -1,0 +1,59 @@
+name: M0-04 平台验证
+on:
+  push:
+    branches: [validation/m0-04-platforms]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 验证 manylinux arm64 Host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cargo xtask ci linux-arm64
+          binary=target/upstream/codex/codex-rs/target/release/cm
+          file "$binary"
+          objdump -p "$binary" | awk '$1 == "NEEDED"'
+          version="$(objdump -T "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -n 1)"
+          printf 'Maximum glibc symbol version: %s\n' "$version"
+          test -s target/ci-output/cm-linux-arm64.tar.gz
+
+  rosetta:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 在 arm64 runner 上运行 x64 Rust 测试
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          test "$(uname -m)" = arm64
+          host_toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$host_toolchain" --profile minimal
+          rustup target add --toolchain "$host_toolchain" x86_64-apple-darwin
+          cat > "$RUNNER_TEMP/rosetta.rs" <<'EOF'
+          #[test]
+          fn runs_as_x86_64() {
+              assert_eq!(std::env::consts::ARCH, "x86_64");
+          }
+          EOF
+          rustc "+$host_toolchain" --target x86_64-apple-darwin --test "$RUNNER_TEMP/rosetta.rs" -o "$RUNNER_TEMP/rosetta-test"
+          file "$RUNNER_TEMP/rosetta-test"
+          translated="$(arch -x86_64 /usr/sbin/sysctl -n sysctl.proc_translated)"
+          test "$translated" = 1
+          printf 'sysctl.proc_translated=%s\n' "$translated"
+          arch -x86_64 "$RUNNER_TEMP/rosetta-test"
