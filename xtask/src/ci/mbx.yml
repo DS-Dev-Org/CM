@@ -4,7 +4,7 @@
           backend: github
           version: ${{ inputs.version }}
           working-directory: target/upstream/codex/codex-rs
-          save-on-workflow-dispatch: true
+          save-on-workflow-dispatch: ${{ inputs.cache_write }}
           incremental: false
           raise-dirty-page-limits: false
       - name: 构建、测试与打包

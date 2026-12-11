@@ -15,8 +15,7 @@ jobs:
   build:
     if: inputs.platform == '@PLATFORM@'
     runs-on: @RUNNER@
-@CONTAINER@    cache-mode: ${{ inputs.cache_write && 'write' || 'read' }}
-    timeout-minutes: 100
+@CONTAINER@    timeout-minutes: 100
     defaults:
       run:
         shell: bash
