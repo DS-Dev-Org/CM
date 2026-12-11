@@ -1,0 +1,77 @@
+name: M0-04 mbx 失败统计验证
+on:
+  push:
+    branches: [validation/m0-04-mbx-metrics]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: quay.io/pypa/manylinux_2_28_x86_64:latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 准备工具链和上游
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          bash xtask/src/ci/setup.sh x86_64-unknown-linux-gnu cargo xtask ci prepare linux-x64
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+        id: mbx
+        with:
+          backend: github
+          version: '2.0.1'
+          working-directory: target/upstream/codex/codex-rs
+          incremental: false
+          raise-dirty-page-limits: false
+      - name: 触发预期的 workspace 测试失败
+        env:
+          CM_CI_PREPARED: linux-x64
+          CM_CI_MBX_VERSION: ${{ steps.mbx.outputs.mbx-version }}
+        run: cargo xtask ci linux-x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && hashFiles('target/ci-metrics.json') != '' }}
+        with:
+          name: cm-mbx-metrics
+          path: target/ci-metrics.json
+          if-no-files-found: error
+          retention-days: 14
+
+  summary:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 检查失败作业的统计仍写入摘要
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p target
+          jq -n --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson id "$GITHUB_RUN_ID" '
+            {sha: $sha, version: "2.0.1",
+             runs: [{repo: $repo, platform: "linux-x64", id: $id, conclusion: "failure", worker_sha: $sha, seconds: 42}]}
+          ' > target/ci-dispatched.json
+          if cargo xtask ci report; then
+            exit 1
+          fi
+          python3 - "$GITHUB_STEP_SUMMARY" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          summary = pathlib.Path(sys.argv[1]).read_text()
+          assert 'mbx `2.0.1`' in summary
+          assert re.search(r'\| failure \| 42 \| \d+ \| \d+ \| \d+ \| \d+ \|', summary), summary
+          PY

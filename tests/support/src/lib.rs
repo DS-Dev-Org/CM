@@ -106,6 +106,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mbx_metrics_probe_fails_on_purpose() {
+        panic!("预期的 mbx 统计探针失败");
+    }
+
+    #[test]
     fn temp_home_owns_its_directories() {
         let path = {
             let home = TempHome::new().unwrap();
