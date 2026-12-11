@@ -6,7 +6,7 @@
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -386,7 +386,7 @@ fn windows_temp(root: &Path, platform: &Platform) -> Result<Option<tempfile::Tem
     if !platform.host.contains("windows") {
         return Ok(None);
     }
-    let path = root.join("target");
+    let path = env::var_os("RUNNER_TEMP").map_or_else(|| root.join("target"), PathBuf::from);
     fs::create_dir_all(&path)?;
     Ok(Some(tempfile::tempdir_in(path)?))
 }
