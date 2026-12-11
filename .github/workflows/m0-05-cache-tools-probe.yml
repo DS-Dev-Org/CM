@@ -54,3 +54,56 @@ jobs:
             cargo xtask ci dispatch-plan linux-x64 "$mode" --trigger warmup --ref refs/heads/main |
               jq -e '.trigger == "warmup" and .cache.write and .stages == ["setup","compile"]'
           done
+      - name: 汇总已完成的构建库试跑
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          mkdir -p target
+          for mode in sccache mbx; do
+            for platform in linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64; do
+              repo="${GITHUB_REPOSITORY_OWNER}/CM-build-$platform"
+              [[ "$mode" != mbx ]] || repo="$repo-mbx"
+              case "$mode/$platform" in
+                sccache/linux-x64) id=48855240513 ;;
+                sccache/linux-arm64) id=48847489237 ;;
+                sccache/windows-arm64) id=48847509947 ;;
+                mbx/linux-x64) id=48847467690 ;;
+                mbx/linux-arm64) id=48847500564 ;;
+                mbx/windows-x64) id=48847531264 ;;
+                mbx/windows-arm64) id=48847520987 ;;
+                *) id=0 ;;
+              esac
+              if [[ "$id" != 0 ]]; then
+                gh api "repos/$repo/actions/runs/$id" |
+                  jq -c --arg repo "$repo" --arg platform "$platform" '
+                    if .status == "completed" then
+                      {repo:$repo, platform:$platform, id, conclusion, worker_sha:.head_sha,
+                       seconds:((.updated_at|fromdateiso8601)-(.run_started_at|fromdateiso8601))}
+                    else {repo:$repo, platform:$platform, conclusion:"试跑待结束"} end'
+              else
+                jq -cn --arg repo "$repo" --arg platform "$platform" \
+                  '{repo:$repo, platform:$platform, conclusion:"未纳入试跑"}'
+              fi
+            done | jq -s --arg mode "$mode" '
+              {sha:"751306c23a023bc86b7fd86ee069dacd4bb420ec", pipeline:$mode, trigger:"manual",
+               reference:"validation/m0-05-plan", version:(if $mode == "mbx" then "2.0.1" else null end), runs:.}' \
+              > target/ci-dispatched.json
+            # macOS 没有试跑，部分试跑含预期失败，但报告应照常生成。
+            touch "$RUNNER_TEMP/$mode.md"
+            GITHUB_STEP_SUMMARY="$RUNNER_TEMP/$mode.md" cargo xtask ci report || test -s target/ci-cache-results.json
+            mv target/ci-cache-results.json "$RUNNER_TEMP/$mode.json"
+          done
+          jq -e '[.runs[] | select(.platform == "linux-x64")][0].report.tests == "passed"' "$RUNNER_TEMP/sccache.json"
+          jq -e 'any(.runs[]; .report.mbx.version == "2.0.1" and .report.restore.mbx.status != null and .report.save.mbx.status != null)' "$RUNNER_TEMP/mbx.json"
+          cargo xtask ci cache summary "$RUNNER_TEMP/sccache.json" "$RUNNER_TEMP/mbx.json"
+          test "$(awk '/^\| (linux|windows|macos)-/{n++} END {print n}' "$GITHUB_STEP_SUMMARY")" = 12
+          jq -es 'length == 12 and all(.[]; .bytes <= 9000000000)' "$RUNNER_TEMP/cache-usage.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: cm-cache-app-probe
+          path: |
+            ${{ runner.temp }}/cache-usage.jsonl
+            ${{ runner.temp }}/sccache.json
+            ${{ runner.temp }}/mbx.json
+          if-no-files-found: error
