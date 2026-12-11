@@ -11,8 +11,6 @@
           toolchain: ${{ fromJSON(inputs.plan).mbx.toolchain }}
           working-directory: cm/target/upstream/codex/codex-rs
           save-on-workflow-dispatch: ${{ fromJSON(inputs.plan).cache.write }}
-          incremental: false
-          raise-dirty-page-limits: false
       - name: 编译
         id: compile
         env:
