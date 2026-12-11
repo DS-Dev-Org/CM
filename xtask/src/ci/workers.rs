@@ -313,9 +313,9 @@ pub(super) fn wait(root: &Path) -> Result {
                     "--repo",
                     &run.repo,
                     "--json",
-                    "startedTime,updatedAt",
+                    "startedAt,updatedAt",
                     "--jq",
-                    "(.updatedAt | fromdateiso8601) - (.startedTime | fromdateiso8601)",
+                    "(.updatedAt | fromdateiso8601) - (.startedAt | fromdateiso8601)",
                 ]));
                 run.seconds = times
                     .ok()
