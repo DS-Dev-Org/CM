@@ -116,9 +116,11 @@ fn mbx_results(
     let restore = if exact {
         Some(cache::restore(&key, &key, size(&key, false)))
     } else if let Some(job) = job {
-        let log = capture(
-            command(root, "gh").args(["api", &format!("repos/{repo}/actions/jobs/{job}/logs")]),
-        )?;
+        let log = capture(command(root, "gh").args([
+            "api",
+            "--allow-escape-sequences",
+            &format!("repos/{repo}/actions/jobs/{job}/logs"),
+        ]))?;
         mbx_restore_log(&String::from_utf8_lossy(&log.stdout))
             .map(|matched| cache::restore(matched, &key, size(matched, false)))
     } else {
