@@ -198,8 +198,9 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         if report["sha"] != sha
             || report["platform"] != platform.name
             || report["pipeline"] != mode.name()
+            || !report["steps"].is_object()
         {
-            return Err("缓存报告属于其他源码、平台或缓存模式，请先执行 setup".into());
+            return Err("缓存报告无效或与当前构建不符，请先执行 setup".into());
         }
         report
     } else {
@@ -218,6 +219,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
     let run_stages = (|| -> Result {
         for stage in stages {
             let phase_start = std::time::Instant::now();
+            begin_stage(root, &mut report, stage)?;
             let result = match stage {
                 Stage::Setup => (|| -> Result {
                     if mode == Cache::Sccache {
@@ -228,15 +230,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                     }
                     Ok(())
                 })(),
-                Stage::Compile => {
-                    report["tests"] = json!("skipped");
-                    if let Some(steps) = report["steps"].as_object_mut() {
-                        steps.remove("test");
-                        steps.remove("package");
-                        steps.remove("report");
-                    }
-                    compile(root, &upstream, platform, mode, &mut report)
-                }
+                Stage::Compile => compile(root, &upstream, platform, mode, &mut report),
                 Stage::Test | Stage::Package
                     if report["steps"]["compile"]["status"] != "passed" =>
                 {
@@ -263,10 +257,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 "seconds": phase_start.elapsed().as_secs_f64(),
                 "error": result.as_ref().err().map(ToString::to_string)
             });
-            fs::create_dir_all(root.join("target"))?;
-            let mut file = tempfile::NamedTempFile::new_in(root.join("target"))?;
-            serde_json::to_writer_pretty(&mut file, &report)?;
-            file.persist(root.join(REPORT))?;
+            save_report(root, &report)?;
             result?;
         }
         Ok(())
@@ -288,6 +279,35 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         start.elapsed().as_secs_f64()
     );
     std::io::stdout().flush()?;
+    Ok(())
+}
+
+fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
+    if matches!(stage, Stage::Compile | Stage::Test) {
+        report["tests"] = json!("skipped");
+        if let Some(steps) = report["steps"].as_object_mut() {
+            steps.remove("package");
+            steps.remove("report");
+            if stage == Stage::Compile {
+                steps.remove("test");
+            }
+        }
+    }
+    if stage == Stage::Compile
+        && let Some(report) = report.as_object_mut()
+    {
+        report.remove("sccache");
+    }
+    report["steps"][stage.name()] = json!({"status": "running"});
+    save_report(root, report)
+}
+
+fn save_report(root: &Path, report: &Value) -> Result {
+    let directory = root.join("target");
+    fs::create_dir_all(&directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+    serde_json::to_writer_pretty(&mut file, report)?;
+    file.persist(root.join(REPORT))?;
     Ok(())
 }
 
@@ -488,8 +508,9 @@ fn glibc_symbols(symbols: &str) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cache, Path, glibc_symbols};
+    use super::{Cache, Path, REPORT, Stage, Value, begin_stage, fs, glibc_symbols};
     use crate::ci::PLATFORMS;
+    use serde_json::json;
 
     #[test]
     fn glibc_symbol_limit() {
@@ -530,5 +551,27 @@ mod tests {
                 assert_eq!(override_value("SCCACHE_IDLE_TIMEOUT").unwrap(), "0");
             }
         }
+    }
+
+    #[test]
+    fn interrupted_compile_cannot_reuse_a_previous_pass() {
+        let root = tempfile::tempdir().unwrap();
+        let mut report = json!({
+            "tests": "passed",
+            "sccache": {"hit": 1},
+            "steps": {
+                "compile": {"status": "passed"},
+                "test": {"status": "passed"},
+                "package": {"status": "passed"}
+            }
+        });
+        begin_stage(root.path(), &mut report, Stage::Compile).unwrap();
+        let bytes = fs::read(root.path().join(REPORT)).unwrap();
+        let report: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report["steps"]["compile"]["status"], "running");
+        assert_eq!(report["tests"], "skipped");
+        assert!(report["steps"]["test"].is_null());
+        assert!(report["steps"]["package"].is_null());
+        assert!(report["sccache"].is_null());
     }
 }
