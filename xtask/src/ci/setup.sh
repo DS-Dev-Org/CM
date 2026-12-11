@@ -8,22 +8,24 @@ if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
 fi
 if [[ ${AUDITWHEEL_POLICY:-} == manylinux_2_28 ]]; then
-  if ! rpm -q alsa-lib-devel libcap-devel >/dev/null; then
-    dnf install -y alsa-lib-devel libcap-devel
+  if ! rpm -q alsa-lib-devel libcap-devel openssl-devel >/dev/null; then
+    dnf install -y alsa-lib-devel libcap-devel openssl-devel
   fi
-  if [[ -n ${CM_CI_UID:-} ]]; then
-    command -v setpriv >/dev/null || dnf install -y util-linux
+  if [[ ${CM_CI_UID:-0} != 0 ]]; then
+    command -v runuser >/dev/null || dnf install -y util-linux
+    command -v useradd >/dev/null || dnf install -y shadow-utils
     cm_uid=$CM_CI_UID
     cm_gid=$CM_CI_GID
     unset CM_CI_UID CM_CI_GID
     cm_scratch="$(mktemp -d)"
     chown "$cm_uid:$cm_gid" "$cm_scratch"
-    export CARGO_HOME="$cm_scratch/cargo" RUSTUP_HOME="$cm_scratch/rustup" GIT_CONFIG_GLOBAL=/dev/null
-    exec setpriv --reuid "$cm_uid" --regid "$cm_gid" --clear-groups bash "$0" "$rust_host" "$@"
+    getent group "$cm_gid" >/dev/null || groupadd --gid "$cm_gid" cm-build
+    useradd --non-unique --uid "$cm_uid" --gid "$cm_gid" --home-dir "$cm_scratch" --no-create-home cm-build
+    exec runuser -u cm-build -- bash "$0" "$rust_host" "$@"
   fi
   export PATH="/opt/python/cp312-cp312/bin:$PATH"
   if ! command -v rustup >/dev/null; then
-    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
   fi
 fi
