@@ -16,7 +16,7 @@ use super::{Platform, Result, SCCACHE_DIR, capture, command, run_command, tools}
 
 const UPSTREAM: &str = "target/upstream/codex/codex-rs";
 const OUTPUT: &str = "target/ci-output";
-const REPORT: &str = "target/cache-report.json";
+pub(super) const REPORT: &str = "target/cache-report.json";
 const TEST_MODS: &str = "target/cm-test-mods";
 
 pub(super) fn prepare(root: &Path, platform: &Platform) -> Result {
@@ -262,16 +262,6 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         }
         Ok(())
     })();
-    if args.is_empty()
-        && let Some(version) = version
-        && let Err(error) =
-            super::workers::write_mbx_stats(root, &upstream, &version, start.elapsed())
-    {
-        if run_stages.is_ok() {
-            return Err(error);
-        }
-        eprintln!("采集 mbx 统计失败：{error}");
-    }
     run_stages?;
     println!(
         "{} 完成，耗时 {:.1} 秒",
@@ -303,7 +293,7 @@ fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
     save_report(root, report)
 }
 
-fn save_report(root: &Path, report: &Value) -> Result {
+pub(super) fn save_report(root: &Path, report: &Value) -> Result {
     let directory = root.join("target");
     fs::create_dir_all(&directory)?;
     let mut file = tempfile::NamedTempFile::new_in(&directory)?;

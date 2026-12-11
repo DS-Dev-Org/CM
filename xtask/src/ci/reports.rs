@@ -1,0 +1,494 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::cache::{self, BUDGET, cache_count};
+use super::workers::{Dispatch, WorkerRun, api, owner};
+use super::{PLATFORMS, Result, capture, command};
+
+const RESULTS: &str = "ci-cache-results.json";
+const REPORT: &str = "cache-report.json";
+
+#[derive(Deserialize, Serialize)]
+struct RunResult {
+    #[serde(flatten)]
+    worker: WorkerRun,
+    bytes: Option<u64>,
+    report: Option<Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Batch {
+    sha: String,
+    pipeline: String,
+    trigger: String,
+    runs: Vec<RunResult>,
+}
+
+fn download<T: DeserializeOwned>(
+    root: &Path,
+    repo: &str,
+    id: u64,
+    artifact: &str,
+    filename: &str,
+) -> Result<T> {
+    let dir = tempfile::tempdir()?;
+    capture(
+        command(root, "gh")
+            .args([
+                "run",
+                "download",
+                &id.to_string(),
+                "--repo",
+                repo,
+                "--name",
+                artifact,
+                "--dir",
+            ])
+            .arg(dir.path()),
+    )?;
+    Ok(serde_json::from_slice(&fs::read(
+        dir.path().join(filename),
+    )?)?)
+}
+
+fn mbx_restore_log(log: &str) -> Option<&str> {
+    log.lines().find_map(|line| {
+        if line.trim_end().ends_with("No mbx cache found") {
+            Some("")
+        } else {
+            line.split_once("Restored mbx cache from ")
+                .map(|(_, key)| key.trim())
+                .filter(|key| !key.is_empty())
+        }
+    })
+}
+
+fn mbx_results(
+    root: &Path,
+    repo: &str,
+    id: u64,
+    report: &mut Value,
+    reference: &str,
+    success: bool,
+) -> Result {
+    let entries = cache::entries(root, repo)?;
+    let mbx = &report["mbx"];
+    let key = mbx["cache_key"].as_str().unwrap_or("");
+    let exact = mbx["cache_hit"] == true;
+    let size = |key: &str, current_ref: bool| {
+        entries
+            .iter()
+            .filter(|entry| entry.key == key)
+            .filter(|entry| {
+                entry.reference == reference || !current_ref && entry.reference == "refs/heads/main"
+            })
+            .max_by_key(|entry| entry.reference == reference)
+            .map(|entry| entry.size_in_bytes)
+    };
+    let bytes = size(key, true);
+    let result = if report["cache_write"] == false || mbx["cache_save_eligible"] == false {
+        "not_allowed"
+    } else if exact {
+        "exists"
+    } else if success && bytes.is_some() {
+        "saved"
+    } else if !success {
+        "guarded"
+    } else {
+        "error"
+    };
+    let save = json!({
+        "status": result,
+        "reason": mbx["cache_save_reason"],
+        "key": key,
+        "bytes": bytes,
+    });
+    let restore = if exact {
+        Some(cache::restore(key, key, size(key, false)))
+    } else {
+        let jobs = api(root, &format!("repos/{repo}/actions/runs/{id}/jobs"))?;
+        let job = jobs["jobs"][0]["id"].as_u64().ok_or("mbx 运行缺少作业")?;
+        let log = capture(
+            command(root, "gh").args(["api", &format!("repos/{repo}/actions/jobs/{job}/logs")]),
+        )?;
+        mbx_restore_log(&String::from_utf8_lossy(&log.stdout))
+            .map(|matched| cache::restore(matched, key, size(matched, false)))
+    };
+    if let Some(restore) = restore {
+        report["restore"]["mbx"] = restore;
+    }
+    report["save"]["mbx"] = save;
+    Ok(())
+}
+
+pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
+    let reference = format!("refs/heads/{}", state.reference);
+    let mut passed = true;
+    let mut runs = Vec::with_capacity(state.runs.len());
+    for worker in state.runs {
+        let success = worker.conclusion.as_deref() == Some("success");
+        passed &= success;
+        let usage = format!("repos/{}/actions/cache/usage", worker.repo);
+        let bytes = match api(root, &usage) {
+            Ok(value) => value["active_caches_size_in_bytes"].as_u64(),
+            Err(error) => {
+                eprintln!("{} 缓存用量：{error}", worker.repo);
+                None
+            }
+        };
+        passed &= bytes.is_some();
+        let mut report = None;
+        if let Some(id) = worker.id
+            && worker.conclusion.is_some()
+        {
+            match download::<Value>(root, &worker.repo, id, "cache-report", REPORT) {
+                Ok(mut build)
+                    if build["sha"] == state.sha
+                        && build["platform"] == worker.platform
+                        && build["pipeline"] == state.pipeline
+                        && build["trigger"] == state.trigger =>
+                {
+                    if let Some(version) = &state.version {
+                        passed &= build["mbx"]["version"] == version.as_str();
+                        if state.trigger == "mbx-upgrade" {
+                            passed &= build["tests"] == "passed";
+                        }
+                        if let Err(error) =
+                            mbx_results(root, &worker.repo, id, &mut build, &reference, success)
+                        {
+                            eprintln!("{} mbx 缓存条目：{error}", worker.repo);
+                        }
+                    } else if success && build["steps"]["package"]["status"] == "passed" {
+                        let artifact = format!(
+                            "repos/{}/actions/runs/{id}/artifacts?name=cm-{}",
+                            worker.repo, worker.platform
+                        );
+                        if !api(root, &artifact).is_ok_and(|value| value["total_count"] == 1) {
+                            eprintln!("{} 缺少对应的 CM 产物", worker.repo);
+                            passed = false;
+                        }
+                    }
+                    if success {
+                        passed &= build["steps"]["compile"]["status"] == "passed"
+                            && (state.trigger == "warmup"
+                                || state.pipeline == "mbx"
+                                || build["steps"]["package"]["status"] == "passed");
+                    }
+                    report = Some(build);
+                }
+                Ok(_) => eprintln!("{} 的缓存报告与派发计划不符", worker.repo),
+                Err(error) => eprintln!("{} 缓存报告：{error}", worker.repo),
+            }
+        }
+        passed &= report.is_some();
+        runs.push(RunResult {
+            worker,
+            bytes,
+            report,
+        });
+    }
+    let batch = Batch {
+        sha: state.sha,
+        pipeline: state.pipeline,
+        trigger: state.trigger,
+        runs,
+    };
+    let mut output = tempfile::NamedTempFile::new_in(root.join("target"))?;
+    serde_json::to_writer_pretty(&mut output, &batch)?;
+    output.persist(root.join("target").join(RESULTS))?;
+    table(&[batch])?;
+    if passed {
+        Ok(())
+    } else {
+        Err("部分构建库未完成或验证失败".into())
+    }
+}
+
+fn table(batches: &[Batch]) -> Result {
+    let mut summary: Box<dyn Write> = if let Ok(path) = env::var("GITHUB_STEP_SUMMARY") {
+        Box::new(OpenOptions::new().append(true).open(path)?)
+    } else {
+        Box::new(std::io::stdout().lock())
+    };
+    let first = &batches[0];
+    if batches
+        .iter()
+        .any(|batch| batch.sha != first.sha || batch.trigger != first.trigger)
+    {
+        return Err("缓存报告来自不同的派发".into());
+    }
+    writeln!(summary, "CM 源码 `{}` · {}\n", first.sha, first.trigger)?;
+    writeln!(
+        summary,
+        "| 平台 | 流水线 | 运行 | Worker SHA | 结果 | 总秒数 | 编译秒数 | 命中 / 未命中 / 绕过 | 恢复 | 保存 | 测试 | 库用量（字节） |"
+    )?;
+    writeln!(
+        summary,
+        "| --- | --- | --- | --- | --- | ---: | ---: | --- | --- | --- | --- | ---: |"
+    )?;
+    for platform in PLATFORMS {
+        for batch in batches {
+            let Some(row) = batch
+                .runs
+                .iter()
+                .find(|row| row.worker.platform == platform.name)
+            else {
+                continue;
+            };
+            let run = &row.worker;
+            let link = run.id.map_or_else(
+                || "–".to_owned(),
+                |id| format!("[{id}](https://github.com/{}/actions/runs/{id})", run.repo),
+            );
+            let report = row.report.as_ref().unwrap_or(&Value::Null);
+            let stage = &report["steps"]["compile"];
+            let number = |value: Option<u64>| {
+                value.map_or_else(|| "–".to_owned(), |value| value.to_string())
+            };
+            let (hits, misses, bypasses) = if batch.pipeline == "mbx" {
+                let compilations = &report["mbx"]["compilations"];
+                (
+                    compilations["hits"].as_u64(),
+                    compilations["misses"].as_u64(),
+                    compilations["bypasses"].as_u64(),
+                )
+            } else {
+                let stats = &report["sccache"]["stats"];
+                (
+                    cache_count(stats, "cache_hits"),
+                    cache_count(stats, "cache_misses"),
+                    stats["requests_not_cacheable"].as_u64(),
+                )
+            };
+            let pipeline = batch.pipeline.as_str();
+            let cache_tool = report["mbx"]["version"].as_str().map_or_else(
+                || pipeline.to_owned(),
+                |version| format!("{pipeline} {version}"),
+            );
+            let bytes = row.bytes.map_or_else(
+                || "–".to_owned(),
+                |bytes| {
+                    if bytes > BUDGET {
+                        format!("{bytes} ⚠️ 超过 9 GB")
+                    } else {
+                        bytes.to_string()
+                    }
+                },
+            );
+            writeln!(
+                summary,
+                "| {} | {cache_tool} | {link} | `{}` | {} | {} | {} | {} / {} / {} | {} | {} | {} | {bytes} |",
+                run.platform,
+                run.worker_sha.as_deref().unwrap_or("–"),
+                run.conclusion.as_deref().unwrap_or("等待超时"),
+                run.seconds
+                    .map_or_else(|| "–".to_owned(), |value| value.to_string()),
+                stage["seconds"]
+                    .as_f64()
+                    .map_or_else(|| "–".to_owned(), |value| format!("{value:.1}")),
+                number(hits),
+                number(misses),
+                number(bypasses),
+                report["restore"][pipeline]["status"]
+                    .as_str()
+                    .unwrap_or("–"),
+                report["save"][pipeline]["status"].as_str().unwrap_or("–"),
+                report["tests"].as_str().unwrap_or("–"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn summarize(files: &[String]) -> Result {
+    let mut batches = files
+        .iter()
+        .map(|file| Ok(serde_json::from_slice::<Batch>(&fs::read(file)?)?))
+        .collect::<Result<Vec<_>>>()?;
+    batches.sort_by(|left, right| right.pipeline.cmp(&left.pipeline));
+    table(&batches)
+}
+
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    let right = *values.get(middle)?;
+    Some(if values.len().is_multiple_of(2) {
+        (values[middle - 1] + right) / 2.0
+    } else {
+        right
+    })
+}
+
+fn warm_seconds(rows: &[&RunResult], pipeline: &str) -> Option<f64> {
+    median(
+        rows.iter()
+            .filter_map(|row| {
+                let report = row.report.as_ref()?;
+                let status = report["restore"][pipeline]["status"].as_str()?;
+                (matches!(status, "exact" | "prefix")
+                    && report["steps"]["compile"]["status"] == "passed")
+                    .then(|| report["steps"]["compile"]["seconds"].as_f64())
+                    .flatten()
+            })
+            .collect(),
+    )
+}
+
+fn compare_pushes(pushes: &[[Batch; 2]]) -> Vec<Value> {
+    PLATFORMS.iter().map(|platform| {
+        let mut standard = Vec::new();
+        let mut mbx = Vec::new();
+        let mut matched = 0;
+        let mut paired = 0;
+        for [left, right] in pushes {
+            if left.trigger != "push" || right.trigger != "push" || left.sha != right.sha {
+                continue;
+            }
+            let left = left.runs.iter().find(|row| row.worker.platform == platform.name);
+            let right = right.runs.iter().find(|row| row.worker.platform == platform.name);
+            standard.extend(left);
+            mbx.extend(right);
+            let tests = |row: Option<&RunResult>| match row.and_then(|row| row.report.as_ref()) {
+                Some(report) if report["tests"] == "passed" => Some(true),
+                Some(report) if report["tests"] == "failed" => Some(false),
+                _ => None,
+            };
+            if let (Some(left), Some(right)) = (tests(left), tests(right)) {
+                paired += 1;
+                matched += usize::from(left == right);
+            }
+        }
+        let standard_seconds = warm_seconds(&standard, "sccache");
+        let mbx_seconds = warm_seconds(&mbx, "mbx");
+        json!({
+            "platform": platform.name,
+            "sccache_warm_median_seconds": standard_seconds,
+            "mbx_warm_median_seconds": mbx_seconds,
+            "mbx_over_sccache": mbx_seconds.zip(standard_seconds).and_then(|(mbx, left)| (left > 0.0).then_some(mbx / left)),
+            "sccache_max_cache_bytes": standard.iter().filter_map(|row| row.bytes).max(),
+            "mbx_max_cache_bytes": mbx.iter().filter_map(|row| row.bytes).max(),
+            "tests_matched": matched,
+            "tests_paired": paired,
+        })
+    }).collect()
+}
+
+pub(super) fn compare(root: &Path, last: usize) -> Result {
+    if last == 0 {
+        return Err("--last 必须至少为 1".into());
+    }
+    let source = env::var("GITHUB_REPOSITORY")?;
+    owner(&source)?;
+    let output = capture(command(root, "gh").args([
+        "run",
+        "list",
+        "--repo",
+        &source,
+        "--branch",
+        "main",
+        "--event",
+        "push",
+        "--workflow",
+        "cm-build.yml",
+        "--limit",
+        &last.to_string(),
+        "--json",
+        "databaseId",
+    ]))?;
+    let runs: Vec<Value> = serde_json::from_slice(&output.stdout)?;
+    let mut pushes = Vec::new();
+    for id in runs.iter().filter_map(|run| run["databaseId"].as_u64()) {
+        let standard = download(root, &source, id, "cm-cache-standard", RESULTS);
+        let mbx = download(root, &source, id, "cm-cache-mbx", RESULTS);
+        match (standard, mbx) {
+            (Ok(standard), Ok(mbx)) => pushes.push([standard, mbx]),
+            (Err(error), _) | (_, Err(error)) => {
+                eprintln!("主仓库运行 #{id} 的配对报告不可用：{error}")
+            }
+        }
+    }
+    if pushes.is_empty() {
+        return Err("没有可对照的 main push 缓存报告".into());
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&compare_pushes(&pushes))?
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_mbx_partial_restore_from_miss() {
+        assert_eq!(
+            mbx_restore_log("2026-12-12T00:00:00Z Restored mbx cache from mbx-v1-main"),
+            Some("mbx-v1-main")
+        );
+        assert_eq!(
+            mbx_restore_log("2026-12-12T00:00:00Z No mbx cache found"),
+            Some("")
+        );
+        assert_eq!(mbx_restore_log("action stopped before restore"), None);
+    }
+
+    fn fixture(pipeline: &str, trigger: &str, seconds: f64, tests: &str, bytes: u64) -> Batch {
+        let mut restore = json!({});
+        restore[pipeline] = json!({"status": "prefix"});
+        serde_json::from_value(json!({
+            "sha": "matched",
+            "pipeline": pipeline,
+            "trigger": trigger,
+            "runs": [{
+                "repo": "example/CM-build-linux-x64",
+                "platform": "linux-x64",
+                "bytes": bytes,
+                "report": {
+                    "restore": restore,
+                    "steps": {"compile": {"status": "passed", "seconds": seconds}},
+                    "tests": tests,
+                }
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn compares_warm_pushes_and_ignores_warmup() {
+        let result = compare_pushes(&[
+            [
+                fixture("sccache", "push", 120.0, "passed", 1200),
+                fixture("mbx", "push", 60.0, "passed", 2000),
+            ],
+            [
+                fixture("sccache", "push", 100.0, "passed", 1100),
+                fixture("mbx", "push", 50.0, "failed", 2100),
+            ],
+            [
+                fixture("sccache", "warmup", 20.0, "skipped", 5000),
+                fixture("mbx", "warmup", 30.0, "skipped", 6000),
+            ],
+        ]);
+        let row = &result[0];
+        assert_eq!(row["sccache_warm_median_seconds"], 110.0);
+        assert_eq!(row["mbx_warm_median_seconds"], 55.0);
+        assert_eq!(row["mbx_over_sccache"], 0.5);
+        assert_eq!(row["sccache_max_cache_bytes"], 1200);
+        assert_eq!(row["mbx_max_cache_bytes"], 2100);
+        assert_eq!(row["tests_matched"], 1);
+        assert_eq!(row["tests_paired"], 2);
+    }
+}

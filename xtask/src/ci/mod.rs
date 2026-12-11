@@ -11,6 +11,7 @@ use std::process::{Command, Output};
 mod build;
 mod cache;
 mod plan;
+mod reports;
 mod tools;
 mod workers;
 

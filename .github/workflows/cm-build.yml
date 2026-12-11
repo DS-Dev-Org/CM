@@ -4,15 +4,20 @@ on:
   push:
     branches: [main, 'release/**']
     tags: ['v*']
+  workflow_dispatch:
+  schedule:
+    - cron: '13 3 * * 1,4'
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/cm-dispatch.yml
     with:
       kind: standard
+      trigger: ${{ github.event_name != 'push' && 'warmup' || '' }}
     secrets: inherit
 
   mbx:
@@ -20,4 +25,25 @@ jobs:
     uses: ./.github/workflows/cm-dispatch.yml
     with:
       kind: mbx
+      trigger: ${{ github.event_name != 'push' && 'warmup' || '' }}
     secrets: inherit
+
+  summary:
+    needs: [build, mbx]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 并排汇总构建缓存
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'cm-cache-*' --dir "$RUNNER_TEMP/cm-cache"
+          mapfile -t reports < <(find "$RUNNER_TEMP/cm-cache" -type f -name ci-cache-results.json)
+          cargo xtask ci cache summary "${reports[@]}"

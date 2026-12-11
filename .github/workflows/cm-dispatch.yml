@@ -78,3 +78,11 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.wait-token.outputs.token || steps.dispatch-token.outputs.token }}
         run: cargo xtask ci report
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.dispatch-token.outcome == 'success' }}
+        with:
+          name: cm-cache-${{ inputs.kind }}
+          path: target/ci-cache-results.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true

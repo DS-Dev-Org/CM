@@ -3,11 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-use std::env;
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
+use std::{env, fs};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,10 +21,10 @@ pub(super) const BUDGET: u64 = 9_000_000_000;
 pub(super) struct Entry {
     id: u64,
     #[serde(rename = "ref")]
-    reference: String,
-    key: String,
+    pub(super) reference: String,
+    pub(super) key: String,
     created_at: String,
-    size_in_bytes: u64,
+    pub(super) size_in_bytes: u64,
 }
 
 pub(super) fn rest(root: &Path, method: &str, path: &str) -> Result<Value> {
@@ -181,6 +181,12 @@ fn prune_run(root: &Path) -> Result {
             .find(|entry| entry.key == key && entry.reference == reference)
         {
             let older = older_snapshot(&cache, current, platform.name)?;
+            let path = root.join(super::build::REPORT);
+            if path.is_file() && !older.is_empty() {
+                let mut report: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                report["previous_snapshots"] = serde_json::to_value(&older)?;
+                super::build::save_report(root, &report)?;
+            }
             remove(root, &repo, &older)?;
             println!("本次快照已保存，修剪了 {} 项缓存", older.len());
             return Ok(());
@@ -192,7 +198,7 @@ fn prune_run(root: &Path) -> Result {
     Err("GitHub 尚未列出本次快照，原有条目保留".into())
 }
 
-fn restore(matched: &str, primary: &str, size: Option<u64>) -> Value {
+pub(super) fn restore(matched: &str, primary: &str, size: Option<u64>) -> Value {
     let status = if matched.is_empty() {
         "miss"
     } else if matched == primary {
@@ -253,7 +259,12 @@ pub(super) fn record_worker(root: &Path, plan: Option<&Value>, report: &mut Valu
     if plan["pipeline"] == "sccache" {
         let key = run_key(plan)?;
         let matched = env::var("CM_SCCACHE_MATCHED").unwrap_or_default();
-        report["restore"]["sccache"] = restore(&matched, &key, size(&matched, false));
+        let restored_size = size(&matched, false).or_else(|| {
+            report["previous_snapshots"].as_array()?.iter()
+                .find(|entry| entry["key"] == matched && entry["ref"] == reference)?
+                ["size_in_bytes"].as_u64()
+        });
+        report["restore"]["sccache"] = restore(&matched, &key, restored_size);
         report["save"]["sccache"] = save(
             write,
             matched == key,
@@ -298,6 +309,15 @@ fn select<'a>(
 }
 
 pub(super) fn run(root: &Path, args: &[String]) -> Result {
+    match args {
+        [command, flag, count] if command == "compare" && flag == "--last" => {
+            return super::reports::compare(root, count.parse()?);
+        }
+        [command, files @ ..] if command == "summary" && !files.is_empty() => {
+            return super::reports::summarize(files);
+        }
+        _ => {}
+    }
     let (command, options) = args
         .split_first()
         .ok_or("cache 需要 list、usage、prune 或 compare")?;
@@ -367,4 +387,72 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: u64, key: &str, reference: &str) -> Entry {
+        serde_json::from_value(json!({
+            "id": id,
+            "ref": reference,
+            "key": key,
+            "created_at": "2026-12-12T01:00:00Z",
+            "size_in_bytes": 100,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn selects_only_the_older_snapshots_in_the_same_worker_ref_and_line() {
+        let main = "refs/heads/main";
+        let current = entry(6, "cm-g2-sccache-linux-x64-1.95.0-main-100-1", main);
+        let cache = [
+            entry(1, "cm-g1-sccache-linux-x64-1.94.0-main-10-1", main),
+            entry(2, "cm-g2-sccache-linux-x64-1.95.0-release-0.174-20-1", main),
+            entry(
+                3,
+                "cm-g2-sccache-linux-x64-1.95.0-main-30-1",
+                "refs/heads/validation",
+            ),
+            entry(4, &format!("cm-g2-deps-linux-x64-{}", "a".repeat(64)), main),
+            entry(5, &format!("cm-g1-deps-linux-x64-{}", "b".repeat(64)), main),
+            entry(7, "cm-g2-sccache-linux-x64-1.95.0-main-101-1", main),
+            entry(8, "sccache-v1-a1b2c3-102-1", main),
+        ];
+        let ids = |entries: Vec<&Entry>| entries.iter().map(|entry| entry.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(older_snapshot(&cache, &current, "linux-x64").unwrap()),
+            [1, 5]
+        );
+        assert_eq!(
+            ids(select(&cache, "linux-x64", Some("g1"), Some("main"))),
+            [1]
+        );
+        assert_eq!(
+            ids(select(&cache, "linux-x64", Some("g2"), None)),
+            [2, 3, 4, 7]
+        );
+    }
+
+    #[test]
+    fn cache_step_success_requires_a_visible_entry() {
+        assert_eq!(
+            save(true, false, "success", None, "snapshot")["status"],
+            "error"
+        );
+        assert_eq!(
+            save(true, false, "success", Some(100), "snapshot")["status"],
+            "saved"
+        );
+        assert_eq!(
+            save(false, false, "skipped", None, "snapshot")["status"],
+            "not_allowed"
+        );
+        assert_eq!(
+            save(true, false, "skipped", None, "snapshot")["status"],
+            "guarded"
+        );
+    }
 }
