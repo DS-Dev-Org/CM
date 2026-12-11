@@ -61,7 +61,7 @@ impl Kind {
 
 pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
     owner(source)?;
-    let (name, inputs, build, artifact, output, upload_if) = match kind {
+    let (name, inputs, build, artifact, output, upload_if, missing) = match kind {
         Kind::Standard => (
             "构建",
             "",
@@ -69,6 +69,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
             format!("cm-{}", platform.name),
             "target/ci-output/*.tar.gz",
             "",
+            "error",
         ),
         Kind::Mbx => (
             "mbx",
@@ -76,7 +77,8 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
             include_str!("mbx.yml"),
             METRICS.to_owned(),
             "target/ci-metrics.json",
-            "        if: ${{ !cancelled() && hashFiles('target/ci-metrics.json') != '' }}\n",
+            "        if: ${{ !cancelled() }}\n",
+            "ignore",
         ),
     };
     let container = platform
@@ -93,6 +95,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         .replace("@HOST@", platform.host)
         .replace("@ARTIFACT@", &artifact)
         .replace("@UPLOAD_IF@", upload_if)
+        .replace("@MISSING@", missing)
         .replace("@OUTPUT@", output))
 }
 
@@ -494,10 +497,12 @@ mod tests {
 
     #[test]
     fn mbx_metrics_upload_after_build_failure() {
-        let condition = "if: ${{ !cancelled() && hashFiles('target/ci-metrics.json') != '' }}";
+        let condition = "if: ${{ !cancelled() }}";
         let mbx = render("example/CM", &PLATFORMS[0], Kind::Mbx).unwrap();
         let standard = render("example/CM", &PLATFORMS[0], Kind::Standard).unwrap();
         assert!(mbx.contains(condition));
+        assert!(mbx.contains("if-no-files-found: ignore"));
         assert!(!standard.contains(condition));
+        assert!(standard.contains("if-no-files-found: error"));
     }
 }

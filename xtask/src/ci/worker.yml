@@ -36,5 +36,5 @@ jobs:
 @UPLOAD_IF@        with:
           name: @ARTIFACT@
           path: @OUTPUT@
-          if-no-files-found: error
+          if-no-files-found: @MISSING@
           retention-days: 14
