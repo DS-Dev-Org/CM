@@ -1,0 +1,56 @@
+name: M0-05 缓存命令与模板验证
+
+on:
+  push:
+    branches: [validation/m0-05-cache-tools]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  quick:
+    uses: ./.github/workflows/cm-quick.yml
+
+  cache-tools:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 查询构建库
+        id: repositories
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          standard="$(cargo xtask ci worker-names sccache)"
+          mbx="$(cargo xtask ci worker-names mbx)"
+          printf 'names=%s,%s\n' "$standard" "$mbx" >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          permission-actions: read
+          permission-contents: read
+      - name: 核对模板、缓存用量与清理预览
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CM_CI_WORKER_REF: validation/m0-05-plan
+        run: |
+          cargo xtask ci check-shells "$GITHUB_REPOSITORY"
+          cargo xtask ci cache usage > "$RUNNER_TEMP/cache-usage.jsonl"
+          jq -es 'length == 12 and ([.[].repository] | unique | length) == 12 and all(.[]; .bytes >= 0)' "$RUNNER_TEMP/cache-usage.jsonl"
+          cat "$RUNNER_TEMP/cache-usage.jsonl"
+          cargo xtask ci cache list --platform windows-x64 | jq -c 'select(.repository | endswith("/CM-build-windows-x64"))' > "$RUNNER_TEMP/before.json"
+          cargo xtask ci cache prune --platform windows-x64 --generation g1 | jq -e '.delete == false'
+          cargo xtask ci cache list --platform windows-x64 | jq -c 'select(.repository | endswith("/CM-build-windows-x64"))' > "$RUNNER_TEMP/after.json"
+          cmp "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
+      - name: 核对预热计划
+        run: |
+          for mode in sccache mbx; do
+            cargo xtask ci dispatch-plan linux-x64 "$mode" --trigger warmup --ref refs/heads/main |
+              jq -e '.trigger == "warmup" and .cache.write and .stages == ["setup","compile"]'
+          done
