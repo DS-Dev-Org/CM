@@ -2737,7 +2737,8 @@ mod tests {
     fn state_lease_child() {
         let home = std::env::var_os("CM_TEST_STATE_HOME").expect("child profile");
         let _held = guard(Path::new(&home), false).unwrap();
-        println!("state-lease-ready");
+        // libtest writes the test name before the child runs in serial mode.
+        println!("\nstate-lease-ready");
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).unwrap();
@@ -2746,7 +2747,7 @@ mod tests {
     #[test]
     #[ignore = "spawned only by helper_exec_does_not_inherit_the_state_lease"]
     fn state_unrelated_child() {
-        println!("state-helper-ready");
+        println!("\nstate-helper-ready");
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).unwrap();
