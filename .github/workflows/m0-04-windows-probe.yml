@@ -1,4 +1,4 @@
-name: M0-04 Windows Host 验证
+name: M0-04 Windows workspace 修复验证
 on:
   push:
     branches: [validation/m0-04-windows]
@@ -7,19 +7,13 @@ permissions:
   contents: read
 
 jobs:
-  host:
+  workspace:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows-x64
-            runner: windows-2025
-            host: x86_64-pc-windows-msvc
-          - platform: windows-arm64
-            runner: windows-11-arm
-            host: aarch64-pc-windows-msvc
+        runner: [windows-2025, windows-11-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
@@ -27,19 +21,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: 准备工具链和上游
+      - name: 运行 Windows workspace 测试
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+          RUST_TEST_THREADS: '1'
         run: |
           set -euo pipefail
-          git config --global --add safe.directory "$(pwd -P)"
-          bash xtask/src/ci/setup.sh ${{ matrix.host }} cargo xtask ci prepare ${{ matrix.platform }}
-      - name: 构建、测试与打包
-        env:
-          CM_CI_PREPARED: ${{ matrix.platform }}
-          GH_TOKEN: ${{ github.token }}
-        run: cargo xtask ci ${{ matrix.platform }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cm-${{ matrix.platform }}
-          path: target/ci-output/cm-${{ matrix.platform }}.tar.gz
-          if-no-files-found: error
-          retention-days: 14
+          mkdir -p target
+          scratch="$(cygpath -aw "$(mktemp -d target/cm-fixtures.XXXXXX)")"
+          export TEMP="$scratch" TMP="$scratch"
+          cargo test --workspace --locked
