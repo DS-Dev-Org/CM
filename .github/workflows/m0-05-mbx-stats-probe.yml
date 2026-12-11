@@ -1,0 +1,74 @@
+name: M0-05 mbx 计数差值验证
+
+on:
+  push:
+    branches: [validation/m0-05-mbx-stats]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  diff:
+    runs-on: ubuntu-26.04
+    container: quay.io/pypa/manylinux_2_28_x86_64:latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: fixture
+        name: 准备工具链和最小 Host 夹具
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          source_dir=target/upstream/codex/codex-rs
+          mkdir -p "$source_dir/src/bin"
+          cp rust-toolchain.toml "$source_dir/rust-toolchain.toml"
+          printf '[package]\nname = "codex-cli"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n' > "$source_dir/Cargo.toml"
+          printf 'fn main() { println!("CM mbx metrics probe"); }\n' > "$source_dir/src/bin/cm.rs"
+          bash xtask/src/ci/setup.sh x86_64-unknown-linux-gnu cargo generate-lockfile --manifest-path "$source_dir/Cargo.toml"
+          printf 'version=%s\n' "$(cat xtask/src/ci/mbx-version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6
+        id: mbx
+        with:
+          backend: github
+          version: ${{ steps.fixture.outputs.version }}
+          working-directory: target/upstream/codex/codex-rs
+          save-on-workflow-dispatch: false
+          incremental: false
+          raise-dirty-page-limits: false
+      - name: 比对编译统计和 action 输出
+        env:
+          CM_CI_MBX_VERSION: ${{ steps.mbx.outputs.mbx-version }}
+          CM_MBX_CACHE_HIT: ${{ steps.mbx.outputs.cache-hit }}
+          CM_MBX_CACHE_SAVE_ELIGIBLE: ${{ steps.mbx.outputs.cache-save-eligible }}
+          CM_MBX_CACHE_SAVE_REASON: ${{ steps.mbx.outputs.cache-save-reason }}
+        run: |
+          mbx stats --json > "$RUNNER_TEMP/mbx-before.json"
+          cargo xtask ci linux-x64 --stage compile --cache mbx
+          mbx stats --json > "$RUNNER_TEMP/mbx-after.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          before = (json.loads((tmp / "mbx-before.json").read_text())["savings"].get("compilations") or {})
+          after = json.loads((tmp / "mbx-after.json").read_text())["savings"]["compilations"]
+          report = json.loads(Path("target/cache-report.json").read_text())["mbx"]
+          expected = {key: after[key] - before.get(key, 0) for key in ("hits", "misses", "bypasses", "unconsulted")}
+          assert sum(expected.values()) > 0, expected
+          assert report["compilations"] == expected, (report, expected)
+          assert report["version"] == report["action_version"] == os.environ["CM_CI_MBX_VERSION"]
+          assert report["cache_hit"] == json.loads(os.environ["CM_MBX_CACHE_HIT"] or "null")
+          assert report["cache_save_eligible"] is False
+          assert report["cache_save_reason"] == os.environ["CM_MBX_CACHE_SAVE_REASON"]
+          print(json.dumps(report, sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mbx-stats-validation
+          path: target/cache-report.json
+          retention-days: 14
