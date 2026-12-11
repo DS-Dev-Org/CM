@@ -1,21 +1,29 @@
-name: M0-05 job cache-mode 表达式验证
+name: M0-05 Ubuntu 26.04 Docker 复现验证
 
 on:
   workflow_dispatch:
-    inputs:
-      plan: {required: true, type: string}
 
 permissions:
   contents: read
 
 jobs:
-  cache-mode:
+  setup:
     runs-on: ubuntu-26.04
-    cache-mode: ${{ fromJSON(inputs.plan).cache.write && 'write' || 'read' }}
-    timeout-minutes: 5
+    timeout-minutes: 18
     steps:
-      - run: printf '%s\n' "$GITHUB_SHA" > cache-mode-probe
-      - uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          path: cache-mode-probe
-          key: cm-m0-05-cache-mode-${{ github.run_id }}-${{ github.run_attempt }}
+          persist-credentials: false
+      - name: 从非容器 runner 执行 setup
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          test -z "${AUDITWHEEL_POLICY:-}"
+          cargo xtask ci linux-x64 --stage setup --cache sccache
+          archive=target-xtask/ci-tools/sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz
+          test -s "$archive"
+          touch -t 202001010000 "$archive"
+          previous="$(stat -c %Y "$archive")"
+          cargo xtask ci linux-x64 --stage setup --cache sccache
+          test "$(stat -c %Y "$archive")" = "$previous"
+          test -d target/ci-home/rustup/toolchains
+          jq -e '.steps.setup.status == "passed" and .pipeline == "sccache"' target/cache-report.json
