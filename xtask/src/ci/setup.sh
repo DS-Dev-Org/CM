@@ -23,7 +23,7 @@ if [[ ${AUDITWHEEL_POLICY:-} == manylinux_2_28 ]]; then
   fi
   export PATH="/opt/python/cp312-cp312/bin:$PATH"
   if ! command -v rustup >/dev/null; then
-    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
     export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
   fi
 fi
