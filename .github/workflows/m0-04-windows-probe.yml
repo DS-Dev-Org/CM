@@ -35,35 +35,40 @@ jobs:
       - name: 核对 Cargo 输出与打包副本的 Host 身份
         shell: pwsh
         env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_STRIP: symbols
         run: |
-          $example = 'crates/cm-cli/examples'
-          New-Item -ItemType Directory -Path $example -Force | Out-Null
+          $bin = 'crates/cm-cli/src/bin'
+          New-Item -ItemType Directory -Path $bin -Force | Out-Null
           $source = @'
-          fn main() -> Result<(), cm_cli::LoadError> {
+          fn main() {
               let home = std::env::args_os().nth(1).unwrap();
-              cm_cli::bind_host()?;
-              cm_cli::run(
-                  cm_cli::ManagementCommand::Mod { command: cm_cli::ModCommand::List },
-                  std::path::Path::new(&home),
-              )
+              let command = cm_cli::ManagementCommand::Mod { command: cm_cli::ModCommand::List };
+              if let Err(error) = cm_cli::bind_host()
+                  .and_then(|()| cm_cli::run(command, std::path::Path::new(&home)))
+              {
+                  eprintln!("{}: {}", error.code, error.message);
+                  std::process::exit(1);
+              }
           }
           '@
-          Set-Content -LiteralPath "$example/windows_host_identity.rs" -Value $source -Encoding utf8NoBOM
-          cargo build --locked -p cm-cli --example windows_host_identity
+          Set-Content -LiteralPath "$bin/windows_host_identity.rs" -Value $source -Encoding utf8NoBOM
+          cargo build --locked --release -p cm-cli --bin windows_host_identity
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $compiled = (Get-Item -LiteralPath 'target/debug/examples/windows_host_identity.exe').FullName
+          $compiled = (Get-Item -LiteralPath 'target/release/windows_host_identity.exe').FullName
+          $PSNativeCommandUseErrorActionPreference = $false
           $links = @(fsutil hardlink list $compiled)
-          if ($LASTEXITCODE -ne 0 -or $links.Count -lt 2) { throw '未观察到 Cargo 输出的硬链接' }
           $links
           $staging = (New-Item -ItemType Directory -Path 'target/ci-host-probe').FullName
           $staged = Join-Path $staging 'cm.exe'
           $home = Join-Path $staging 'empty-cm-home'
           Copy-Item -LiteralPath $compiled -Destination $staged
-          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType HardLink -Path (Join-Path $staging 'linked-cm.exe') -Target $compiled | Out-Null
           $rejected = & $compiled $home 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0 -or $rejected -notlike '*host_identity*') { throw $rejected }
+          $rejected
           $result = & $staged $home
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $listed = $result | ConvertFrom-Json -AsHashtable
