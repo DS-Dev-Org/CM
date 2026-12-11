@@ -97,11 +97,20 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
     } else {
         "cargo"
     };
+    let windows = platform.host.contains("windows");
+    let scratch = windows
+        .then(|| tempfile::tempdir_in(root.join("target")))
+        .transpose()?;
     let mut test = command(root, cargo);
     test.args(["test", "--workspace", "--locked"]);
     test.env("CARGO_TARGET_DIR", root.join("target/ci-workspace"));
     test.env("CARGO_PROFILE_TEST_DEBUG", "0");
     test.env("CARGO_INCREMENTAL", "0");
+    if let Some(scratch) = &scratch {
+        // Snapshot tests pin directories that other fixtures open for syncing.
+        test.env("RUST_TEST_THREADS", "1");
+        test.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
+    }
     run_command(&mut test)?;
 
     let upstream = root.join(UPSTREAM);
@@ -126,11 +135,7 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
     }
     run_command(&mut build)?;
 
-    let name = if platform.host.contains("windows") {
-        "cm.exe"
-    } else {
-        "cm"
-    };
+    let name = if windows { "cm.exe" } else { "cm" };
     let binary = match platform.target() {
         Some(target) => target_dir.join(target),
         None => target_dir,
@@ -141,20 +146,18 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
         verify_glibc(root, &binary)?;
     }
 
-    let python = if platform.host.contains("windows") {
-        "python"
-    } else {
-        "python3"
-    };
-    run_command(
-        command(root, python)
-            .args([
-                "integration/codex/tests/host_smoke.py",
-                "--target",
-                platform.reference,
-            ])
-            .arg(&binary),
-    )?;
+    let mut smoke = command(root, if windows { "python" } else { "python3" });
+    smoke
+        .args([
+            "integration/codex/tests/host_smoke.py",
+            "--target",
+            platform.reference,
+        ])
+        .arg(&binary);
+    if let Some(scratch) = &scratch {
+        smoke.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
+    }
+    run_command(&mut smoke)?;
 
     let output = root.join(OUTPUT);
     fs::create_dir_all(&output)?;
