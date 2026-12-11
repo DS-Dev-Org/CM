@@ -1,0 +1,21 @@
+[package]
+name = "cm-ci-fuzz-probe"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "intentional_panic"
+path = "fuzz_targets/intentional_panic.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
