@@ -91,12 +91,31 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
         prepare(root, platform)?;
     }
 
+    let upstream = root.join(UPSTREAM);
     let start = std::time::Instant::now();
-    let cargo = if env::var_os("CM_CI_MBX_VERSION").is_some() {
-        "mbx"
-    } else {
-        "cargo"
-    };
+    let version = env::var("CM_CI_MBX_VERSION").ok();
+    let cargo = if version.is_some() { "mbx" } else { "cargo" };
+    let build = build_and_package(root, &upstream, platform, cargo);
+    if let Some(version) = version
+        && let Err(error) =
+            super::workers::write_mbx_stats(root, &upstream, &version, start.elapsed())
+    {
+        if build.is_ok() {
+            return Err(error);
+        }
+        eprintln!("采集 mbx 统计失败：{error}");
+    }
+    build?;
+    println!(
+        "{} 完成，耗时 {:.1} 秒",
+        platform.name,
+        start.elapsed().as_secs_f64()
+    );
+    std::io::stdout().flush()?;
+    Ok(())
+}
+
+fn build_and_package(root: &Path, upstream: &Path, platform: &Platform, cargo: &str) -> Result {
     let windows = platform.host.contains("windows");
     let scratch = windows
         .then(|| tempfile::tempdir_in(root.join("target")))
@@ -113,10 +132,9 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
     }
     run_command(&mut test)?;
 
-    let upstream = root.join(UPSTREAM);
     let target_dir = upstream.join("target");
-    let mut build = command(&upstream, cargo);
-    build.env("RUSTUP_TOOLCHAIN", upstream_toolchain(&upstream)?);
+    let mut build = command(upstream, cargo);
+    build.env("RUSTUP_TOOLCHAIN", upstream_toolchain(upstream)?);
     build.args([
         "build",
         "--locked",
@@ -178,15 +196,6 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
     )?;
     archive.persist(output.join(format!("cm-{}.tar.gz", platform.name)))?;
 
-    if let Ok(version) = env::var("CM_CI_MBX_VERSION") {
-        super::workers::write_mbx_stats(root, &upstream, &version, start.elapsed())?;
-    }
-    println!(
-        "{} 完成，耗时 {:.1} 秒",
-        platform.name,
-        start.elapsed().as_secs_f64()
-    );
-    std::io::stdout().flush()?;
     Ok(())
 }
 
