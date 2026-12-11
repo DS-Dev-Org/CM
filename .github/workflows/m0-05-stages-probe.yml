@@ -1,0 +1,180 @@
+name: M0-05 Ubuntu 26.04 分阶段构建验证
+
+on:
+  push:
+    branches: [validation/m0-05-stages]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  quick:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 检查代码和派发计划
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy --component rustfmt
+          cargo fmt --all --check
+          cargo test -p xtask --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo xtask lint
+          cargo xtask upstream check
+          for pair in linux-x64:ubuntu-26.04 linux-arm64:ubuntu-26.04-arm; do
+            for pipeline in sccache mbx; do
+              cargo xtask ci render-shell "$GITHUB_REPOSITORY" "${pair%%:*}" "$pipeline" |
+                grep -Fx "    runs-on: ${pair#*:}"
+            done
+          done
+          for platform in linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64; do
+            cargo xtask ci dispatch-plan "$platform" sccache --trigger push --ref refs/heads/main |
+              jq -e --arg platform "$platform" --arg sha "$GITHUB_SHA" '
+                .sha == $sha and .platform == $platform and .pipeline == "sccache"
+                and .cache.write and .cache.sccache.dir == "cm/target/ci-sccache"
+                and (.cache.deps.paths | contains("cm/target-xtask"))'
+            cargo xtask ci dispatch-plan "$platform" mbx --trigger mbx-upgrade --ref refs/heads/main |
+              jq -e --arg platform "$platform" '
+                .platform == $platform and .pipeline == "mbx"
+                and (.cache.write | not) and .mbx.version == "2.0.1"'
+          done
+
+  stages:
+    needs: quick
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [sccache, mbx, none]
+    runs-on: ubuntu-26.04
+    container: quay.io/pypa/manylinux_2_28_x86_64:latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      CACHE: ${{ matrix.cache }}
+      CARGO_BUILD_JOBS: "4"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 准备工具链及上游
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          bash xtask/src/ci/setup.sh x86_64-unknown-linux-gnu cargo xtask ci linux-x64 --stage setup --cache "$CACHE"
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6
+        id: mbx
+        if: matrix.cache == 'mbx'
+        with:
+          backend: github
+          version: '2.0.1'
+          working-directory: target/upstream/codex/codex-rs
+          save-on-workflow-dispatch: false
+          incremental: false
+          raise-dirty-page-limits: false
+      - name: 编译 Host、测试程序和夹具
+        run: cargo xtask ci linux-x64 --stage compile --cache "$CACHE"
+      - name: 执行预编译测试
+        run: |
+          cargo xtask ci linux-x64 --stage test --cache "$CACHE" 2>&1 | tee "$RUNNER_TEMP/cm-test.log"
+          if grep -Eq '^[[:space:]]*Compiling[[:space:]]' "$RUNNER_TEMP/cm-test.log"; then
+            echo 'test 阶段重新编译了测试程序'
+            exit 1
+          fi
+      - name: 确认打包、冒烟测试与报告
+        run: |
+          cargo xtask ci linux-x64 --stage package,report --cache "$CACHE"
+          test -s target/ci-output/cm-linux-x64.tar.gz
+          python3 - "$CACHE" <<'PY'
+          import json, sys
+          with open("target/cache-report.json") as source:
+              report = json.load(source)
+          assert report["pipeline"] == sys.argv[1]
+          assert report["tests"] == "passed"
+          if sys.argv[1] == "sccache":
+              assert report["sccache"]
+          PY
+      - name: 验证默认阶段顺序
+        if: matrix.cache == 'none'
+        run: cargo xtask ci linux-x64
+      - name: 验证阶段失败注入
+        if: matrix.cache == 'sccache'
+        run: |
+          export CM_PLAN="$(cargo xtask ci dispatch-plan linux-x64 sccache --ref refs/heads/main --inject-failure test)"
+          if cargo xtask ci linux-x64 --stage test --cache "$CACHE"; then
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          with open("target/cache-report.json") as source:
+              report = json.load(source)
+          assert report["tests"] == "failed"
+          assert "注入失败" in report["steps"]["test"]["error"]
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('target/cache-report.json') != '' }}
+        with:
+          name: cm-${{ matrix.cache }}-stage-validation
+          path: |
+            target/cache-report.json
+            target/ci-output/cm-linux-x64.tar.gz
+          retention-days: 14
+
+  checksum:
+    needs: quick
+    runs-on: ubuntu-26.04
+    container: quay.io/pypa/manylinux_2_28_x86_64:latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 验证 setup 拒绝错误校验和
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          sed -i 's/178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80/0000000000000000000000000000000000000000000000000000000000000000/' xtask/src/ci/mod.rs
+          if bash xtask/src/ci/setup.sh x86_64-unknown-linux-gnu cargo xtask ci linux-x64 --stage setup,compile --cache sccache; then
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          with open("target/cache-report.json") as source:
+              report = json.load(source)
+          assert report["steps"]["setup"]["status"] == "failed"
+          assert "SHA-256 校验失败" in report["steps"]["setup"]["error"]
+          assert "compile" not in report["steps"]
+          PY
+          test ! -e target/ci-workspace
+          test ! -e target/ci-tools
+
+  mbx-arm64:
+    runs-on: ubuntu-26.04-arm
+    container: quay.io/pypa/manylinux_2_28_aarch64:latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 准备工具链及上游
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          bash xtask/src/ci/setup.sh aarch64-unknown-linux-gnu cargo xtask ci linux-arm64 --stage setup --cache mbx
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6
+        with:
+          backend: github
+          version: '2.0.1'
+          working-directory: target/upstream/codex/codex-rs
+          save-on-workflow-dispatch: false
+          incremental: false
+          raise-dirty-page-limits: false
+      - run: mbx --version
