@@ -53,6 +53,8 @@ jobs:
           persist-credentials: false
       - name: 构建并验证 Linux x64 Host
         env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
           GH_TOKEN: ${{ github.token }}
         run: |
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
