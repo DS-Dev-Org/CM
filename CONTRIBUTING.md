@@ -25,6 +25,18 @@ cargo xtask upstream check
 
 PR 修改 `upstream.toml`、`integration/`、`crates/cm-codex/` 或 `crates/cm-runtime/src/ui/` 时，追加 Linux x64 的 Host 构建与测试。在 Linux x64 上安装 Rust 和 Docker 后运行 `cargo xtask ci linux-x64`。命令进入 manylinux_2_28 容器，构建同版本的集成 Host，校验 glibc 符号、版本、CLI 与共享目录，打包到 `target/ci-output/`。其他平台在对应的 runner 或本机执行 `cargo xtask ci <平台>`。
 
+在同一 checkout 中可以分开准备、编译、测试、打包和查看报告。测试与打包使用编译阶段产生的程序和测试夹具。
+
+```sh
+cargo xtask ci linux-x64 --stage setup,compile --cache sccache
+cargo xtask ci linux-x64 --stage test --cache sccache
+cargo xtask ci linux-x64 --stage package,report --cache sccache
+```
+
+`sccache` 模式由 setup 下载并校验固定版本的 sccache，编译阶段结束后在 `target/cache-report.json` 记录统计。`mbx` 模式使用构建环境 PATH 上的 mbx。`none` 模式沿用调用方的 Cargo 编译环境。
+
+用 `cargo xtask ci dispatch-plan linux-x64 sccache --trigger push --ref refs/heads/main` 查看指定平台的计划，其中包含提交 SHA、缓存键、恢复顺序和写入许可。省略 `--trigger` 时生成只读手动计划。
+
 ### 维护构建库
 
 在主仓库所属组织内安装 GitHub App，选择主仓库和构建库。App 需要 Actions 写权限来派发任务、内容读权限来核对工作流。mbx 升级需要主仓库的内容和 Pull requests 写权限。主仓库配置变量 `CM_BUILD_APP_CLIENT_ID` 与 secret `CM_BUILD_APP_PRIVATE_KEY`。有最新正式版维护分支时，将完整分支名如 `release/0.175` 填入变量 `CM_LATEST_MAINTENANCE_BRANCH`。

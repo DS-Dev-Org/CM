@@ -11,8 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::workers::{Kind, release_version};
 use super::{
-    CACHE_GENERATION, MBX_VERSION, Platform, Result, SCCACHE_DIR, SCCACHE_SIZE, SCCACHE_VERSION,
-    capture, command,
+    CACHE_GENERATION, MBX_VERSION, Platform, Result, SCCACHE_DIR, SCCACHE_SIZE, capture, command,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -40,14 +39,26 @@ impl std::str::FromStr for Trigger {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Stage {
+pub(super) enum Stage {
     Setup,
     Compile,
     Test,
     Package,
     Report,
+}
+
+impl Stage {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Compile => "compile",
+            Self::Test => "test",
+            Self::Package => "package",
+            Self::Report => "report",
+        }
+    }
 }
 
 const STAGES: &[Stage] = &[
@@ -57,6 +68,21 @@ const STAGES: &[Stage] = &[
     Stage::Package,
     Stage::Report,
 ];
+
+pub(super) fn stages(spec: Option<&str>) -> Result<Vec<Stage>> {
+    let Some(spec) = spec else {
+        return Ok(STAGES.to_vec());
+    };
+    let stages: Vec<_> = STAGES
+        .iter()
+        .copied()
+        .filter(|stage| spec.split(',').any(|name| stage.name() == name))
+        .collect();
+    if !stages.iter().map(|stage| stage.name()).eq(spec.split(',')) {
+        return Err("阶段须按 setup,compile,test,package,report 顺序选择且不得重复".into());
+    }
+    Ok(stages)
+}
 
 struct Options {
     trigger: Trigger,
@@ -313,7 +339,7 @@ pub(super) fn print(root: &Path, platform: &Platform, kind: Kind, args: &[String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ci::PLATFORMS;
+    use crate::ci::{PLATFORMS, SCCACHE_VERSION};
 
     #[test]
     fn cache_settings_cover_all_workers() {

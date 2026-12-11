@@ -7,11 +7,17 @@ use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::process::Command;
 
-use super::{Platform, Result, capture, command, run_command};
+use serde_json::{Value, json};
+
+use super::plan::{Stage, stages};
+use super::{Platform, Result, SCCACHE_DIR, SCCACHE_SIZE, capture, command, run_command, tools};
 
 const UPSTREAM: &str = "target/upstream/codex/codex-rs";
 const OUTPUT: &str = "target/ci-output";
+const REPORT: &str = "target/cache-report.json";
+const TEST_MODS: &str = "target/cm-test-mods";
 
 pub(super) fn prepare(root: &Path, platform: &Platform) -> Result {
     let version = capture(command(root, "rustc").arg("-vV"))?;
@@ -49,7 +55,77 @@ pub(super) fn prepare(root: &Path, platform: &Platform) -> Result {
     Ok(())
 }
 
-pub(super) fn run(root: &Path, platform: &Platform) -> Result {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cache {
+    None,
+    Sccache,
+    Mbx,
+}
+
+impl Cache {
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Sccache => "sccache",
+            Self::Mbx => "mbx",
+        }
+    }
+
+    fn cargo(self, root: &Path, platform: &Platform, directory: &Path) -> Command {
+        let mut cargo = command(directory, if self == Self::Mbx { "mbx" } else { "cargo" });
+        cargo.envs([
+            ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
+            ("CARGO_PROFILE_TEST_DEBUG", "line-tables-only"),
+        ]);
+        if self == Self::Sccache {
+            Self::sccache_env(root, &mut cargo);
+            cargo
+                .env("RUSTC_WRAPPER", tools::sccache(root, platform))
+                .env("CARGO_INCREMENTAL", "0");
+        } else if self == Self::None {
+            cargo.env("CARGO_INCREMENTAL", "0");
+        }
+        cargo
+    }
+
+    fn sccache_env(root: &Path, cmd: &mut Command) {
+        cmd.env("SCCACHE_DIR", root.join(SCCACHE_DIR))
+            .env(
+                "SCCACHE_CACHE_SIZE",
+                env::var("SCCACHE_CACHE_SIZE")
+                    .as_deref()
+                    .unwrap_or(SCCACHE_SIZE),
+            )
+            .env("SCCACHE_IDLE_TIMEOUT", "0");
+    }
+}
+
+pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
+    let mut stage_names = None;
+    let mut cache = None;
+    let mut options = args.iter();
+    while let Some(flag) = options.next() {
+        let value = options.next().ok_or_else(|| format!("{flag} 缺少值"))?;
+        match flag.as_str() {
+            "--stage" if stage_names.is_none() => stage_names = Some(value.as_str()),
+            "--cache" if cache.is_none() => {
+                cache = Some(match value.as_str() {
+                    "none" => Cache::None,
+                    "sccache" => Cache::Sccache,
+                    "mbx" => Cache::Mbx,
+                    _ => return Err(format!("未知 CI 缓存模式 {value}").into()),
+                });
+            }
+            _ => return Err(format!("未知或重复的 CI 参数 {flag}").into()),
+        }
+    }
+    let stages = stages(stage_names)?;
+    let version = env::var("CM_CI_MBX_VERSION").ok();
+    let mode = cache.unwrap_or(if version.is_some() {
+        Cache::Mbx
+    } else {
+        Cache::None
+    });
     if let Some(image) = platform.image
         && env::var("AUDITWHEEL_POLICY").as_deref() != Ok("manylinux_2_28")
     {
@@ -61,7 +137,7 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
         if let Ok(memory) = env::var("CM_CI_DOCKER_MEMORY") {
             docker.arg(format!("--memory={memory}"));
         }
-        return run_command(docker.args([
+        docker.args([
             "--volume",
             &mount,
             "--env",
@@ -72,6 +148,14 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
             "GH_TOKEN",
             "--env",
             "CARGO_BUILD_JOBS",
+            "--env",
+            "CARGO_HOME=/cm/target/ci-home/cargo",
+            "--env",
+            "RUSTUP_HOME=/cm/target/ci-home/rustup",
+            "--env",
+            "CM_PLAN",
+            "--env",
+            "SCCACHE_CACHE_SIZE",
             "--workdir",
             "/cm",
             image,
@@ -82,28 +166,122 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
             "xtask",
             "ci",
             platform.name,
-        ]));
-    }
-    // Workers prepare the checkout before restoring build caches.
-    if env::var("CM_CI_PREPARED").as_deref() != Ok(platform.name) {
-        prepare(root, platform)?;
+        ]);
+        return run_command(docker.args(args));
     }
 
     let upstream = root.join(UPSTREAM);
+    let source = capture(command(root, "git").args(["rev-parse", "HEAD"]))?;
+    let sha = std::str::from_utf8(&source.stdout)?.trim();
+    let dispatch = env::var("CM_PLAN")
+        .ok()
+        .map(|raw| serde_json::from_str::<Value>(&raw))
+        .transpose()?;
+    if let Some(dispatch) = &dispatch {
+        if dispatch["schema"] != 1
+            || dispatch["sha"] != sha
+            || dispatch["platform"] != platform.name
+            || dispatch["pipeline"] != mode.name()
+        {
+            return Err("派发计划与当前源码、平台或缓存模式不符".into());
+        }
+        let allowed = dispatch["stages"].as_array().ok_or("派发计划缺少阶段")?;
+        if stages.iter().any(|stage| {
+            *stage != Stage::Report && !allowed.iter().any(|name| *name == stage.name())
+        }) {
+            return Err("命令含派发计划没有授权的阶段".into());
+        }
+    }
+
+    let mut report = if !stages.contains(&Stage::Setup) && root.join(REPORT).is_file() {
+        let report: Value = serde_json::from_slice(&fs::read(root.join(REPORT))?)?;
+        if report["sha"] != sha
+            || report["platform"] != platform.name
+            || report["pipeline"] != mode.name()
+        {
+            return Err("缓存报告属于其他源码、平台或缓存模式，请先执行 setup".into());
+        }
+        report
+    } else {
+        json!({
+            "sha": sha,
+            "platform": platform.name,
+            "pipeline": mode.name(),
+            "trigger": dispatch.as_ref().and_then(|p| p["trigger"].as_str()),
+            "line": dispatch.as_ref().and_then(|p| p["line"].as_str()),
+            "cache_write": dispatch.as_ref().is_some_and(|p| p["cache"]["write"] == true),
+            "tests": "skipped",
+            "steps": {}
+        })
+    };
     let start = std::time::Instant::now();
-    let version = env::var("CM_CI_MBX_VERSION").ok();
-    let cargo = if version.is_some() { "mbx" } else { "cargo" };
-    let build = build_and_package(root, &upstream, platform, cargo);
-    if let Some(version) = version
+    let run_stages = (|| -> Result {
+        for stage in stages {
+            let phase_start = std::time::Instant::now();
+            let result = match stage {
+                Stage::Setup => (|| -> Result {
+                    if mode == Cache::Sccache {
+                        tools::install(root, platform)?;
+                    }
+                    if env::var("CM_CI_PREPARED").as_deref() != Ok(platform.name) {
+                        prepare(root, platform)?;
+                    }
+                    Ok(())
+                })(),
+                Stage::Compile => {
+                    report["tests"] = json!("skipped");
+                    if let Some(steps) = report["steps"].as_object_mut() {
+                        steps.remove("test");
+                        steps.remove("package");
+                        steps.remove("report");
+                    }
+                    compile(root, &upstream, platform, mode, &mut report)
+                }
+                Stage::Test | Stage::Package
+                    if report["steps"]["compile"]["status"] != "passed" =>
+                {
+                    Err("需要先成功执行 compile 阶段".into())
+                }
+                Stage::Test => {
+                    let result = test(root, platform, mode).and_then(|()| {
+                        if dispatch
+                            .as_ref()
+                            .is_some_and(|p| p["inject_failure"] == "test")
+                        {
+                            return Err("派发计划要求在 test 阶段注入失败".into());
+                        }
+                        Ok(())
+                    });
+                    report["tests"] = json!(if result.is_ok() { "passed" } else { "failed" });
+                    result
+                }
+                Stage::Package => package(root, &upstream, platform),
+                Stage::Report => Ok(()),
+            };
+            report["steps"][stage.name()] = json!({
+                "status": if result.is_ok() { "passed" } else { "failed" },
+                "seconds": phase_start.elapsed().as_secs_f64(),
+                "error": result.as_ref().err().map(ToString::to_string)
+            });
+            fs::create_dir_all(root.join("target"))?;
+            let mut file = tempfile::NamedTempFile::new_in(root.join("target"))?;
+            serde_json::to_writer_pretty(&mut file, &report)?;
+            file.persist(root.join(REPORT))?;
+            result?;
+        }
+        Ok(())
+    })();
+    if args.is_empty()
+        && let Some(version) = version
         && let Err(error) =
             super::workers::write_mbx_stats(root, &upstream, &version, start.elapsed())
     {
-        if build.is_ok() {
+        if run_stages.is_ok() {
             return Err(error);
         }
         eprintln!("采集 mbx 统计失败：{error}");
     }
-    build?;
+    run_stages?;
     println!(
         "{} 完成，耗时 {:.1} 秒",
         platform.name,
@@ -113,26 +291,60 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
     Ok(())
 }
 
-fn build_and_package(root: &Path, upstream: &Path, platform: &Platform, cargo: &str) -> Result {
-    let windows = platform.host.contains("windows");
-    let scratch = windows
-        .then(|| tempfile::tempdir_in(root.join("target")))
-        .transpose()?;
-    let mut test = command(root, cargo);
-    test.args(["test", "--workspace", "--locked"]);
-    test.env("CARGO_TARGET_DIR", root.join("target/ci-workspace"));
-    test.env("CARGO_PROFILE_TEST_DEBUG", "0");
-    test.env("CARGO_INCREMENTAL", "0");
-    if let Some(scratch) = &scratch {
-        // Snapshot tests pin directories that other fixtures open for syncing.
-        test.env("RUST_TEST_THREADS", "1");
-        test.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
-    }
-    run_command(&mut test)?;
+fn workspace_tests(root: &Path, platform: &Platform, mode: Cache) -> Command {
+    let mut cmd = mode.cargo(root, platform, root);
+    cmd.args(["test", "--workspace", "--locked"])
+        .env("CARGO_TARGET_DIR", root.join("target/ci-workspace"));
+    cmd
+}
 
-    let target_dir = upstream.join("target");
-    let mut build = command(upstream, cargo);
-    build.env("RUSTUP_TOOLCHAIN", upstream_toolchain(upstream)?);
+fn compile(
+    root: &Path,
+    upstream: &Path,
+    platform: &Platform,
+    mode: Cache,
+    report: &mut Value,
+) -> Result {
+    let result = compile_binaries(root, upstream, platform, mode);
+    if mode == Cache::Sccache {
+        let executable = tools::sccache(root, platform);
+        let mut sccache = command(root, &executable);
+        Cache::sccache_env(root, &mut sccache);
+        let stats = capture(sccache.args(["--show-stats", "--stats-format", "json"]));
+        let mut stop = command(root, &executable);
+        Cache::sccache_env(root, &mut stop);
+        let stopped = run_command(stop.arg("--stop-server"));
+        let collected = stats.and_then(|data| {
+            report["sccache"] = serde_json::from_slice(&data.stdout)?;
+            stopped
+        });
+        if let Err(error) = collected {
+            if result.is_ok() {
+                return Err(error);
+            }
+            eprintln!("采集 sccache 统计失败：{error}");
+        }
+    }
+    result
+}
+
+fn compile_binaries(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
+    let toolchain = upstream_toolchain(upstream)?;
+    run_command(workspace_tests(root, platform, mode).arg("--no-run"))?;
+    for fixture in fs::read_dir(root.join("tests/mods"))? {
+        let directory = fixture?.path();
+        if directory.join("Cargo.toml").is_file() {
+            run_command(
+                mode.cargo(root, platform, &directory)
+                    .args(["build", "--lib", "--locked"])
+                    .env_remove("CARGO_BUILD_TARGET")
+                    .env("CARGO_TARGET_DIR", root.join(TEST_MODS)),
+            )?;
+        }
+    }
+
+    let mut build = mode.cargo(root, platform, upstream);
+    build.env("RUSTUP_TOOLCHAIN", toolchain);
     build.args([
         "build",
         "--locked",
@@ -142,15 +354,41 @@ fn build_and_package(root: &Path, upstream: &Path, platform: &Platform, cargo: &
         "--bin",
         "cm",
     ]);
-    build.env("CARGO_TARGET_DIR", &target_dir);
+    build.env("CARGO_TARGET_DIR", upstream.join("target"));
     build.env("CARGO_PROFILE_RELEASE_DEBUG", "0");
     build.env("CARGO_PROFILE_RELEASE_LTO", "false");
     build.env("CARGO_PROFILE_RELEASE_STRIP", "symbols");
     if let Some(target) = platform.target() {
         build.args(["--target", target]);
     }
-    run_command(&mut build)?;
+    run_command(&mut build)
+}
 
+fn windows_temp(root: &Path, platform: &Platform) -> Result<Option<tempfile::TempDir>> {
+    if !platform.host.contains("windows") {
+        return Ok(None);
+    }
+    let path = root.join("target");
+    fs::create_dir_all(&path)?;
+    Ok(Some(tempfile::tempdir_in(path)?))
+}
+
+fn test(root: &Path, platform: &Platform, mode: Cache) -> Result {
+    let mut cmd = workspace_tests(root, platform, mode);
+    cmd.env("CM_TEST_MODS_TARGET_DIR", root.join(TEST_MODS));
+    let scratch = windows_temp(root, platform)?;
+    if let Some(scratch) = &scratch {
+        // Snapshot tests pin directories that other fixtures open for syncing.
+        cmd.env("RUST_TEST_THREADS", "1");
+        cmd.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
+    }
+    run_command(&mut cmd)
+}
+
+fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
+    let windows = platform.host.contains("windows");
+    let scratch = windows_temp(root, platform)?;
+    let target_dir = upstream.join("target");
     let name = if windows { "cm.exe" } else { "cm" };
     let binary = match platform.target() {
         Some(target) => target_dir.join(target),
@@ -250,7 +488,8 @@ fn glibc_symbols(symbols: &str) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::glibc_symbols;
+    use super::{Cache, Path, glibc_symbols};
+    use crate::ci::PLATFORMS;
 
     #[test]
     fn glibc_symbol_limit() {
@@ -258,5 +497,38 @@ mod tests {
         assert!(glibc_symbols("DF *UND* (GLIBC_2.34) pthread_create").is_err());
         assert!(glibc_symbols("DF *UND* (GLIBC_PRIVATE) symbol").is_err());
         assert!(glibc_symbols("no version").is_err());
+    }
+
+    #[test]
+    fn cache_mode_cargo_environment() {
+        let root = Path::new("/cm");
+        let platform = &PLATFORMS[0];
+        for mode in [Cache::None, Cache::Sccache, Cache::Mbx] {
+            let cargo = mode.cargo(root, platform, root);
+            let override_value = |name: &str| {
+                cargo
+                    .get_envs()
+                    .find_map(|(key, value)| (key == name).then_some(value).flatten())
+            };
+            assert_eq!(
+                override_value("CARGO_PROFILE_DEV_DEBUG").unwrap(),
+                "line-tables-only"
+            );
+            assert_eq!(
+                override_value("CARGO_PROFILE_TEST_DEBUG").unwrap(),
+                "line-tables-only"
+            );
+            assert_eq!(
+                override_value("RUSTC_WRAPPER").is_some(),
+                mode == Cache::Sccache
+            );
+            assert_eq!(
+                override_value("CARGO_INCREMENTAL").is_some(),
+                mode != Cache::Mbx
+            );
+            if mode == Cache::Sccache {
+                assert_eq!(override_value("SCCACHE_IDLE_TIMEOUT").unwrap(), "0");
+            }
+        }
     }
 }
