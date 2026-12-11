@@ -1,40 +1,77 @@
 name: CM @PLATFORM@ @KIND@
-run-name: CM @PLATFORM@ ${{ inputs.source_sha }}
+run-name: CM @PLATFORM@ ${{ fromJSON(inputs.plan).sha }}
 
 on:
   workflow_dispatch:
     inputs:
-      source_sha: {required: true, type: string}
-      platform: {required: true, type: string}
-      cache_write: {default: false, type: boolean}
-@INPUTS@
+      plan: {required: true, type: string}
+
 permissions:
   contents: read
+  actions: write
 
 jobs:
   build:
-    if: inputs.platform == '@PLATFORM@'
+    if: fromJSON(inputs.plan).schema == 1 && fromJSON(inputs.plan).platform == '@PLATFORM@' && fromJSON(inputs.plan).pipeline == '@KIND@'
     runs-on: @RUNNER@
 @CONTAINER@    timeout-minutes: 100
     defaults:
       run:
         shell: bash
+        working-directory: cm
+    env:
+      CM_PLAN: ${{ inputs.plan }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        id: checkout
         with:
           repository: @SOURCE@
-          ref: ${{ inputs.source_sha }}
+          ref: ${{ fromJSON(inputs.plan).sha }}
+          path: cm
           persist-credentials: false
-      - name: 准备工具链和上游
+      - name: 核对源码提交
         env:
-          CM_EXPECTED_SHA: ${{ inputs.source_sha }}
+          CM_EXPECTED_SHA: ${{ fromJSON(inputs.plan).sha }}
         run: |
           git config --global --add safe.directory "$(pwd -P)"
           [[ "$CM_EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$CM_EXPECTED_SHA" ]]
-          bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci prepare @PLATFORM@
-@BUILD@      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-@UPLOAD_IF@        with:
-          name: @ARTIFACT@
-          path: @OUTPUT@
-          if-no-files-found: @MISSING@
-          retention-days: 14
+@CONTAINER_SETUP@      - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        name: 恢复依赖
+        id: restore-deps
+        continue-on-error: true
+        with:
+          path: ${{ fromJSON(inputs.plan).cache.deps.paths }}
+          key: ${{ fromJSON(inputs.plan).cache.deps.key }}
+          restore-keys: ${{ fromJSON(inputs.plan).cache.deps.restore_keys }}
+@BUILD@      - uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        name: 保存依赖
+        id: save-deps
+        if: ${{ !cancelled() && fromJSON(inputs.plan).cache.write && steps.compile.outcome == 'success' && steps.restore-deps.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          path: ${{ fromJSON(inputs.plan).cache.deps.paths }}
+          key: ${{ fromJSON(inputs.plan).cache.deps.key }}
+@PRUNE@      - name: 执行测试
+        id: test
+        if: steps.compile.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'test')
+@TOLERATE_TEST@        run: cargo xtask ci @PLATFORM@ --stage test --cache @KIND@
+      - name: 打包
+        id: package
+        if: steps.test.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'package')
+        run: cargo xtask ci @PLATFORM@ --stage package --cache @KIND@
+      - name: 写入缓存报告
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CM_DEPS_KEY: ${{ fromJSON(inputs.plan).cache.deps.key }}
+          CM_DEPS_MATCHED: ${{ steps.restore-deps.outputs.cache-matched-key }}
+          CM_DEPS_SAVE: ${{ steps.save-deps.outcome }}
+@REPORT_ENV@        run: bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci @PLATFORM@ --stage report --cache @KIND@
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        with:
+          name: cache-report
+          path: cm/target/cache-report.json
+          if-no-files-found: error
+          retention-days: 90
+@ARTIFACT@

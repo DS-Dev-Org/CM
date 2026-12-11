@@ -10,13 +10,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::workers::{Kind, release_version};
-use super::{
-    CACHE_GENERATION, MBX_VERSION, Platform, Result, SCCACHE_DIR, SCCACHE_SIZE, capture, command,
-};
+use super::{CACHE_GENERATION, MBX_VERSION, Platform, Result, SCCACHE_DIR, capture, command};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Trigger {
+pub(super) enum Trigger {
     Push,
     Tag,
     Warmup,
@@ -84,7 +82,7 @@ pub(super) fn stages(spec: Option<&str>) -> Result<Vec<Stage>> {
     Ok(stages)
 }
 
-struct Options {
+pub(super) struct Options {
     trigger: Trigger,
     reference: String,
     write: bool,
@@ -92,7 +90,7 @@ struct Options {
 }
 
 impl Options {
-    fn parse(args: &[String]) -> Result<Self> {
+    pub(super) fn parse(args: &[String]) -> Result<Self> {
         let mut options = Self {
             trigger: Trigger::Manual,
             reference: env::var("GITHUB_REF").unwrap_or_else(|_| "refs/heads/main".to_owned()),
@@ -117,6 +115,28 @@ impl Options {
         Ok(options)
     }
 
+    pub(super) fn for_workflow() -> Result<Self> {
+        let reference = env::var("GITHUB_REF")?;
+        let trigger = match env::var("CM_CI_TRIGGER").as_deref() {
+            Ok("warmup") => Trigger::Warmup,
+            Ok("mbx-upgrade") => Trigger::MbxUpgrade,
+            Ok("") | Err(_) if env::var("GITHUB_EVENT_NAME").as_deref() == Ok("push") => {
+                if reference.starts_with("refs/tags/v") {
+                    Trigger::Tag
+                } else {
+                    Trigger::Push
+                }
+            }
+            _ => return Err("当前工作流事件不能派发构建库".into()),
+        };
+        Ok(Self {
+            trigger,
+            reference,
+            write: false,
+            inject_failure: false,
+        })
+    }
+
     fn write_cache(&self, line: &str, latest: Option<&str>) -> bool {
         match self.trigger {
             Trigger::Push => line == "main" || Some(line) == latest,
@@ -128,7 +148,7 @@ impl Options {
 }
 
 #[derive(Serialize)]
-struct Plan {
+pub(super) struct Plan {
     schema: u8,
     sha: String,
     platform: &'static str,
@@ -214,7 +234,7 @@ fn sccache(platform: &Platform, line: &str, toolchain: &str) -> Sccache {
     }
     Sccache {
         dir: format!("cm/{SCCACHE_DIR}"),
-        size: SCCACHE_SIZE,
+        size: platform.sccache_size,
         key_prefix,
         restore_keys,
     }
@@ -269,7 +289,12 @@ fn dependencies(root: &Path, platform: &Platform, version: Option<&str>) -> Resu
     })
 }
 
-fn make(root: &Path, platform: &Platform, kind: Kind, options: &Options) -> Result<Plan> {
+pub(super) fn make(
+    root: &Path,
+    platform: &Platform,
+    kind: Kind,
+    options: &Options,
+) -> Result<Plan> {
     let line = version_line(root, options)?;
     let revision = capture(command(root, "git").args(["rev-parse", "HEAD"]))?;
     let sha = std::str::from_utf8(&revision.stdout)?.trim();
@@ -363,7 +388,7 @@ mod tests {
             assert_eq!(platform.dependency_paths().lines().count(), 4);
             let cache = sccache(platform, "main", "1.95.0");
             assert_eq!(cache.dir, "cm/target/ci-sccache");
-            assert_eq!(cache.size, "3G");
+            assert_eq!(cache.size, platform.sccache_size);
             assert_eq!(
                 cache.key_prefix,
                 format!("cm-g1-sccache-{}-1.95.0-main-", platform.name)

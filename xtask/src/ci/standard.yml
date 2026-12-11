@@ -1,23 +1,22 @@
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: v0.21.0
-          disable_annotations: true
       - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        id: sccache-cache
+        name: 恢复 sccache 快照
+        id: restore-sccache
+        continue-on-error: true
         with:
-          path: target/ci-sccache
-          key: sccache-v1-${{ hashFiles('rust-toolchain.toml', 'upstream.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: sccache-v1-${{ hashFiles('rust-toolchain.toml', 'upstream.toml') }}-
-      - name: 构建、测试与打包
+          path: ${{ fromJSON(inputs.plan).cache.sccache.dir }}
+          key: ${{ fromJSON(inputs.plan).cache.sccache.key_prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ fromJSON(inputs.plan).cache.sccache.restore_keys }}
+      - name: 准备并编译
+        id: compile
         env:
-          CM_CI_PREPARED: @PLATFORM@
           GH_TOKEN: ${{ github.token }}
-          RUSTC_WRAPPER: sccache
-          SCCACHE_DIR: ${{ github.workspace }}/target/ci-sccache
-          SCCACHE_CACHE_SIZE: 4G
-        run: cargo xtask ci @PLATFORM@
+          SCCACHE_CACHE_SIZE: ${{ fromJSON(inputs.plan).cache.sccache.size }}
+        run: bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci @PLATFORM@ --stage setup,compile --cache sccache
       - uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        if: inputs.cache_write && steps.sccache-cache.outputs.cache-hit != 'true'
+        name: 保存 sccache 快照
+        id: save-sccache
+        if: ${{ !cancelled() && fromJSON(inputs.plan).cache.write && steps.restore-sccache.outputs.cache-hit != 'true' && (steps.compile.outcome == 'success' || steps.restore-sccache.outputs.cache-matched-key != '') }}
+        continue-on-error: true
         with:
-          path: target/ci-sccache
-          key: ${{ steps.sccache-cache.outputs.cache-primary-key }}
+          path: ${{ fromJSON(inputs.plan).cache.sccache.dir }}
+          key: ${{ fromJSON(inputs.plan).cache.sccache.key_prefix }}${{ github.run_id }}-${{ github.run_attempt }}

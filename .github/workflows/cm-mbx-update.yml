@@ -48,6 +48,7 @@ jobs:
     with:
       kind: mbx
       strict: true
+      trigger: mbx-upgrade
       version: ${{ needs.resolve.outputs.version }}
     secrets: inherit
 

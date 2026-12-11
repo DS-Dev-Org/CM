@@ -12,7 +12,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use super::plan::{Stage, stages};
-use super::{Platform, Result, SCCACHE_DIR, SCCACHE_SIZE, capture, command, run_command, tools};
+use super::{Platform, Result, SCCACHE_DIR, capture, command, run_command, tools};
 
 const UPSTREAM: &str = "target/upstream/codex/codex-rs";
 const OUTPUT: &str = "target/ci-output";
@@ -78,7 +78,7 @@ impl Cache {
             ("CARGO_PROFILE_TEST_DEBUG", "line-tables-only"),
         ]);
         if self == Self::Sccache {
-            Self::sccache_env(root, &mut cargo);
+            Self::sccache_env(root, platform, &mut cargo);
             cargo
                 .env("RUSTC_WRAPPER", tools::sccache(root, platform))
                 .env("CARGO_INCREMENTAL", "0");
@@ -88,13 +88,13 @@ impl Cache {
         cargo
     }
 
-    fn sccache_env(root: &Path, cmd: &mut Command) {
+    fn sccache_env(root: &Path, platform: &Platform, cmd: &mut Command) {
         cmd.env("SCCACHE_DIR", root.join(SCCACHE_DIR))
             .env(
                 "SCCACHE_CACHE_SIZE",
                 env::var("SCCACHE_CACHE_SIZE")
                     .as_deref()
-                    .unwrap_or(SCCACHE_SIZE),
+                    .unwrap_or(platform.sccache_size),
             )
             .env("SCCACHE_IDLE_TIMEOUT", "0");
     }
@@ -250,7 +250,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                     result
                 }
                 Stage::Package => package(root, &upstream, platform),
-                Stage::Report => Ok(()),
+                Stage::Report => super::cache::record_worker(root, dispatch.as_ref(), &mut report),
             };
             report["steps"][stage.name()] = json!({
                 "status": if result.is_ok() { "passed" } else { "failed" },
@@ -335,10 +335,10 @@ fn compile(
     } else if mode == Cache::Sccache {
         let executable = tools::sccache(root, platform);
         let mut sccache = command(root, &executable);
-        Cache::sccache_env(root, &mut sccache);
+        Cache::sccache_env(root, platform, &mut sccache);
         let stats = capture(sccache.args(["--show-stats", "--stats-format", "json"]));
         let mut stop = command(root, &executable);
-        Cache::sccache_env(root, &mut stop);
+        Cache::sccache_env(root, platform, &mut stop);
         let stopped = run_command(stop.arg("--stop-server"));
         stats.and_then(|data| {
             report["sccache"] = serde_json::from_slice(&data.stdout)?;

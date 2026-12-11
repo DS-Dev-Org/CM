@@ -1,18 +1,24 @@
+      - name: 准备工具链和上游
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci @PLATFORM@ --stage setup --cache mbx
       - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         id: mbx
         with:
           backend: github
-          version: ${{ inputs.version }}
-          working-directory: target/upstream/codex/codex-rs
-          save-on-workflow-dispatch: ${{ inputs.cache_write }}
+          version: ${{ fromJSON(inputs.plan).mbx.version }}
+          cache-generation: ${{ fromJSON(inputs.plan).mbx.generation }}
+          toolchain: ${{ fromJSON(inputs.plan).mbx.toolchain }}
+          working-directory: cm/target/upstream/codex/codex-rs
+          save-on-workflow-dispatch: ${{ fromJSON(inputs.plan).cache.write }}
           incremental: false
           raise-dirty-page-limits: false
-      - name: 构建、测试与打包
+      - name: 编译
+        id: compile
         env:
-          CM_CI_PREPARED: @PLATFORM@
-          GH_TOKEN: ${{ github.token }}
           CM_CI_MBX_VERSION: ${{ steps.mbx.outputs.mbx-version }}
           CM_MBX_CACHE_HIT: ${{ steps.mbx.outputs.cache-hit }}
           CM_MBX_CACHE_SAVE_ELIGIBLE: ${{ steps.mbx.outputs.cache-save-eligible }}
           CM_MBX_CACHE_SAVE_REASON: ${{ steps.mbx.outputs.cache-save-reason }}
-        run: cargo xtask ci @PLATFORM@
+          CM_MBX_CACHE_KEY: ${{ steps.mbx.outputs.cache-primary-key }}
+        run: cargo xtask ci @PLATFORM@ --stage compile --cache mbx

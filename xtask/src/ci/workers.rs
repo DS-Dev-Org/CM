@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{MBX_VERSION, PLATFORMS, Platform, Result, capture, command, run_command};
+use super::{PLATFORMS, Platform, Result, capture, command, plan, run_command};
 
 const WORKFLOW: &str = "build.yml";
 const STATE: &str = "target/ci-dispatched.json";
@@ -37,7 +37,7 @@ impl std::str::FromStr for Kind {
     }
 }
 
-fn owner(source: &str) -> Result<&str> {
+pub(super) fn owner(source: &str) -> Result<&str> {
     let (owner, repository) = source.split_once('/').ok_or("主仓库应为 <组织>/<仓库>")?;
     if [owner, repository].into_iter().any(|part| {
         part.is_empty()
@@ -52,7 +52,7 @@ fn owner(source: &str) -> Result<&str> {
 }
 
 impl Kind {
-    fn worker(self, owner: &str, platform: &Platform) -> String {
+    pub(super) fn worker(self, owner: &str, platform: &Platform) -> String {
         let suffix = if self == Self::Mbx { "-mbx" } else { "" };
         format!("{owner}/CM-build-{}{suffix}", platform.name)
     }
@@ -60,47 +60,87 @@ impl Kind {
 
 pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
     owner(source)?;
-    let (name, inputs, build, artifact, output, upload_if, missing) = match kind {
-        Kind::Standard => (
-            "构建",
-            "",
-            include_str!("standard.yml"),
-            format!("cm-{}", platform.name),
-            "target/ci-output/*.tar.gz",
-            "",
-            "error",
-        ),
-        Kind::Mbx => (
-            "mbx",
-            "      version: {required: true, type: string}\n",
-            include_str!("mbx.yml"),
-            METRICS.to_owned(),
-            "target/ci-metrics.json",
-            "        if: ${{ !cancelled() }}\n",
-            "ignore",
-        ),
+    let (name, build) = match kind {
+        Kind::Standard => ("sccache", include_str!("standard.yml")),
+        Kind::Mbx => ("mbx", include_str!("mbx.yml")),
     };
     let container = platform
         .image
         .map_or_else(String::new, |image| format!("    container: {image}\n"));
+    let (prune, tolerate_test, report_env, artifact) = if kind == Kind::Standard {
+        (
+            concat!(
+                "      - name: 修剪旧快照\n",
+                "        if: ${{ !cancelled() && steps.save-sccache.outcome == 'success' }}\n",
+                "        continue-on-error: true\n",
+                "        env:\n",
+                "          GH_TOKEN: ${{ github.token }}\n",
+                "        run: cargo xtask ci cache prune --this-run\n",
+            ),
+            "",
+            concat!(
+                "          CM_SCCACHE_MATCHED: ${{ steps.restore-sccache.outputs.cache-matched-key }}\n",
+                "          CM_SCCACHE_SAVE: ${{ steps.save-sccache.outcome }}\n",
+            ),
+            format!(
+                concat!(
+                    "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n",
+                    "        if: ${{{{ !cancelled() && steps.package.outcome == 'success' }}}}\n",
+                    "        with:\n",
+                    "          name: cm-{}\n",
+                    "          path: cm/target/ci-output/*.tar.gz\n",
+                    "          if-no-files-found: error\n",
+                    "          retention-days: 14\n",
+                ),
+                platform.name,
+            ),
+        )
+    } else {
+        ("", "        continue-on-error: true\n", "", String::new())
+    };
     Ok(include_str!("worker.yml")
         .replace("@BUILD@", build)
-        .replace("@INPUTS@\n", inputs)
+        .replace("@PRUNE@", prune)
+        .replace("@TOLERATE_TEST@", tolerate_test)
+        .replace("@REPORT_ENV@", report_env)
+        .replace("@ARTIFACT@\n", &artifact)
         .replace("@CONTAINER@", &container)
+        .replace(
+            "@CONTAINER_SETUP@",
+            if platform.image.is_some() {
+                "      - name: 准备容器中的缓存压缩工具\n        run: rpm -q zstd || dnf install -y zstd\n"
+            } else {
+                ""
+            },
+        )
         .replace("@KIND@", name)
         .replace("@SOURCE@", source)
         .replace("@RUNNER@", platform.runner)
         .replace("@PLATFORM@", platform.name)
-        .replace("@HOST@", platform.host)
-        .replace("@ARTIFACT@", &artifact)
-        .replace("@UPLOAD_IF@", upload_if)
-        .replace("@MISSING@", missing)
-        .replace("@OUTPUT@", output))
+        .replace("@HOST@", platform.host))
 }
 
-fn check_shell(root: &Path, source: &str, platform: &Platform, kind: Kind) -> Result {
+fn worker_ref() -> Result<String> {
+    let reference = env::var("CM_CI_WORKER_REF").unwrap_or_else(|_| "main".to_owned());
+    if reference.is_empty()
+        || !reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_./".contains(&byte))
+    {
+        return Err("构建库工作流分支名无效".into());
+    }
+    Ok(reference)
+}
+
+fn check_shell(
+    root: &Path,
+    source: &str,
+    platform: &Platform,
+    kind: Kind,
+    reference: &str,
+) -> Result {
     let repo = kind.worker(owner(source)?, platform);
-    let path = format!("repos/{repo}/contents/.github/workflows/{WORKFLOW}?ref=main");
+    let path = format!("repos/{repo}/contents/.github/workflows/{WORKFLOW}?ref={reference}");
     let response = capture(command(root, "gh").args([
         "api",
         "-H",
@@ -114,10 +154,11 @@ fn check_shell(root: &Path, source: &str, platform: &Platform, kind: Kind) -> Re
 }
 
 pub(super) fn check_shells(root: &Path, source: &str) -> Result {
+    let reference = worker_ref()?;
     let mut errors = Vec::new();
     for kind in [Kind::Standard, Kind::Mbx] {
         for platform in PLATFORMS {
-            if let Err(error) = check_shell(root, source, platform, kind) {
+            if let Err(error) = check_shell(root, source, platform, kind, &reference) {
                 errors.push(format!(
                     "{}：{error}",
                     kind.worker(owner(source)?, platform)
@@ -164,12 +205,12 @@ struct Dispatch {
     runs: Vec<WorkerRun>,
 }
 
-fn api(root: &Path, endpoint: &str) -> Result<Value> {
+pub(super) fn api(root: &Path, endpoint: &str) -> Result<Value> {
     let response = capture(command(root, "gh").args(["api", endpoint]))?;
     Ok(serde_json::from_slice(&response.stdout)?)
 }
 
-fn trigger(root: &Path, repo: &str, inputs: Value) -> Result<u64> {
+fn trigger(root: &Path, repo: &str, reference: &str, plan: &Value) -> Result<u64> {
     let endpoint = format!("repos/{repo}/actions/workflows/{WORKFLOW}/dispatches");
     let mut child = command(root, "gh")
         .args(["api", "--method", "POST", &endpoint, "--input", "-"])
@@ -177,7 +218,7 @@ fn trigger(root: &Path, repo: &str, inputs: Value) -> Result<u64> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let body = json!({"ref": "main", "return_run_details": true, "inputs": inputs});
+    let body = dispatch_body(reference, plan)?;
     serde_json::to_writer(
         child.stdin.take().ok_or("GitHub API 标准输入不可用")?,
         &body,
@@ -195,53 +236,47 @@ fn trigger(root: &Path, repo: &str, inputs: Value) -> Result<u64> {
         .ok_or("派发接口未返回运行 ID".into())
 }
 
-pub(super) fn dispatch(root: &Path, kind: Kind) -> Result {
+fn dispatch_body(reference: &str, plan: &Value) -> Result<Value> {
+    Ok(json!({
+        "ref": reference,
+        "return_run_details": true,
+        "inputs": {"plan": serde_json::to_string(plan)?},
+    }))
+}
+
+pub(super) fn dispatch(
+    root: &Path,
+    kind: Kind,
+    platform: Option<&Platform>,
+    args: &[String],
+) -> Result {
     let source = env::var("GITHUB_REPOSITORY")?;
     let org = owner(&source)?;
-    let output = capture(command(root, "git").args(["rev-parse", "HEAD"]))?;
-    let sha = std::str::from_utf8(&output.stdout)?.trim().to_owned();
-    if sha.len() != 40 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err("HEAD 必须是完整提交 SHA".into());
-    }
-    let reference = env::var("GITHUB_REF")?;
-    let maintenance = reference.strip_prefix("refs/heads/release/");
-    if reference != "refs/heads/main"
-        && maintenance.is_none()
-        && !reference.starts_with("refs/tags/v")
-    {
-        return Err(format!("{reference} 无法派发构建库").into());
-    }
-    let version = if kind == Kind::Mbx {
-        let selected = env::var("CM_CI_MBX_VERSION")
-            .ok()
-            .filter(|version| !version.is_empty())
-            .unwrap_or_else(|| MBX_VERSION.trim().to_owned());
-        if !release_version(&selected) {
-            return Err("mbx 版本应为正式版 x.y.z".into());
-        }
-        Some(selected)
+    let reference = worker_ref()?;
+    let options = if platform.is_some() {
+        plan::Options::parse(args)?
     } else {
-        None
+        plan::Options::for_workflow()?
     };
-    let latest = env::var("CM_LATEST_MAINTENANCE_BRANCH").ok();
-    let cache_write = env::var("GITHUB_EVENT_NAME").as_deref() == Ok("push")
-        && (reference == "refs/heads/main"
-            || maintenance.is_some() && reference.strip_prefix("refs/heads/") == latest.as_deref());
+    let plans = platform
+        .map_or(PLATFORMS, std::slice::from_ref)
+        .iter()
+        .map(|platform| {
+            Ok((
+                platform,
+                serde_json::to_value(plan::make(root, platform, kind, &options)?)?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let first = &plans[0].1;
     let mut dispatch = Dispatch {
-        sha,
-        version,
+        sha: first["sha"].as_str().ok_or("计划缺少 SHA")?.to_owned(),
+        version: first["mbx"]["version"].as_str().map(str::to_owned),
         runs: Vec::new(),
     };
-    for platform in PLATFORMS {
+    fs::create_dir_all(root.join("target"))?;
+    for (platform, plan) in plans {
         let repo = kind.worker(org, platform);
-        let mut inputs = json!({
-            "source_sha": dispatch.sha,
-            "platform": platform.name,
-            "cache_write": cache_write,
-        });
-        if let Some(version) = &dispatch.version {
-            inputs["version"] = json!(version);
-        }
         let mut run = WorkerRun {
             repo,
             platform: platform.name.to_owned(),
@@ -250,8 +285,8 @@ pub(super) fn dispatch(root: &Path, kind: Kind) -> Result {
             worker_sha: None,
             seconds: None,
         };
-        match check_shell(root, &source, platform, kind)
-            .and_then(|()| trigger(root, &run.repo, inputs))
+        match check_shell(root, &source, platform, kind, &reference)
+            .and_then(|()| trigger(root, &run.repo, &reference, &plan))
         {
             Ok(id) => {
                 println!(
@@ -266,9 +301,12 @@ pub(super) fn dispatch(root: &Path, kind: Kind) -> Result {
             }
         }
         dispatch.runs.push(run);
+        save_state(root, &dispatch)?;
     }
-    fs::create_dir_all(root.join("target"))?;
-    save_state(root, &dispatch)
+    if platform.is_some() && dispatch.runs[0].id.is_none() {
+        return Err("构建库派发失败".into());
+    }
+    Ok(())
 }
 
 pub(super) fn release_version(version: &str) -> bool {
@@ -399,6 +437,7 @@ pub(super) fn mbx_run_stats(upstream: &Path, before: MbxCompilations) -> Result<
         "cache_hit": action_bool("CM_MBX_CACHE_HIT")?,
         "cache_save_eligible": action_bool("CM_MBX_CACHE_SAVE_ELIGIBLE")?,
         "cache_save_reason": env::var("CM_MBX_CACHE_SAVE_REASON").ok(),
+        "cache_key": env::var("CM_MBX_CACHE_KEY").ok(),
         "action_version": env::var("CM_CI_MBX_VERSION").ok(),
         "compilations": compilations,
     }))
@@ -546,14 +585,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mbx_metrics_upload_after_build_failure() {
-        let condition = "if: ${{ !cancelled() }}";
+    fn worker_uses_one_plan_and_uploads_the_report_after_failure() {
         let mbx = render("example/CM", &PLATFORMS[0], Kind::Mbx).unwrap();
         let standard = render("example/CM", &PLATFORMS[0], Kind::Standard).unwrap();
-        assert!(mbx.contains(condition));
-        assert!(mbx.contains("if-no-files-found: ignore"));
-        assert!(!standard.contains(condition));
-        assert!(standard.contains("if-no-files-found: error"));
+        for template in [&mbx, &standard] {
+            assert!(template.contains("      plan: {required: true, type: string}"));
+            assert!(template.contains("actions: write"));
+            assert!(template.contains("!cancelled() && steps.checkout.outcome == 'success'"));
+            assert!(template.contains("name: cache-report"));
+            assert!(!template.contains("hashFiles("));
+            assert!(!template.contains("inputs.source_sha"));
+        }
+        assert!(standard.contains("cargo xtask ci cache prune --this-run"));
+        assert!(standard.contains("steps.package.outcome == 'success'"));
+        assert!(mbx.contains(
+            "        continue-on-error: true\n        run: cargo xtask ci linux-x64 --stage test"
+        ));
         for output in [
             "cache-hit",
             "cache-save-eligible",
@@ -562,6 +609,14 @@ mod tests {
         ] {
             assert!(mbx.contains(&format!("${{{{ steps.mbx.outputs.{output} }}}}")));
         }
+    }
+
+    #[test]
+    fn dispatch_sends_only_the_plan() {
+        let plan = json!({"sha": "test", "cache": {"write": false}});
+        let body = dispatch_body("validation/m0-05", &plan).unwrap();
+        assert_eq!(body["ref"], "validation/m0-05");
+        assert_eq!(body["inputs"], json!({"plan": plan.to_string()}));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 mod build;
+mod cache;
 mod plan;
 mod tools;
 mod workers;
@@ -18,7 +19,6 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const CACHE_GENERATION: &str = "g1";
 const SCCACHE_VERSION: &str = "0.21.0";
 const SCCACHE_DIR: &str = "target/ci-sccache";
-const SCCACHE_SIZE: &str = "3G";
 const XTASK_TARGET_DIR: &str = "target-xtask";
 const MBX_VERSION: &str = include_str!("mbx-version.txt");
 const SCCACHE_MACOS_ARM64_SHA256: &str =
@@ -32,6 +32,7 @@ struct Platform {
     image: Option<&'static str>,
     sccache_target: &'static str,
     sccache_sha256: &'static str,
+    sccache_size: &'static str,
     cargo_home: &'static str,
 }
 
@@ -44,6 +45,7 @@ const PLATFORMS: &[Platform] = &[
         image: Some("quay.io/pypa/manylinux_2_28_x86_64:latest"),
         sccache_target: "x86_64-unknown-linux-musl",
         sccache_sha256: "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80",
+        sccache_size: "3G",
         cargo_home: "~/.cargo",
     },
     Platform {
@@ -54,6 +56,7 @@ const PLATFORMS: &[Platform] = &[
         image: Some("quay.io/pypa/manylinux_2_28_aarch64:latest"),
         sccache_target: "aarch64-unknown-linux-musl",
         sccache_sha256: "3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918",
+        sccache_size: "3G",
         cargo_home: "~/.cargo",
     },
     Platform {
@@ -64,6 +67,7 @@ const PLATFORMS: &[Platform] = &[
         image: None,
         sccache_target: "x86_64-pc-windows-msvc",
         sccache_sha256: "1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34",
+        sccache_size: "3G",
         cargo_home: "C:/cmc",
     },
     Platform {
@@ -74,6 +78,7 @@ const PLATFORMS: &[Platform] = &[
         image: None,
         sccache_target: "aarch64-pc-windows-msvc",
         sccache_sha256: "988c9033f0f3eef86bc999729eed1f24ab5ccac0e6f749605549e609f8f70c72",
+        sccache_size: "3G",
         cargo_home: "C:/cmc",
     },
     Platform {
@@ -84,6 +89,7 @@ const PLATFORMS: &[Platform] = &[
         image: None,
         sccache_target: "aarch64-apple-darwin",
         sccache_sha256: SCCACHE_MACOS_ARM64_SHA256,
+        sccache_size: "3G",
         cargo_home: "~/.cargo",
     },
     Platform {
@@ -94,6 +100,7 @@ const PLATFORMS: &[Platform] = &[
         image: None,
         sccache_target: "aarch64-apple-darwin",
         sccache_sha256: SCCACHE_MACOS_ARM64_SHA256,
+        sccache_size: "3G",
         cargo_home: "~/.cargo",
     },
 ];
@@ -186,10 +193,17 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         [action, platform, kind, options @ ..] if action == "dispatch-plan" => {
             plan::print(root, Platform::find(platform)?, kind.parse()?, options)
         }
-        [action, kind] if action == "dispatch" => workers::dispatch(root, kind.parse()?),
+        [action, kind] if action == "dispatch" => workers::dispatch(root, kind.parse()?, None, &[]),
+        [action, platform, kind, options @ ..] if action == "dispatch" => workers::dispatch(
+            root,
+            kind.parse()?,
+            Some(Platform::find(platform)?),
+            options,
+        ),
         [action, kind] if action == "worker-names" => workers::worker_names(kind.parse()?),
         [action] if action == "wait" => workers::wait(root),
         [action] if action == "report" => workers::report(root),
+        [action, options @ ..] if action == "cache" => cache::run(root, options),
         [platform, options @ ..] if PLATFORMS.iter().any(|p| p.name == platform) => {
             build::run(root, Platform::find(platform)?, options)
         }
@@ -197,8 +211,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             "用法 cargo xtask ci <平台> [--stage setup,compile,test,package,report] ",
             "[--cache sccache|mbx|none]、ci prepare <平台>、ci fuzz、",
             "ci host-required <base>、ci render-shell <组织/CM> <平台> <standard|mbx>、",
-            "ci check-shells <组织/CM>、ci dispatch <standard|mbx> 或 ",
-            "ci dispatch-plan <平台> <standard|mbx>",
+            "ci check-shells <组织/CM>、ci dispatch[-plan] <平台> <sccache|mbx>、",
+            "ci cache <list|usage|prune|compare>",
         )
         .into()),
     }
