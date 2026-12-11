@@ -1,97 +1,21 @@
-name: CM mbx 版本升级
+name: M0-05 job cache-mode 表达式验证
 
 on:
-  schedule:
-    - cron: '42 3 * * 1'
   workflow_dispatch:
+    inputs:
+      plan: {required: true, type: string}
 
 permissions:
   contents: read
-cache-mode: read
-
-concurrency:
-  group: cm-mbx-update
-  cancel-in-progress: false
 
 jobs:
-  resolve:
-    if: github.ref == 'refs/heads/main'
+  cache-mode:
     runs-on: ubuntu-26.04
-    outputs:
-      version: ${{ steps.release.outputs.version }}
-      same-major: ${{ steps.release.outputs.same-major }}
+    cache-mode: ${{ fromJSON(inputs.plan).cache.write && 'write' || 'read' }}
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: printf '%s\n' "$GITHUB_SHA" > cache-mode-probe
+      - uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7
         with:
-          persist-credentials: false
-      - name: 查询最新正式版本
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          current="$(cat xtask/src/ci/mbx-version.txt)"
-          tag="$(gh api repos/jdx/mr-boxington/releases/latest --jq .tag_name)"
-          next="${tag#v}"
-          [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$next" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ "$current" == "$next" || "$(printf '%s\n' "$current" "$next" | sort -V | tail -1)" != "$next" ]]; then
-            exit 0
-          fi
-          echo "version=$next" >> "$GITHUB_OUTPUT"
-          if [[ "${current%%.*}" == "${next%%.*}" ]]; then
-            echo "same-major=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  preview:
-    needs: resolve
-    if: needs.resolve.outputs.version != ''
-    uses: ./.github/workflows/cm-dispatch.yml
-    with:
-      kind: mbx
-      strict: true
-      version: ${{ needs.resolve.outputs.version }}
-    secrets: inherit
-
-  proposal:
-    needs: [resolve, preview]
-    if: "!cancelled() && needs.resolve.outputs.version != ''"
-    runs-on: ubuntu-26.04
-    env:
-      VERSION: ${{ needs.resolve.outputs.version }}
-      AUTO_MERGE: ${{ needs.resolve.outputs.same-major == 'true' && needs.preview.result == 'success' }}
-    steps:
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app
-        with:
-          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          token: ${{ steps.app.outputs.token }}
-          fetch-depth: 0
-      - name: 提交 mbx 升级 PR
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          PREVIEW: ${{ needs.preview.result }}
-        run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          branch="automation/mbx-$VERSION"
-          pull="$(gh pr list --head "$branch" --base main --json number --jq '.[0].number // empty')"
-          if [[ -z "$pull" ]]; then
-            git switch -c "$branch"
-            printf '%s\n' "$VERSION" > xtask/src/ci/mbx-version.txt
-            git add xtask/src/ci/mbx-version.txt
-            git -c user.name='CM build app' -c user.email='cm-build-app@users.noreply.github.com' commit -m "ci: 更新 mbx 至 $VERSION"
-            git push origin "$branch"
-            printf '六平台对照结果为 %s。\n\n%s/%s/actions/runs/%s\n' "$PREVIEW" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/mbx-pr.md"
-            pull="$(gh pr create --head "$branch" --base main --title "ci: 更新 mbx 至 $VERSION" --body-file "$RUNNER_TEMP/mbx-pr.md")"
-          fi
-          if [[ "$AUTO_MERGE" == true ]]; then
-            head="$(gh pr view "$pull" --json headRefOid --jq .headRefOid)"
-            git fetch origin "$branch"
-            [[ "$(git rev-parse FETCH_HEAD)" == "$head" ]]
-            [[ "$(git diff --name-only "$GITHUB_SHA...$head")" == xtask/src/ci/mbx-version.txt ]]
-            [[ "$(git show "$head:xtask/src/ci/mbx-version.txt")" == "$VERSION" ]]
-            gh pr merge "$pull" --auto --squash --match-head-commit "$head"
-          fi
+          path: cache-mode-probe
+          key: cm-m0-05-cache-mode-${{ github.run_id }}-${{ github.run_attempt }}
