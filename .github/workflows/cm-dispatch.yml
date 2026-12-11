@@ -35,7 +35,10 @@ jobs:
         id: repositories
         run: |
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
-          names="$(cargo xtask ci worker-names "$KIND")"
+          names=CM-build-linux-arm64
+          if [[ "$KIND" == mbx ]]; then
+            names="$names-mbx"
+          fi
           echo "names=$names" >> "$GITHUB_OUTPUT"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: dispatch-token
@@ -46,10 +49,28 @@ jobs:
           repositories: ${{ steps.repositories.outputs.names }}
           permission-actions: write
           permission-contents: read
-      - name: 核对模板并派发
+      - name: 派发只读的 Linux arm64 验证
         env:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
-        run: cargo xtask ci dispatch "$KIND"
+          WORKER_NAME: ${{ steps.repositories.outputs.names }}
+        run: |
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          [[ "$sha" == d13255f9ad39b657bb54c59c7c58a6f574fa0492 ]]
+          repo="$GITHUB_REPOSITORY_OWNER/$WORKER_NAME"
+          version=
+          if [[ "$KIND" == mbx ]]; then
+            version=0.0.0
+          fi
+          request="$(jq -nc --arg sha "$sha" --arg version "$version" '
+            {ref:"main",return_run_details:true,inputs:{source_sha:$sha,platform:"linux-arm64",cache_write:false}}
+            | if $version != "" then .inputs.version = $version else . end')"
+          id="$(gh api --method POST "repos/$repo/actions/workflows/build.yml/dispatches" --input - --jq .workflow_run_id <<<"$request")"
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "https://github.com/$repo/actions/runs/$id"
+          mkdir -p target
+          jq -n --arg sha "$sha" --arg version "$version" --arg repo "$repo" --argjson id "$id" '
+            {sha:$sha,version:(if $version == "" then null else $version end),
+             runs:[{repo:$repo,platform:"linux-arm64",id:$id}]}' > target/ci-dispatched.json
       - name: 等待结果
         id: wait
         env:

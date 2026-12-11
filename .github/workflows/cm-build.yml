@@ -1,9 +1,8 @@
-name: CM 六平台构建
+name: M0-04 Linux arm64 mbx 失败隔离验证
 
 on:
   push:
-    branches: [main, 'release/**']
-    tags: ['v*']
+    branches: [validation/m0-04-mbx-isolation]
 
 permissions:
   contents: read
@@ -16,7 +15,6 @@ jobs:
     secrets: inherit
 
   mbx:
-    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/cm-dispatch.yml
     with:
       kind: mbx
