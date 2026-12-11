@@ -1,0 +1,128 @@
+name: M0-05 缓存计划与工具链验证
+
+on:
+  push:
+    branches: [validation/m0-05-cache-plan]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 核对 xtask
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy --component rustfmt
+          cargo fmt --all --check
+          cargo test -p xtask --locked
+          cargo clippy -p xtask --all-targets --locked -- -D warnings
+          cargo xtask lint
+      - name: 核对命令实际输出
+        run: |
+          for platform in linux-x64 linux-arm64 windows-x64 windows-arm64 macos-x64 macos-arm64; do
+            cargo xtask ci dispatch-plan "$platform" sccache --trigger push --ref refs/heads/main |
+              jq -e --arg platform "$platform" --arg sha "$GITHUB_SHA" '
+                .sha == $sha and .platform == $platform and .pipeline == "sccache"
+                and .cache.write and .cache.sccache.dir == "cm/target/ci-sccache"
+                and (.cache.deps.paths | contains("cm/target-xtask"))'
+            cargo xtask ci dispatch-plan "$platform" mbx --trigger mbx-upgrade --ref refs/heads/main |
+              jq -e --arg platform "$platform" '
+                .platform == $platform and .pipeline == "mbx"
+                and (.cache.write | not) and .mbx.version == "2.0.1"'
+          done
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64:latest
+            rust_host: x86_64-unknown-linux-gnu
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64:latest
+            rust_host: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 12
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      RUST_HOST: ${{ matrix.rust_host }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 安装并检查容器压缩工具
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          bash xtask/src/ci/setup.sh "$RUST_HOST" zstd --version
+          mkdir -p target
+          printf '%s\n' "$GITHUB_SHA" > target/ci-zstd-probe
+      - uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7
+        with:
+          path: target/ci-zstd-probe
+          key: cm-m0-05-zstd-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: rm target/ci-zstd-probe
+      - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7
+        with:
+          path: target/ci-zstd-probe
+          key: cm-m0-05-zstd-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: 核对恢复内容
+        run: '[[ "$(cat target/ci-zstd-probe)" == "$GITHUB_SHA" ]]'
+      - &time
+        name: 测量全新工具链安装
+        run: |
+          RUSTUP_HOME="$(mktemp -d)"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            RUSTUP_HOME="$(cygpath -am "$RUSTUP_HOME")"
+          fi
+          export RUSTUP_HOME
+          rustup set default-host "$RUST_HOST"
+          start="$(date +%s)"
+          rustup toolchain install 1.95.0 --profile minimal
+          workspace="$(date +%s)"
+          rustup toolchain install 1.99.1 --profile minimal
+          if [[ "$PLATFORM" == macos-x64 ]]; then
+            rustup target add --toolchain 1.99.1 x86_64-apple-darwin
+          fi
+          end="$(date +%s)"
+          printf 'TOOLCHAIN_TIMES %s workspace=%s upstream=%s total=%s\n' "$PLATFORM" "$((workspace-start))" "$((end-workspace))" "$((end-start))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2025
+            rust_host: x86_64-pc-windows-msvc
+          - platform: windows-arm64
+            runner: windows-11-arm
+            rust_host: aarch64-pc-windows-msvc
+          - platform: macos-arm64
+            runner: macos-26
+            rust_host: aarch64-apple-darwin
+          - platform: macos-x64
+            runner: macos-26
+            rust_host: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      RUST_HOST: ${{ matrix.rust_host }}
+    steps:
+      - *time
