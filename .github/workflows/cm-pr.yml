@@ -13,34 +13,9 @@ concurrency:
 
 jobs:
   quick:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    outputs:
-      host: ${{ steps.paths.outputs.host }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - name: 准备工具链
-        run: |
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component rustfmt --component clippy
-      - name: 判断是否需要 Host 测试
-        id: paths
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          required="$(cargo xtask ci host-required "$BASE")"
-          echo "host=$required" >> "$GITHUB_OUTPUT"
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check
-      - run: cargo xtask lint
-      - run: cargo xtask gen --check
-      - run: cargo xtask upstream check
+    uses: ./.github/workflows/cm-quick.yml
+    with:
+      base: ${{ github.event.pull_request.base.sha }}
 
   host:
     needs: quick
