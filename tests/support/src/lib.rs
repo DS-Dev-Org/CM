@@ -75,17 +75,22 @@ pub fn build_test_mod(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     }
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let manifest = tests.join("mods").join(name).join("Cargo.toml");
-    let target = tests.parent().unwrap().join("target/cm-test-mods");
-    let output = Command::new(env!("CARGO"))
-        .args(["build", "--locked", "--lib", "--manifest-path"])
-        .arg(manifest)
-        .arg("--target-dir")
-        .arg(&target)
-        .env_remove("CARGO_BUILD_TARGET")
-        .output()?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
-    }
+    let target = if let Some(prebuilt) = std::env::var_os("CM_TEST_MODS_TARGET_DIR") {
+        PathBuf::from(prebuilt)
+    } else {
+        let target = tests.parent().unwrap().join("target/cm-test-mods");
+        let output = Command::new(env!("CARGO"))
+            .args(["build", "--locked", "--lib", "--manifest-path"])
+            .arg(manifest)
+            .arg("--target-dir")
+            .arg(&target)
+            .env_remove("CARGO_BUILD_TARGET")
+            .output()?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+        }
+        target
+    };
 
     let filename = format!(
         "{}{}{}",

@@ -4,11 +4,13 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 use std::error::Error;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Output};
 
 mod build;
 mod plan;
+mod tools;
 mod workers;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -129,7 +131,7 @@ impl Platform {
     }
 }
 
-fn command(root: &Path, program: &str) -> Command {
+fn command(root: &Path, program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.current_dir(root);
     command
@@ -188,9 +190,12 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         [action, kind] if action == "worker-names" => workers::worker_names(kind.parse()?),
         [action] if action == "wait" => workers::wait(root),
         [action] if action == "report" => workers::report(root),
-        [platform] => build::run(root, Platform::find(platform)?),
+        [platform, options @ ..] if PLATFORMS.iter().any(|p| p.name == platform) => {
+            build::run(root, Platform::find(platform)?, options)
+        }
         _ => Err(concat!(
-            "用法 cargo xtask ci <平台>、ci prepare <平台>、ci fuzz、",
+            "用法 cargo xtask ci <平台> [--stage setup,compile,test,package,report] ",
+            "[--cache sccache|mbx|none]、ci prepare <平台>、ci fuzz、",
             "ci host-required <base>、ci render-shell <组织/CM> <平台> <standard|mbx>、",
             "ci check-shells <组织/CM>、ci dispatch <standard|mbx> 或 ",
             "ci dispatch-plan <平台> <standard|mbx>",
