@@ -73,6 +73,38 @@ jobs:
           path: target/cache-report.json
           retention-days: 14
 
+  sccache-failure:
+    runs-on: ubuntu-26.04
+    container: quay.io/pypa/manylinux_2_28_x86_64:latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 确认编译失败后仍记录 sccache 统计并停止服务
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          source_dir=target/upstream/codex/codex-rs
+          mkdir -p "$source_dir"
+          cp rust-toolchain.toml "$source_dir/rust-toolchain.toml"
+          CM_CI_PREPARED=linux-x64 bash xtask/src/ci/setup.sh x86_64-unknown-linux-gnu cargo xtask ci linux-x64 --stage setup --cache sccache
+          printf '\ncompile_error!("intentional sccache compile failure");\n' >> crates/codex-modloader-abi/src/lib.rs
+          if cargo xtask ci linux-x64 --stage compile --cache sccache 2>&1 | tee "$RUNNER_TEMP/sccache-compile.log"; then
+            exit 1
+          fi
+          grep -F 'error: intentional sccache compile failure' "$RUNNER_TEMP/sccache-compile.log"
+          grep -F 'Stopping sccache server' "$RUNNER_TEMP/sccache-compile.log"
+          python3 - <<'PY'
+          import json
+          with open("target/cache-report.json") as source:
+              report = json.load(source)
+          assert report["steps"]["compile"]["status"] == "failed"
+          assert report["sccache"]["stats"]["compile_requests"] > 0
+          PY
+
   upload:
     runs-on: ubuntu-26.04
     container: quay.io/pypa/manylinux_2_28_x86_64:latest
