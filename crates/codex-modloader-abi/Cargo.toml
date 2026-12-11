@@ -7,3 +7,7 @@ description = "CM 的底层 ABI。This is not an official OpenAI project."
 
 [lib]
 path = "src/lib.rs"
+
+[dev-dependencies]
+cc = "=1.2.55"
+tempfile.workspace = true

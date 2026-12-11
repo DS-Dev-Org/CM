@@ -7,6 +7,8 @@ description = "CM 的仓库维护命令。This is not an official OpenAI project
 publish = false
 
 [dependencies]
+cbindgen = { version = "=0.29.4", default-features = false }
+codex-modloader-abi = { path = "../crates/codex-modloader-abi" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "=0.10.9"

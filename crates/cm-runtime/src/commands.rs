@@ -59,7 +59,7 @@ fn error(message: &str) -> LoadError {
 }
 
 pub(crate) fn valid_name(owner: &str, name: &str) -> bool {
-    name.len() <= 64
+    name.len() <= cm_abi::MAX_CONTRIBUTION_NAME_BYTES
         && name
             .strip_prefix(&format!("{owner}__"))
             .is_some_and(|suffix| !suffix.is_empty())
@@ -190,5 +190,19 @@ impl Graph {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn contribution_name_includes_the_abi_limit() {
+        let prefix = "example__";
+        let name = format!(
+            "{prefix}{}",
+            "x".repeat(cm_abi::MAX_CONTRIBUTION_NAME_BYTES - prefix.len())
+        );
+        assert!(super::valid_name("example", &name));
+        assert!(!super::valid_name("example", &(name + "x")));
     }
 }

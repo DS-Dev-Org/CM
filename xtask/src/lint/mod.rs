@@ -21,7 +21,10 @@ fn allowed_edge(from: &str, to: &str, kind: &str) -> bool {
             (from, to),
             ("cm-codex", "cm-cli")
                 | ("cm-cli" | "cargo-cm", "cm-runtime")
-                | ("cm-runtime" | "codex-modloader", "codex-modloader-abi")
+                | (
+                    "cm-runtime" | "codex-modloader" | "xtask",
+                    "codex-modloader-abi"
+                )
         ),
         "dev" => (from, to) == ("cm-runtime", "cm-test-support"),
         _ => false,

@@ -47,5 +47,21 @@ jobs:
         with:
           command: check
       - run: cargo xtask lint
-      - run: cargo xtask gen --check
+      - name: 检查 ABI 生成物与快照
+        env:
+          BASE: ${{ inputs.base || github.event.before }}
+        run: |
+          if ! git cat-file -e "$BASE^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$BASE"
+          fi
+          cargo xtask gen --check --base "$BASE"
       - run: cargo xtask upstream check
+
+  abi-layout-windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: cargo test -p codex-modloader-abi --locked --test c_layout

@@ -1,0 +1,512 @@
+{
+  "abi_major": 1,
+  "abi_minor": 0,
+  "cm_major": 0,
+  "entry": "unsafe extern \"C\" fn(*const codex_modloader_abi::HostApi, *const codex_modloader_abi::Init, *mut *const codex_modloader_abi::ModApi) -> u32",
+  "structs": {
+    "ApiHeader": {
+      "size": 12,
+      "align": 4,
+      "fields": [
+        {
+          "name": "abi_major",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "abi_minor",
+          "offset": 4,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "struct_size",
+          "offset": 8,
+          "size": 4,
+          "ty": "u32"
+        }
+      ]
+    },
+    "Bytes": {
+      "size": 16,
+      "align": 8,
+      "fields": [
+        {
+          "name": "data",
+          "offset": 0,
+          "size": 8,
+          "ty": "*const u8"
+        },
+        {
+          "name": "len",
+          "offset": 8,
+          "size": 8,
+          "ty": "usize"
+        }
+      ]
+    },
+    "CanvasFrame": {
+      "size": 64,
+      "align": 8,
+      "fields": [
+        {
+          "name": "columns",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "first_row",
+          "offset": 4,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "row_count",
+          "offset": 8,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "cells",
+          "offset": 16,
+          "size": 8,
+          "ty": "*const codex_modloader_abi::canvas::Cell"
+        },
+        {
+          "name": "cell_count",
+          "offset": 24,
+          "size": 8,
+          "ty": "usize"
+        },
+        {
+          "name": "cursor",
+          "offset": 32,
+          "size": 16,
+          "ty": "codex_modloader_abi::canvas::Cursor"
+        },
+        {
+          "name": "hyperlinks",
+          "offset": 48,
+          "size": 8,
+          "ty": "*const codex_modloader_abi::canvas::Hyperlink"
+        },
+        {
+          "name": "hyperlink_count",
+          "offset": 56,
+          "size": 8,
+          "ty": "usize"
+        }
+      ]
+    },
+    "CanvasSize": {
+      "size": 8,
+      "align": 4,
+      "fields": [
+        {
+          "name": "columns",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "rows",
+          "offset": 4,
+          "size": 4,
+          "ty": "u32"
+        }
+      ]
+    },
+    "Cell": {
+      "size": 40,
+      "align": 8,
+      "fields": [
+        {
+          "name": "glyph",
+          "offset": 0,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        },
+        {
+          "name": "style",
+          "offset": 16,
+          "size": 12,
+          "ty": "codex_modloader_abi::canvas::CellStyle"
+        },
+        {
+          "name": "flags",
+          "offset": 28,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "hyperlink_id",
+          "offset": 32,
+          "size": 4,
+          "ty": "u32"
+        }
+      ]
+    },
+    "CellStyle": {
+      "size": 12,
+      "align": 4,
+      "fields": [
+        {
+          "name": "foreground",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "background",
+          "offset": 4,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "attributes",
+          "offset": 8,
+          "size": 4,
+          "ty": "u32"
+        }
+      ]
+    },
+    "ClipboardEvent": {
+      "size": 24,
+      "align": 8,
+      "fields": [
+        {
+          "name": "operation",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "data",
+          "offset": 8,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        }
+      ]
+    },
+    "Cursor": {
+      "size": 16,
+      "align": 4,
+      "fields": [
+        {
+          "name": "column",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "row",
+          "offset": 4,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "shape",
+          "offset": 8,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "visible",
+          "offset": 12,
+          "size": 4,
+          "ty": "u32"
+        }
+      ]
+    },
+    "HostApi": {
+      "size": 48,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi_major",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "abi_minor",
+          "offset": 4,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "struct_size",
+          "offset": 8,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "context",
+          "offset": 16,
+          "size": 8,
+          "ty": "*mut core::ffi::c_void"
+        },
+        {
+          "name": "complete",
+          "offset": 24,
+          "size": 8,
+          "ty": "core::option::Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, u64, u32, codex_modloader_abi::Bytes)>"
+        },
+        {
+          "name": "request",
+          "offset": 32,
+          "size": 8,
+          "ty": "core::option::Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *const codex_modloader_abi::Request)>"
+        },
+        {
+          "name": "push_frame",
+          "offset": 40,
+          "size": 8,
+          "ty": "core::option::Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *const codex_modloader_abi::canvas::CanvasFrame)>"
+        }
+      ]
+    },
+    "Hyperlink": {
+      "size": 24,
+      "align": 8,
+      "fields": [
+        {
+          "name": "id",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "url",
+          "offset": 8,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        }
+      ]
+    },
+    "Init": {
+      "size": 56,
+      "align": 8,
+      "fields": [
+        {
+          "name": "struct_size",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "state_dir",
+          "offset": 8,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        },
+        {
+          "name": "config",
+          "offset": 24,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        },
+        {
+          "name": "resources",
+          "offset": 40,
+          "size": 8,
+          "ty": "*const codex_modloader_abi::Resource"
+        },
+        {
+          "name": "resource_count",
+          "offset": 48,
+          "size": 8,
+          "ty": "usize"
+        }
+      ]
+    },
+    "ModApi": {
+      "size": 48,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi_major",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "abi_minor",
+          "offset": 4,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "struct_size",
+          "offset": 8,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "context",
+          "offset": 16,
+          "size": 8,
+          "ty": "*mut core::ffi::c_void"
+        },
+        {
+          "name": "dispatch",
+          "offset": 24,
+          "size": 8,
+          "ty": "core::option::Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *const codex_modloader_abi::Request)>"
+        },
+        {
+          "name": "on_load",
+          "offset": 32,
+          "size": 8,
+          "ty": "core::option::Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *const codex_modloader_abi::Request)>"
+        },
+        {
+          "name": "on_unload",
+          "offset": 40,
+          "size": 8,
+          "ty": "core::option::Option<unsafe extern \"C\" fn(*mut core::ffi::c_void, *const codex_modloader_abi::Request)>"
+        }
+      ]
+    },
+    "MouseEvent": {
+      "size": 28,
+      "align": 4,
+      "fields": [
+        {
+          "name": "column",
+          "offset": 0,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "row",
+          "offset": 4,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "kind",
+          "offset": 8,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "button",
+          "offset": 12,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "modifiers",
+          "offset": 16,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "scroll_x",
+          "offset": 20,
+          "size": 4,
+          "ty": "i32"
+        },
+        {
+          "name": "scroll_y",
+          "offset": 24,
+          "size": 4,
+          "ty": "i32"
+        }
+      ]
+    },
+    "PasteEvent": {
+      "size": 16,
+      "align": 8,
+      "fields": [
+        {
+          "name": "text",
+          "offset": 0,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        }
+      ]
+    },
+    "Request": {
+      "size": 48,
+      "align": 8,
+      "fields": [
+        {
+          "name": "handle",
+          "offset": 0,
+          "size": 8,
+          "ty": "u64"
+        },
+        {
+          "name": "event",
+          "offset": 8,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "status",
+          "offset": 12,
+          "size": 4,
+          "ty": "u32"
+        },
+        {
+          "name": "target",
+          "offset": 16,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        },
+        {
+          "name": "data",
+          "offset": 32,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        }
+      ]
+    },
+    "Resource": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "name",
+          "offset": 0,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        },
+        {
+          "name": "data",
+          "offset": 16,
+          "size": 16,
+          "ty": "codex_modloader_abi::Bytes"
+        }
+      ]
+    }
+  },
+  "enums": {
+    "ContributionKind": {
+      "Canvas": 8193,
+      "Service": 8192
+    },
+    "Event": {
+      "Cancel": 4096,
+      "Canvas": 4099,
+      "Clipboard": 4102,
+      "Complete": 4097,
+      "Load": 4103,
+      "Mouse": 4100,
+      "Paste": 4101,
+      "Service": 4098,
+      "Unload": 4104
+    },
+    "Status": {
+      "Cancelled": 4,
+      "Failed": 3,
+      "InvalidArgument": 1,
+      "Ok": 0,
+      "Unavailable": 2
+    }
+  }
+}

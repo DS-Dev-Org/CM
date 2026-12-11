@@ -45,7 +45,7 @@ pub(crate) use windows::Snapshot;
 
 pub(crate) const MAX_MANIFEST: u64 = 64 * 1024;
 pub(crate) const MAX_PAYLOAD: u64 = 64 * 1024 * 1024;
-pub(crate) const MAX_RESOURCE: u64 = 8 * 1024 * 1024;
+pub(crate) use cm_abi::MAX_RESOURCE_BYTES as MAX_RESOURCE;
 #[cfg(all(not(windows), target_arch = "x86_64"))]
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 #[cfg(all(not(windows), target_arch = "aarch64"))]
@@ -1042,5 +1042,27 @@ mod tests {
             assert!(read_input(&base.join("link"), 3).is_err());
         }
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn resource_at_the_abi_limit_is_readable() {
+        let base = std::env::temp_dir().join(format!("cm-resource-limit-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let path = base.join("resource");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_RESOURCE)
+            .unwrap();
+        assert_eq!(
+            read_input(&path, MAX_RESOURCE).unwrap().0.len() as u64,
+            MAX_RESOURCE
+        );
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_RESOURCE + 1)
+            .unwrap();
+        assert!(read_input(&path, MAX_RESOURCE).is_err());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(base).unwrap();
     }
 }

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-const RULES: [(&str, &str, &str); 3] = [
+const RULES: &[(&str, &str, &str)] = &[
     (
         "include_str!(env!(",
         "Host 身份由调用方在运行时注入",
@@ -13,6 +13,7 @@ const RULES: [(&str, &str, &str); 3] = [
     ),
     ("CM_NATIVE_TRACE", "使用正式的诊断或跟踪接口", "m0-02"),
     ("advanced_hook", "旧钩子已退出支持范围", "m0-02"),
+    ("base.base", "ABI 表使用带 struct_size 的平铺结构", "m1-01"),
 ];
 
 pub(super) fn check(file: &Path, contents: &str, issues: &mut Vec<String>) {

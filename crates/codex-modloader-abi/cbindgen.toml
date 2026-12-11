@@ -1,0 +1,12 @@
+language = "C"
+include_guard = "CM_MOD_H"
+autogen_warning = "/* 由 cargo xtask gen 生成。 */"
+cpp_compat = true
+usize_is_size_t = true
+
+[export]
+include = ["ApiHeader", "CanvasSize", "MouseEvent", "PasteEvent", "ClipboardEvent",
+           "Status", "Event", "ContributionKind", "ModEntry"]
+
+[enum]
+prefix_with_name = true

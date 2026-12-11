@@ -1337,12 +1337,6 @@ pub(crate) fn acquire_runtime(
     selected: &[String],
 ) -> Result<Option<Guard>> {
     let Some(snapshot) = snapshot else {
-        if std::env::var_os("CM_MOD_STATE_ROOT").is_some() {
-            return Err(failure(
-                "state_ownership",
-                "unmanaged runtime has a forged state root",
-            ));
-        }
         if selected.iter().any(|id| contracts.contains_key(id)) {
             return Err(failure(
                 "state_ownership",
@@ -1389,51 +1383,15 @@ pub(crate) fn acquire_runtime(
             held.pins.push(Pin::new(owned.path, &owned.file, true)?);
         }
         held.store.revalidate()?;
-        if std::env::var_os("CM_MOD_STATE_ROOT").as_deref() != Some(tree.path.as_os_str()) {
-            return Err(failure(
-                "state_ownership",
-                "state environment differs from the verified working tree",
-            ));
-        }
     } else if !selected_state.is_empty() {
         return Err(failure(
             "state_compatibility",
             "legacy generation cannot satisfy file state",
         ));
-    } else if std::env::var_os("CM_MOD_STATE_ROOT").is_some() {
-        return Err(failure(
-            "state_ownership",
-            "legacy runtime has a forged state root",
-        ));
     }
     snapshot.revalidate()?;
     held.store.revalidate()?;
     Ok(Some(held))
-}
-
-/// Called by the CLI's single-threaded main, before constructing any async runtime.
-pub fn prepare_environment(home: &Path) -> Result<()> {
-    let snapshot = profile::snapshot(home)?;
-    let expected = snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.generation.state.as_ref())
-        .map(|view| state_path(home, "state/cm-files-v1/trees").join(&view.tree));
-    if let Some(supplied) = std::env::var_os("CM_MOD_STATE_ROOT")
-        && expected.as_deref().map(Path::as_os_str) != Some(supplied.as_os_str())
-    {
-        return Err(failure(
-            "state_ownership",
-            "caller supplied an invalid state root",
-        ));
-    }
-    if let Some(path) = expected {
-        Directory::open(&path).map_err(|_| failure("state_ownership", "unsafe state root"))?;
-        // SAFETY: this entry point runs in CLI main before Tokio/helper threads exist.
-        unsafe {
-            std::env::set_var("CM_MOD_STATE_ROOT", path);
-        }
-    }
-    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
