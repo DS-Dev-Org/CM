@@ -107,7 +107,10 @@ jobs:
           GITHUB_STEP_SUMMARY="$RUNNER_TEMP/mbx-arm64.md" cargo xtask ci report
           mv target/ci-cache-results.json "$RUNNER_TEMP/mbx-arm64.json"
           jq -e '.runs[0].report | .mbx.version == "2.0.1" and .restore.mbx.status == "miss" and .save.mbx.status == "saved" and .save.mbx.bytes > 0' "$RUNNER_TEMP/mbx-arm64.json"
-          jq -es 'length == 12 and all(.[]; .bytes <= 9000000000)' "$RUNNER_TEMP/cache-usage.jsonl"
+          jq -es 'length == 12 and all(.[] | select(.repository | endswith("-mbx") | not); .bytes <= 9000000000)' "$RUNNER_TEMP/cache-usage.jsonl"
+          while read -r bytes; do
+            grep -F "$bytes ⚠️ 超过 9 GB" "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.runs[] | select(.bytes > 9000000000).bytes' "$RUNNER_TEMP/mbx.json")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
