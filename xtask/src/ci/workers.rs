@@ -554,6 +554,14 @@ mod tests {
         assert!(mbx.contains("if-no-files-found: ignore"));
         assert!(!standard.contains(condition));
         assert!(standard.contains("if-no-files-found: error"));
+        for output in [
+            "cache-hit",
+            "cache-save-eligible",
+            "cache-save-reason",
+            "mbx-version",
+        ] {
+            assert!(mbx.contains(&format!("${{{{ steps.mbx.outputs.{output} }}}}")));
+        }
     }
 
     #[test]
