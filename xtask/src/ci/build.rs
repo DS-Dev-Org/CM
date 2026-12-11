@@ -160,8 +160,13 @@ fn build_and_package(root: &Path, upstream: &Path, platform: &Platform, cargo: &
     }
     .join("release")
     .join(name);
+    let output = root.join(OUTPUT);
+    fs::create_dir_all(&output)?;
+    let staging = tempfile::tempdir_in(&output)?;
+    let staged_binary = staging.path().join(name);
+    fs::copy(&binary, &staged_binary)?;
     if platform.image.is_some() {
-        verify_glibc(root, &binary)?;
+        verify_glibc(root, &staged_binary)?;
     }
 
     let mut smoke = command(root, if windows { "python" } else { "python3" });
@@ -171,16 +176,12 @@ fn build_and_package(root: &Path, upstream: &Path, platform: &Platform, cargo: &
             "--target",
             platform.reference,
         ])
-        .arg(&binary);
+        .arg(&staged_binary);
     if let Some(scratch) = &scratch {
         smoke.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
     }
     run_command(&mut smoke)?;
 
-    let output = root.join(OUTPUT);
-    fs::create_dir_all(&output)?;
-    let staging = tempfile::tempdir_in(&output)?;
-    fs::copy(&binary, staging.path().join(name))?;
     for document in ["LICENSE-APACHE", "LICENSE-MIT", "LICENSE-MPL", "NOTICE"] {
         fs::copy(root.join(document), staging.path().join(document))?;
     }
