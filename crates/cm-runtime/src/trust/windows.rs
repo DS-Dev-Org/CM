@@ -174,7 +174,7 @@ mod tests {
     use std::io::Write;
     use std::time::{Duration, Instant};
 
-    const CHILD: &str = "provenance::windows::tests::controlled_child";
+    const CHILD: &str = "trust::windows::tests::controlled_child";
     const QUOTED: &str = "space Unicode 中文 quote\" slash\\\\end\\";
 
     fn command(mode: &str) -> Command {
