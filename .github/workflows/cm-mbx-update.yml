@@ -1,4 +1,4 @@
-name: M0-05 Ubuntu 26.04 Docker 复现验证
+name: M0-05 Windows sccache 安装验证
 
 on:
   workflow_dispatch:
@@ -8,22 +8,33 @@ permissions:
 
 jobs:
   setup:
-    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2025
+            host: x86_64-pc-windows-msvc
+          - platform: windows-arm64
+            runner: windows-11-arm
+            host: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      RUST_HOST: ${{ matrix.host }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: 从非容器 runner 执行 setup
+      - name: 核对 sccache 压缩包校验、解包和运行
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
-          test -z "${AUDITWHEEL_POLICY:-}"
-          cargo xtask ci linux-x64 --stage setup --cache sccache
-          archive=target-xtask/ci-tools/sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz
-          test -s "$archive"
-          touch -t 202001010000 "$archive"
-          previous="$(stat -c %Y "$archive")"
-          cargo xtask ci linux-x64 --stage setup --cache sccache
-          test "$(stat -c %Y "$archive")" = "$previous"
-          test -d target/ci-home/rustup/toolchains
-          jq -e '.steps.setup.status == "passed" and .pipeline == "sccache"' target/cache-report.json
+          bash xtask/src/ci/setup.sh "$RUST_HOST" cargo xtask ci "$PLATFORM" --stage setup --cache sccache
+          tool=(target/ci-tools/*/sccache.exe)
+          [[ ${#tool[@]} -eq 1 && -f "${tool[0]}" ]]
+          "${tool[0]}" --version
+          bash xtask/src/ci/setup.sh "$RUST_HOST" cargo xtask ci "$PLATFORM" --stage setup --cache sccache
+          "${tool[0]}" --version
