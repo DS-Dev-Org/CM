@@ -36,7 +36,7 @@ struct Platform {
 const PLATFORMS: &[Platform] = &[
     Platform {
         name: "linux-x64",
-        runner: "ubuntu-24.04",
+        runner: "ubuntu-26.04",
         host: "x86_64-unknown-linux-gnu",
         reference: "x86_64-unknown-linux-musl",
         image: Some("quay.io/pypa/manylinux_2_28_x86_64:latest"),
@@ -46,7 +46,7 @@ const PLATFORMS: &[Platform] = &[
     },
     Platform {
         name: "linux-arm64",
-        runner: "ubuntu-24.04-arm",
+        runner: "ubuntu-26.04-arm",
         host: "aarch64-unknown-linux-gnu",
         reference: "aarch64-unknown-linux-musl",
         image: Some("quay.io/pypa/manylinux_2_28_aarch64:latest"),

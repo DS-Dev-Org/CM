@@ -16,7 +16,7 @@ concurrency:
 jobs:
   resolve:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.release.outputs.version }}
       same-major: ${{ steps.release.outputs.same-major }}
@@ -54,7 +54,7 @@ jobs:
   proposal:
     needs: [resolve, preview]
     if: "!cancelled() && needs.resolve.outputs.version != ''"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       VERSION: ${{ needs.resolve.outputs.version }}
       AUTO_MERGE: ${{ needs.resolve.outputs.same-major == 'true' && needs.preview.result == 'success' }}

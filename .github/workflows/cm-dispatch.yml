@@ -21,7 +21,7 @@ cache-mode: none
 jobs:
   workers:
     continue-on-error: ${{ inputs.kind == 'mbx' && !inputs.strict }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 115
     env:
       CM_CI_MBX_VERSION: ${{ inputs.version }}
