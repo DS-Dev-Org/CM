@@ -1038,7 +1038,10 @@ fn create_owner(root: &Directory, id: &str, owner: &Owner) -> Result<[Directory;
         let version = schema.child(&owner.version.to_string())?;
         Ok([id, schema, version])
     };
-    create().map_err(|_: String| failure("state_ownership", "cannot create owned state path"))
+    create().map_err(|error: String| {
+        eprintln!("Windows fixture directory: {error}");
+        failure("state_ownership", "cannot create owned state path")
+    })
 }
 
 fn capture_owner(
