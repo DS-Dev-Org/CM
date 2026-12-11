@@ -8,8 +8,8 @@ if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
 fi
 if [[ ${AUDITWHEEL_POLICY:-} == manylinux_2_28 ]]; then
-  if ! rpm -q alsa-lib-devel libcap-devel >/dev/null; then
-    dnf install -y alsa-lib-devel libcap-devel
+  if ! rpm -q alsa-lib-devel libcap-devel openssl-devel >/dev/null; then
+    dnf install -y alsa-lib-devel libcap-devel openssl-devel
   fi
   if [[ ${CM_CI_UID:-0} != 0 ]]; then
     command -v runuser >/dev/null || dnf install -y util-linux
