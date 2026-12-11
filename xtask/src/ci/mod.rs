@@ -45,7 +45,7 @@ const PLATFORMS: &[Platform] = &[
         image: Some("quay.io/pypa/manylinux_2_28_x86_64:latest"),
         sccache_target: "x86_64-unknown-linux-musl",
         sccache_sha256: "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80",
-        sccache_size: "3G",
+        sccache_size: "6G",
         cargo_home: "~/.cargo",
     },
     Platform {
