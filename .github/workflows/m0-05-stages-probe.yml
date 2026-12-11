@@ -3,6 +3,9 @@ name: M0-05 Ubuntu 26.04 分阶段构建验证
 on:
   push:
     branches: [validation/m0-05-stages]
+    paths:
+      - 'xtask/**'
+      - 'tests/support/**'
 
 permissions:
   contents: read
@@ -116,7 +119,7 @@ jobs:
           assert "注入失败" in report["steps"]["test"]["error"]
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() && hashFiles('target/cache-report.json') != '' }}
+        if: ${{ !cancelled() }}
         with:
           name: cm-${{ matrix.cache }}-stage-validation
           path: |
