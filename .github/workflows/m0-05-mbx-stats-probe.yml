@@ -72,3 +72,45 @@ jobs:
           name: mbx-stats-validation
           path: target/cache-report.json
           retention-days: 14
+
+  upload:
+    runs-on: ubuntu-26.04
+    container: quay.io/pypa/manylinux_2_28_x86_64:latest
+    continue-on-error: true
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        metrics: [present, missing]
+    steps:
+      - name: 注入构建失败
+        env:
+          METRICS: ${{ matrix.metrics }}
+        run: |
+          if [ "$METRICS" = present ]; then
+            mkdir -p target
+            printf '%s\n' '{"version":"2.0.1","bypasses":1}' > target/ci-metrics.json
+          fi
+          exit 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: mbx-report-${{ matrix.metrics }}
+          path: target/ci-metrics.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  verify-upload:
+    needs: upload
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 6
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" --name mbx-report-present --dir "$RUNNER_TEMP/mbx-report"
+          jq -e '.version == "2.0.1" and .bypasses == 1' "$RUNNER_TEMP/mbx-report/ci-metrics.json"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=mbx-report-missing" --jq .total_count)" == 0 ]]
