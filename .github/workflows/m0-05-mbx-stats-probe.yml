@@ -84,13 +84,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: 确认编译失败后仍记录 sccache 统计并停止服务
+      - name: 准备工具链和 sccache
         run: |
           git config --global --add safe.directory "$(pwd -P)"
           source_dir=target/upstream/codex/codex-rs
           mkdir -p "$source_dir"
           cp rust-toolchain.toml "$source_dir/rust-toolchain.toml"
           CM_CI_PREPARED=linux-x64 bash xtask/src/ci/setup.sh x86_64-unknown-linux-gnu cargo xtask ci linux-x64 --stage setup --cache sccache
+      - name: 确认编译失败后仍记录 sccache 统计并停止服务
+        run: |
           printf '\ncompile_error!("intentional sccache compile failure");\n' >> crates/codex-modloader-abi/src/lib.rs
           if cargo xtask ci linux-x64 --stage compile --cache sccache 2>&1 | tee "$RUNNER_TEMP/sccache-compile.log"; then
             exit 1
