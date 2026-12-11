@@ -549,6 +549,14 @@ mod tests {
         let standard = render("example/CM", &PLATFORMS[0], Kind::Standard).unwrap();
         assert!(mbx.contains(condition));
         assert!(!standard.contains(condition));
+        for output in [
+            "cache-hit",
+            "cache-save-eligible",
+            "cache-save-reason",
+            "mbx-version",
+        ] {
+            assert!(mbx.contains(&format!("${{{{ steps.mbx.outputs.{output} }}}}")));
+        }
     }
 
     #[test]
