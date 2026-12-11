@@ -94,9 +94,19 @@ jobs:
             mv target/ci-cache-results.json "$RUNNER_TEMP/$mode.json"
           done
           jq -e '[.runs[] | select(.platform == "linux-x64")][0].report.tests == "passed"' "$RUNNER_TEMP/sccache.json"
-          jq -e 'any(.runs[]; .report.mbx.version == "2.0.1" and .report.restore.mbx.status != null and .report.save.mbx.status != null)' "$RUNNER_TEMP/mbx.json"
           cargo xtask ci cache summary "$RUNNER_TEMP/sccache.json" "$RUNNER_TEMP/mbx.json"
           test "$(awk '/^\| (linux|windows|macos)-/{n++} END {print n}' "$GITHUB_STEP_SUMMARY")" = 12
+          repo="$GITHUB_REPOSITORY_OWNER/CM-build-linux-arm64-mbx"
+          gh api "repos/$repo/actions/runs/48852965135" |
+            jq --arg repo "$repo" '
+              {sha:"01ebd57a1762b6ae329ded61b350aa3035ca2c16", pipeline:"mbx", trigger:"manual",
+               reference:"validation/m0-05-plan", version:"2.0.1",
+               runs:[{repo:$repo, platform:"linux-arm64", id, conclusion, worker_sha:.head_sha}]}' \
+            > target/ci-dispatched.json
+          touch "$RUNNER_TEMP/mbx-arm64.md"
+          GITHUB_STEP_SUMMARY="$RUNNER_TEMP/mbx-arm64.md" cargo xtask ci report
+          mv target/ci-cache-results.json "$RUNNER_TEMP/mbx-arm64.json"
+          jq -e '.runs[0].report | .mbx.version == "2.0.1" and .restore.mbx.status == "miss" and .save.mbx.status == "saved" and .save.mbx.bytes > 0' "$RUNNER_TEMP/mbx-arm64.json"
           jq -es 'length == 12 and all(.[]; .bytes <= 9000000000)' "$RUNNER_TEMP/cache-usage.jsonl"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
@@ -106,4 +116,5 @@ jobs:
             ${{ runner.temp }}/cache-usage.jsonl
             ${{ runner.temp }}/sccache.json
             ${{ runner.temp }}/mbx.json
+            ${{ runner.temp }}/mbx-arm64.json
           if-no-files-found: error
