@@ -1,4 +1,4 @@
-name: M0-04 Windows workspace 验证
+name: M0-04 Windows Host 验证
 on:
   push:
     branches: [validation/m0-04-windows]
@@ -7,31 +7,39 @@ permissions:
   contents: read
 
 jobs:
-  workspace:
+  host:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2025, windows-11-arm]
+        include:
+          - platform: windows-x64
+            runner: windows-2025
+            host: x86_64-pc-windows-msvc
+          - platform: windows-arm64
+            runner: windows-11-arm
+            host: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: 复现默认临时目录下的测试
-        continue-on-error: true
+      - name: 准备工具链和上游
         run: |
           set -euo pipefail
-          printf 'TEMP=%s\nTMP=%s\nRUNNER_TEMP=%s\n' "$TEMP" "$TMP" "$RUNNER_TEMP"
-          cargo test --locked -p cm-runtime loader::tests::executable_hash_tracks_bytes_across_link_changes -- --exact
-      - name: 用 runner 临时目录运行完整 workspace 测试
-        run: |
-          set -euo pipefail
-          export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
-          cargo test --workspace --locked
+          git config --global --add safe.directory "$(pwd -P)"
+          bash xtask/src/ci/setup.sh ${{ matrix.host }} cargo xtask ci prepare ${{ matrix.platform }}
+      - name: 构建、测试与打包
+        env:
+          CM_CI_PREPARED: ${{ matrix.platform }}
+          GH_TOKEN: ${{ github.token }}
+        run: cargo xtask ci ${{ matrix.platform }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cm-${{ matrix.platform }}
+          path: target/ci-output/cm-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
