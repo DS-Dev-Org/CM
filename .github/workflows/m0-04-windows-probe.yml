@@ -63,13 +63,15 @@ jobs:
           $links
           $staging = (New-Item -ItemType Directory -Path 'target/ci-host-probe').FullName
           $staged = Join-Path $staging 'cm.exe'
-          $home = Join-Path $staging 'empty-cm-home'
+          $cmTestHome = Join-Path $staging 'empty-cm-home'
           Copy-Item -LiteralPath $compiled -Destination $staged
-          New-Item -ItemType HardLink -Path (Join-Path $staging 'linked-cm.exe') -Target $compiled | Out-Null
-          $rejected = & $compiled $home 2>&1 | Out-String
+          if ($links.Count -lt 2) {
+            New-Item -ItemType HardLink -Path (Join-Path $staging 'linked-cm.exe') -Target $compiled | Out-Null
+          }
+          $rejected = & $compiled $cmTestHome 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0 -or $rejected -notlike '*host_identity*') { throw $rejected }
           $rejected
-          $result = & $staged $home
+          $result = & $staged $cmTestHome
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $listed = $result | ConvertFrom-Json -AsHashtable
           if ($listed.command -ne 'list' -or $listed.mods.Count -ne 0) { throw $result }
