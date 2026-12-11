@@ -56,9 +56,12 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
         let mount = format!("{}:/cm", root.display());
         let uid = local_id(root, "-u")?;
         let gid = local_id(root, "-g")?;
-        return run_command(command(root, "docker").args([
-            "run",
-            "--rm",
+        let mut docker = command(root, "docker");
+        docker.args(["run", "--rm"]);
+        if let Ok(memory) = env::var("CM_CI_DOCKER_MEMORY") {
+            docker.arg(format!("--memory={memory}"));
+        }
+        return run_command(docker.args([
             "--volume",
             &mount,
             "--env",
@@ -67,6 +70,8 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
             &format!("CM_CI_GID={gid}"),
             "--env",
             "GH_TOKEN",
+            "--env",
+            "CARGO_BUILD_JOBS",
             "--env",
             "CARGO_TARGET_DIR=/cm/target/ci-bootstrap",
             "--workdir",

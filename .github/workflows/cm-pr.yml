@@ -53,7 +53,13 @@ jobs:
           persist-credentials: false
       - name: 构建并验证 Linux x64 Host
         env:
+          CARGO_BUILD_JOBS: "4"
+          CM_CI_DOCKER_MEMORY: 16g
           GH_TOKEN: ${{ github.token }}
         run: |
+          free -h
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           cargo xtask ci linux-x64
+      - name: 检查内核 OOM 记录
+        if: failure()
+        run: sudo dmesg | grep -Ei 'oom-kill|out of memory|killed process' || true
