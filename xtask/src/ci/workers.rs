@@ -61,13 +61,14 @@ impl Kind {
 
 pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
     owner(source)?;
-    let (name, inputs, build, artifact, output) = match kind {
+    let (name, inputs, build, artifact, output, upload_if) = match kind {
         Kind::Standard => (
             "构建",
             "",
             include_str!("standard.yml"),
             format!("cm-{}", platform.name),
             "target/ci-output/*.tar.gz",
+            "",
         ),
         Kind::Mbx => (
             "mbx",
@@ -75,6 +76,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
             include_str!("mbx.yml"),
             METRICS.to_owned(),
             "target/ci-metrics.json",
+            "        if: ${{ !cancelled() && hashFiles('target/ci-metrics.json') != '' }}\n",
         ),
     };
     let container = platform
@@ -90,6 +92,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         .replace("@PLATFORM@", platform.name)
         .replace("@HOST@", platform.host)
         .replace("@ARTIFACT@", &artifact)
+        .replace("@UPLOAD_IF@", upload_if)
         .replace("@OUTPUT@", output))
 }
 
@@ -422,43 +425,47 @@ pub(super) fn report(root: &Path) -> Result {
         let mut misses = None;
         let mut bypasses = None;
         let mut bytes = None;
-        if status == "success" {
+        if let Some(id) = run.id
+            && (status == "success" || state.version.is_some() && run.conclusion.is_some())
+        {
             match api(root, &format!("repos/{}/actions/cache/usage", run.repo)) {
                 Ok(data) => bytes = data["active_caches_size_in_bytes"].as_u64(),
                 Err(error) => eprintln!("{} 缓存：{error}", run.repo),
             }
-            if let Some(id) = run.id {
-                if let Some(version) = &state.version {
-                    match download_metrics(root, &run.repo, id) {
-                        Ok(metrics) if &metrics.version == version => {
-                            hits = Some(metrics.hits);
-                            misses = Some(metrics.misses);
-                            bypasses = Some(metrics.bypasses);
-                        }
-                        Ok(metrics) => {
-                            eprintln!(
-                                "{} mbx 版本为 {}，预期 {version}",
-                                run.repo, metrics.version
-                            );
-                            passed = false;
-                        }
-                        Err(error) => {
-                            eprintln!("{} mbx：{error}", run.repo);
-                            passed = false;
-                        }
+            if let Some(version) = &state.version {
+                match download_metrics(root, &run.repo, id) {
+                    Ok(metrics) if &metrics.version == version => {
+                        hits = Some(metrics.hits);
+                        misses = Some(metrics.misses);
+                        bypasses = Some(metrics.bypasses);
                     }
-                } else {
-                    let artifacts = api(
-                        root,
-                        &format!(
-                            "repos/{}/actions/runs/{id}/artifacts?name=cm-{}",
-                            run.repo, run.platform
-                        ),
-                    );
-                    if !artifacts.is_ok_and(|data| data["total_count"] == 1) {
-                        eprintln!("{} 缺少对应的 CM 产物", run.repo);
+                    Ok(metrics) => {
+                        eprintln!(
+                            "{} mbx 版本为 {}，预期 {version}",
+                            run.repo, metrics.version
+                        );
                         passed = false;
                     }
+                    Err(error) => {
+                        eprintln!("{} mbx：{error}", run.repo);
+                        passed = false;
+                    }
+                }
+                if bytes.is_none() || run.seconds.is_none() {
+                    eprintln!("{} 缺少 mbx 缓存大小或运行耗时", run.repo);
+                    passed = false;
+                }
+            } else {
+                let artifacts = api(
+                    root,
+                    &format!(
+                        "repos/{}/actions/runs/{id}/artifacts?name=cm-{}",
+                        run.repo, run.platform
+                    ),
+                );
+                if !artifacts.is_ok_and(|data| data["total_count"] == 1) {
+                    eprintln!("{} 缺少对应的 CM 产物", run.repo);
+                    passed = false;
                 }
             }
         }
@@ -479,4 +486,18 @@ pub(super) fn report(root: &Path) -> Result {
         return Err("部分构建库未完成或验证失败".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mbx_metrics_upload_after_build_failure() {
+        let condition = "if: ${{ !cancelled() && hashFiles('target/ci-metrics.json') != '' }}";
+        let mbx = render("example/CM", &PLATFORMS[0], Kind::Mbx).unwrap();
+        let standard = render("example/CM", &PLATFORMS[0], Kind::Standard).unwrap();
+        assert!(mbx.contains(condition));
+        assert!(!standard.contains(condition));
+    }
 }
