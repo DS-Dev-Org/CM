@@ -46,7 +46,7 @@ const PLATFORMS: &[Platform] = &[
         image: Some("quay.io/pypa/manylinux_2_28_x86_64:latest"),
         sccache_target: "x86_64-unknown-linux-musl",
         sccache_sha256: "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80",
-        sccache_size: "3G",
+        sccache_size: "1536M",
         cargo_home: "~/.cargo",
     },
     Platform {
@@ -57,7 +57,7 @@ const PLATFORMS: &[Platform] = &[
         image: Some("quay.io/pypa/manylinux_2_28_aarch64:latest"),
         sccache_target: "aarch64-unknown-linux-musl",
         sccache_sha256: "3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918",
-        sccache_size: "3G",
+        sccache_size: "1536M",
         cargo_home: "~/.cargo",
     },
     Platform {
@@ -68,7 +68,7 @@ const PLATFORMS: &[Platform] = &[
         image: None,
         sccache_target: "x86_64-pc-windows-msvc",
         sccache_sha256: "1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34",
-        sccache_size: "3G",
+        sccache_size: "1536M",
         cargo_home: "C:/cmc",
     },
     Platform {
@@ -79,7 +79,7 @@ const PLATFORMS: &[Platform] = &[
         image: None,
         sccache_target: "aarch64-pc-windows-msvc",
         sccache_sha256: "988c9033f0f3eef86bc999729eed1f24ab5ccac0e6f749605549e609f8f70c72",
-        sccache_size: "3G",
+        sccache_size: "1536M",
         cargo_home: "C:/cmc",
     },
     Platform {
@@ -90,7 +90,7 @@ const PLATFORMS: &[Platform] = &[
         image: None,
         sccache_target: "aarch64-apple-darwin",
         sccache_sha256: SCCACHE_MACOS_ARM64_SHA256,
-        sccache_size: "3G",
+        sccache_size: "1536M",
         cargo_home: "~/.cargo",
     },
     Platform {
@@ -101,7 +101,7 @@ const PLATFORMS: &[Platform] = &[
         image: None,
         sccache_target: "aarch64-apple-darwin",
         sccache_sha256: SCCACHE_MACOS_ARM64_SHA256,
-        sccache_size: "3G",
+        sccache_size: "1536M",
         cargo_home: "~/.cargo",
     },
 ];

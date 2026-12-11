@@ -411,9 +411,17 @@ mod tests {
     #[test]
     fn selects_only_the_older_snapshots_in_the_same_worker_ref_and_line() {
         let main = "refs/heads/main";
-        let current = entry(6, "cm-g2-sccache-linux-x64-1.95.0-main-100-1", main);
+        let current = entry(
+            11986069981,
+            "cm-g2-sccache-linux-x64-1.95.0-main-48855240513-1",
+            main,
+        );
         let cache = [
-            entry(1, "cm-g1-sccache-linux-x64-1.94.0-main-10-1", main),
+            entry(
+                11985633399,
+                "cm-g1-sccache-linux-x64-1.94.0-main-48847458401-1",
+                main,
+            ),
             entry(2, "cm-g2-sccache-linux-x64-1.95.0-release-0.174-20-1", main),
             entry(
                 3,
@@ -422,21 +430,25 @@ mod tests {
             ),
             entry(4, &format!("cm-g2-deps-linux-x64-{}", "a".repeat(64)), main),
             entry(5, &format!("cm-g1-deps-linux-x64-{}", "b".repeat(64)), main),
-            entry(7, "cm-g2-sccache-linux-x64-1.95.0-main-101-1", main),
+            entry(
+                11986069982,
+                "cm-g2-sccache-linux-x64-1.95.0-main-48855240514-1",
+                main,
+            ),
             entry(8, "sccache-v1-a1b2c3-102-1", main),
         ];
         let ids = |entries: Vec<&Entry>| entries.iter().map(|entry| entry.id).collect::<Vec<_>>();
         assert_eq!(
             ids(older_snapshot(&cache, &current, "linux-x64").unwrap()),
-            [1, 5]
+            [11985633399, 5]
         );
         assert_eq!(
             ids(select(&cache, "linux-x64", Some("g1"), Some("main"))),
-            [1]
+            [11985633399]
         );
         assert_eq!(
             ids(select(&cache, "linux-x64", Some("g2"), None)),
-            [2, 3, 4, 7]
+            [2, 3, 4, 11986069982]
         );
     }
 
