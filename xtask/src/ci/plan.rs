@@ -1,0 +1,384 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+use std::env;
+use std::path::Path;
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use super::workers::{Kind, release_version};
+use super::{
+    CACHE_GENERATION, MBX_VERSION, Platform, Result, SCCACHE_DIR, SCCACHE_SIZE, SCCACHE_VERSION,
+    capture, command,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Trigger {
+    Push,
+    Tag,
+    Warmup,
+    MbxUpgrade,
+    Manual,
+}
+
+impl std::str::FromStr for Trigger {
+    type Err = Box<dyn std::error::Error>;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "push" => Ok(Self::Push),
+            "tag" => Ok(Self::Tag),
+            "warmup" => Ok(Self::Warmup),
+            "mbx-upgrade" => Ok(Self::MbxUpgrade),
+            "manual" => Ok(Self::Manual),
+            _ => Err(format!("未知派发触发方式 {value}").into()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Stage {
+    Setup,
+    Compile,
+    Test,
+    Package,
+    Report,
+}
+
+const STAGES: &[Stage] = &[
+    Stage::Setup,
+    Stage::Compile,
+    Stage::Test,
+    Stage::Package,
+    Stage::Report,
+];
+
+struct Options {
+    trigger: Trigger,
+    reference: String,
+    write: bool,
+    inject_failure: bool,
+}
+
+impl Options {
+    fn parse(args: &[String]) -> Result<Self> {
+        let mut options = Self {
+            trigger: Trigger::Manual,
+            reference: env::var("GITHUB_REF").unwrap_or_else(|_| "refs/heads/main".to_owned()),
+            write: false,
+            inject_failure: false,
+        };
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--trigger" => options.trigger = args.next().ok_or("--trigger 缺少值")?.parse()?,
+                "--ref" => options.reference = args.next().ok_or("--ref 缺少值")?.clone(),
+                "--write" => options.write = true,
+                "--inject-failure" if args.next().is_some_and(|stage| stage == "test") => {
+                    options.inject_failure = true;
+                }
+                _ => return Err(format!("无效的派发计划参数 {arg}").into()),
+            }
+        }
+        if (options.write || options.inject_failure) && options.trigger != Trigger::Manual {
+            return Err("--write 和 --inject-failure test 只用于手动排查".into());
+        }
+        Ok(options)
+    }
+
+    fn write_cache(&self, line: &str, latest: Option<&str>) -> bool {
+        match self.trigger {
+            Trigger::Push => line == "main" || Some(line) == latest,
+            Trigger::Warmup => true,
+            Trigger::Manual => self.write,
+            Trigger::Tag | Trigger::MbxUpgrade => false,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Plan {
+    schema: u8,
+    sha: String,
+    platform: &'static str,
+    pipeline: &'static str,
+    trigger: Trigger,
+    line: String,
+    stages: &'static [Stage],
+    inject_failure: Option<Stage>,
+    cache: Cache,
+    mbx: Option<Mbx>,
+}
+
+#[derive(Serialize)]
+struct Cache {
+    write: bool,
+    generation: &'static str,
+    sccache: Option<Sccache>,
+    deps: Dependencies,
+}
+
+#[derive(Serialize)]
+struct Sccache {
+    dir: String,
+    size: &'static str,
+    key_prefix: String,
+    restore_keys: String,
+}
+
+#[derive(Serialize)]
+struct Dependencies {
+    paths: String,
+    key: String,
+    restore_keys: String,
+}
+
+#[derive(Serialize)]
+struct Mbx {
+    version: String,
+    generation: &'static str,
+    toolchain: String,
+}
+
+fn branch(reference: &str) -> Option<&str> {
+    let line = reference.strip_prefix("refs/heads/")?;
+    (line == "main" || line.starts_with("release/")).then_some(line)
+}
+
+fn version_line(root: &Path, options: &Options) -> Result<String> {
+    let reference = &options.reference;
+    if options.trigger == Trigger::Tag {
+        if !reference.starts_with("refs/tags/v") {
+            return Err("tag 派发要求 refs/tags/v*".into());
+        }
+        let output = capture(command(root, "git").args([
+            "for-each-ref",
+            "--contains=HEAD",
+            "--sort=-version:refname",
+            "--format=%(refname:strip=3)",
+            "refs/remotes/origin/release/",
+        ]))?;
+        return Ok(std::str::from_utf8(&output.stdout)?
+            .lines()
+            .next()
+            .unwrap_or("main")
+            .to_owned());
+    }
+    let line = branch(reference).ok_or("派发计划要求 main 或 release/* 的完整引用")?;
+    if matches!(options.trigger, Trigger::Warmup | Trigger::MbxUpgrade) && line != "main" {
+        return Err("预热和 mbx 升级检查只从 main 派发".into());
+    }
+    Ok(line.to_owned())
+}
+
+fn sccache(platform: &Platform, line: &str, toolchain: &str) -> Sccache {
+    let prefix = format!(
+        "cm-{CACHE_GENERATION}-sccache-{}-{toolchain}-",
+        platform.name
+    );
+    let key_prefix = format!("{prefix}{}-", line.replace('/', "-"));
+    let mut restore_keys = key_prefix.clone();
+    if line != "main" {
+        restore_keys.push_str(&format!("\n{prefix}main-"));
+    }
+    Sccache {
+        dir: format!("cm/{SCCACHE_DIR}"),
+        size: SCCACHE_SIZE,
+        key_prefix,
+        restore_keys,
+    }
+}
+
+fn tracked(root: &Path, file: &str) -> Result<Vec<u8>> {
+    let object = format!("HEAD:{file}");
+    Ok(capture(command(root, "git").args(["show", &object]))?.stdout)
+}
+
+fn dependencies(root: &Path, platform: &Platform, version: Option<&str>) -> Result<Dependencies> {
+    let tracked_files =
+        capture(command(root, "git").args(["ls-tree", "-r", "-z", "--name-only", "HEAD"]))?;
+    let mut hash = Sha256::new();
+    let tool = version.map_or_else(
+        || {
+            format!(
+                "{} {}",
+                platform.sccache_filename(),
+                platform.sccache_sha256
+            )
+        },
+        |version| format!("mbx {version}"),
+    );
+    hash.update(tool.as_bytes());
+    for path in std::str::from_utf8(&tracked_files.stdout)?.split_terminator('\0') {
+        let lock = matches!(
+            path.rsplit('/').next(),
+            Some("Cargo.lock" | "rust-toolchain.toml")
+        ) || path == "upstream.toml";
+        if !lock && !path.starts_with("integration/codex/patches/") {
+            continue;
+        }
+        let bytes = tracked(root, path)?;
+        // 上游锁文件由固定提交及修改 Cargo.lock 的补丁共同确定。
+        if lock
+            || bytes
+                .split(|byte| *byte == b'\n')
+                .any(|line| line.starts_with(b"diff --git ") && line.ends_with(b"/Cargo.lock"))
+        {
+            hash.update(path.as_bytes());
+            hash.update([0]);
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(&bytes);
+        }
+    }
+    let prefix = format!("cm-{CACHE_GENERATION}-deps-{}-", platform.name);
+    Ok(Dependencies {
+        paths: platform.dependency_paths(),
+        key: format!("{prefix}{:x}", hash.finalize()),
+        restore_keys: prefix,
+    })
+}
+
+fn make(root: &Path, platform: &Platform, kind: Kind, options: &Options) -> Result<Plan> {
+    let line = version_line(root, options)?;
+    let revision = capture(command(root, "git").args(["rev-parse", "HEAD"]))?;
+    let sha = std::str::from_utf8(&revision.stdout)?.trim();
+    if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("HEAD 必须是完整提交 SHA".into());
+    }
+    let file = tracked(root, "rust-toolchain.toml")?;
+    let table = toml::from_str::<toml::Table>(std::str::from_utf8(&file)?)?;
+    let toolchain = table
+        .get("toolchain")
+        .and_then(|value| value.get("channel"))
+        .and_then(toml::Value::as_str)
+        .filter(|version| release_version(version))
+        .ok_or("rust-toolchain.toml 必须固定完整 Rust 版本")?;
+    let cache_sccache = (kind == Kind::Standard).then(|| sccache(platform, &line, toolchain));
+    let mbx = if kind == Kind::Mbx {
+        let version = env::var("CM_CI_MBX_VERSION")
+            .ok()
+            .filter(|version| !version.is_empty())
+            .unwrap_or_else(|| MBX_VERSION.trim().to_owned());
+        if !release_version(&version) {
+            return Err("mbx 版本应为正式版 x.y.z".into());
+        }
+        Some(Mbx {
+            version,
+            generation: CACHE_GENERATION,
+            toolchain: toolchain.to_owned(),
+        })
+    } else {
+        None
+    };
+    let latest = env::var("CM_LATEST_MAINTENANCE_BRANCH").ok();
+    let cache = Cache {
+        write: options.write_cache(&line, latest.as_deref()),
+        generation: CACHE_GENERATION,
+        sccache: cache_sccache,
+        deps: dependencies(root, platform, mbx.as_ref().map(|mbx| mbx.version.as_str()))?,
+    };
+    Ok(Plan {
+        schema: 1,
+        sha: sha.to_owned(),
+        platform: platform.name,
+        pipeline: if kind == Kind::Standard {
+            "sccache"
+        } else {
+            "mbx"
+        },
+        trigger: options.trigger,
+        line,
+        stages: if options.trigger == Trigger::Warmup {
+            &STAGES[..2]
+        } else {
+            STAGES
+        },
+        inject_failure: options.inject_failure.then_some(Stage::Test),
+        cache,
+        mbx,
+    })
+}
+
+pub(super) fn print(root: &Path, platform: &Platform, kind: Kind, args: &[String]) -> Result {
+    let plan = make(root, platform, kind, &Options::parse(args)?)?;
+    println!("{}", serde_json::to_string(&plan)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ci::PLATFORMS;
+
+    #[test]
+    fn cache_settings_cover_all_workers() {
+        assert_eq!(PLATFORMS.len(), 6);
+        assert!(release_version(MBX_VERSION.trim()));
+        assert!(release_version(SCCACHE_VERSION));
+        assert_eq!(
+            PLATFORMS[4].sccache_filename(),
+            PLATFORMS[5].sccache_filename()
+        );
+        for platform in PLATFORMS {
+            let file = platform.sccache_filename();
+            assert!(file.contains(platform.sccache_target));
+            assert_eq!(platform.sccache_sha256.len(), 64);
+            assert!(
+                platform
+                    .sccache_sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+            );
+            assert_eq!(platform.dependency_paths().lines().count(), 4);
+            let cache = sccache(platform, "main", "1.95.0");
+            assert_eq!(cache.dir, "cm/target/ci-sccache");
+            assert_eq!(cache.size, "3G");
+            assert_eq!(
+                cache.key_prefix,
+                format!("cm-g1-sccache-{}-1.95.0-main-", platform.name)
+            );
+            assert_eq!(cache.restore_keys, cache.key_prefix);
+        }
+    }
+
+    #[test]
+    fn cache_policy_and_restore_order() {
+        use Trigger::*;
+        for (trigger, line, explicit, expected) in [
+            (Push, "main", false, true),
+            (Push, "release/0.175", false, true),
+            (Push, "release/0.174", false, false),
+            (Tag, "release/0.175", false, false),
+            (Warmup, "main", false, true),
+            (MbxUpgrade, "main", false, false),
+            (Manual, "main", false, false),
+            (Manual, "main", true, true),
+        ] {
+            let options = Options {
+                trigger,
+                reference: format!("refs/heads/{line}"),
+                write: explicit,
+                inject_failure: false,
+            };
+            assert_eq!(options.write_cache(line, Some("release/0.175")), expected);
+        }
+        let cache = sccache(&PLATFORMS[0], "release/0.175", "1.95.0");
+        assert_eq!(
+            cache.key_prefix,
+            "cm-g1-sccache-linux-x64-1.95.0-release-0.175-"
+        );
+        assert_eq!(
+            cache.restore_keys.lines().collect::<Vec<_>>(),
+            [
+                cache.key_prefix.as_str(),
+                "cm-g1-sccache-linux-x64-1.95.0-main-"
+            ],
+        );
+        assert!(branch("refs/pull/1/merge").is_none());
+    }
+}

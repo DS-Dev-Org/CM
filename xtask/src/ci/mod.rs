@@ -8,9 +8,19 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 mod build;
+mod plan;
 mod workers;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+const CACHE_GENERATION: &str = "g1";
+const SCCACHE_VERSION: &str = "0.21.0";
+const SCCACHE_DIR: &str = "target/ci-sccache";
+const SCCACHE_SIZE: &str = "3G";
+const XTASK_TARGET_DIR: &str = "target-xtask";
+const MBX_VERSION: &str = include_str!("mbx-version.txt");
+const SCCACHE_MACOS_ARM64_SHA256: &str =
+    "64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1";
 
 struct Platform {
     name: &'static str,
@@ -18,6 +28,9 @@ struct Platform {
     host: &'static str,
     reference: &'static str,
     image: Option<&'static str>,
+    sccache_target: &'static str,
+    sccache_sha256: &'static str,
+    cargo_home: &'static str,
 }
 
 const PLATFORMS: &[Platform] = &[
@@ -27,6 +40,9 @@ const PLATFORMS: &[Platform] = &[
         host: "x86_64-unknown-linux-gnu",
         reference: "x86_64-unknown-linux-musl",
         image: Some("quay.io/pypa/manylinux_2_28_x86_64:latest"),
+        sccache_target: "x86_64-unknown-linux-musl",
+        sccache_sha256: "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80",
+        cargo_home: "~/.cargo",
     },
     Platform {
         name: "linux-arm64",
@@ -34,6 +50,9 @@ const PLATFORMS: &[Platform] = &[
         host: "aarch64-unknown-linux-gnu",
         reference: "aarch64-unknown-linux-musl",
         image: Some("quay.io/pypa/manylinux_2_28_aarch64:latest"),
+        sccache_target: "aarch64-unknown-linux-musl",
+        sccache_sha256: "3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918",
+        cargo_home: "~/.cargo",
     },
     Platform {
         name: "windows-x64",
@@ -41,6 +60,9 @@ const PLATFORMS: &[Platform] = &[
         host: "x86_64-pc-windows-msvc",
         reference: "x86_64-pc-windows-msvc",
         image: None,
+        sccache_target: "x86_64-pc-windows-msvc",
+        sccache_sha256: "1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34",
+        cargo_home: "C:/cmc",
     },
     Platform {
         name: "windows-arm64",
@@ -48,6 +70,9 @@ const PLATFORMS: &[Platform] = &[
         host: "aarch64-pc-windows-msvc",
         reference: "aarch64-pc-windows-msvc",
         image: None,
+        sccache_target: "aarch64-pc-windows-msvc",
+        sccache_sha256: "988c9033f0f3eef86bc999729eed1f24ab5ccac0e6f749605549e609f8f70c72",
+        cargo_home: "C:/cmc",
     },
     Platform {
         name: "macos-arm64",
@@ -55,6 +80,9 @@ const PLATFORMS: &[Platform] = &[
         host: "aarch64-apple-darwin",
         reference: "aarch64-apple-darwin",
         image: None,
+        sccache_target: "aarch64-apple-darwin",
+        sccache_sha256: SCCACHE_MACOS_ARM64_SHA256,
+        cargo_home: "~/.cargo",
     },
     Platform {
         name: "macos-x64",
@@ -62,6 +90,9 @@ const PLATFORMS: &[Platform] = &[
         host: "aarch64-apple-darwin",
         reference: "x86_64-apple-darwin",
         image: None,
+        sccache_target: "aarch64-apple-darwin",
+        sccache_sha256: SCCACHE_MACOS_ARM64_SHA256,
+        cargo_home: "~/.cargo",
     },
 ];
 
@@ -76,6 +107,25 @@ impl Platform {
     fn target(&self) -> Option<&str> {
         (self.reference.ends_with("-apple-darwin") && self.host != self.reference)
             .then_some(self.reference)
+    }
+
+    fn sccache_filename(&self) -> String {
+        let extension = if self.host.ends_with("-windows-msvc") {
+            "zip"
+        } else {
+            "tar.gz"
+        };
+        format!(
+            "sccache-v{SCCACHE_VERSION}-{}.{extension}",
+            self.sccache_target
+        )
+    }
+
+    fn dependency_paths(&self) -> String {
+        let cargo = self.cargo_home;
+        format!(
+            "{cargo}/registry/index\n{cargo}/registry/cache\n{cargo}/git/db\ncm/{XTASK_TARGET_DIR}"
+        )
     }
 }
 
@@ -131,6 +181,9 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             Ok(())
         }
         [action, repository] if action == "check-shells" => workers::check_shells(root, repository),
+        [action, platform, kind, options @ ..] if action == "dispatch-plan" => {
+            plan::print(root, Platform::find(platform)?, kind.parse()?, options)
+        }
         [action, kind] if action == "dispatch" => workers::dispatch(root, kind.parse()?),
         [action, kind] if action == "worker-names" => workers::worker_names(kind.parse()?),
         [action] if action == "wait" => workers::wait(root),
@@ -139,7 +192,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         _ => Err(concat!(
             "用法 cargo xtask ci <平台>、ci prepare <平台>、ci fuzz、",
             "ci host-required <base>、ci render-shell <组织/CM> <平台> <standard|mbx>、",
-            "ci check-shells <组织/CM> 或 ci dispatch <standard|mbx>",
+            "ci check-shells <组织/CM>、ci dispatch <standard|mbx> 或 ",
+            "ci dispatch-plan <平台> <standard|mbx>",
         )
         .into()),
     }
