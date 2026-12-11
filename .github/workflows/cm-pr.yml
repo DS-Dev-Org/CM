@@ -2,6 +2,7 @@ name: CM PR
 
 on:
   pull_request:
+    branches: [validation/m0-05-quick-cache-base]
 
 permissions:
   contents: read

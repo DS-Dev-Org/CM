@@ -2,7 +2,7 @@ name: CM 快速检查
 
 on:
   push:
-    branches: [main]
+    branches: [validation/m0-05-quick-cache-base]
   workflow_call:
     inputs:
       base:
@@ -31,7 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: cm-workspace
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/validation/m0-05-quick-cache-base' }}
       - name: 判断是否需要 Host 测试
         if: inputs.base != ''
         id: paths
