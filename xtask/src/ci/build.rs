@@ -297,6 +297,7 @@ fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
         && let Some(report) = report.as_object_mut()
     {
         report.remove("sccache");
+        report.remove("mbx");
     }
     report["steps"][stage.name()] = json!({"status": "running"});
     save_report(root, report)
@@ -325,8 +326,13 @@ fn compile(
     mode: Cache,
     report: &mut Value,
 ) -> Result {
+    let mbx_before = (mode == Cache::Mbx)
+        .then(|| super::workers::mbx_compilations(upstream))
+        .transpose()?;
     let result = compile_binaries(root, upstream, platform, mode);
-    if mode == Cache::Sccache {
+    let stats = if let Some(before) = mbx_before {
+        super::workers::mbx_run_stats(upstream, before).map(|stats| report["mbx"] = stats)
+    } else if mode == Cache::Sccache {
         let executable = tools::sccache(root, platform);
         let mut sccache = command(root, &executable);
         Cache::sccache_env(root, &mut sccache);
@@ -334,16 +340,18 @@ fn compile(
         let mut stop = command(root, &executable);
         Cache::sccache_env(root, &mut stop);
         let stopped = run_command(stop.arg("--stop-server"));
-        let collected = stats.and_then(|data| {
+        stats.and_then(|data| {
             report["sccache"] = serde_json::from_slice(&data.stdout)?;
             stopped
-        });
-        if let Err(error) = collected {
-            if result.is_ok() {
-                return Err(error);
-            }
-            eprintln!("采集 sccache 统计失败：{error}");
+        })
+    } else {
+        Ok(())
+    };
+    if let Err(error) = stats {
+        if result.is_ok() {
+            return Err(error);
         }
+        eprintln!("采集编译缓存统计失败：{error}");
     }
     result
 }
