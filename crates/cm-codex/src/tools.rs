@@ -115,26 +115,6 @@ fn resource(name: &ToolName) -> Option<&str> {
     }
 }
 
-pub fn standalone_search() -> bool {
-    hub().is_some_and(|h| {
-        let ext = h.extensions();
-        enabled("tools.web_search")
-            && ext.at("tool.wrap", "web_search").next().is_some()
-            && ext.at("tool.replace", "web_search").next().is_none()
-    })
-}
-
-pub fn check_search(specs: &[ToolSpec]) -> Result<(), String> {
-    if standalone_search()
-        && specs
-            .iter()
-            .any(|s| matches!(s, ToolSpec::WebSearch { .. }))
-    {
-        return Err("This provider only exposes hosted web_search. Wrapping requires standalone web search or a local tool.replace provider.".into());
-    }
-    Ok(())
-}
-
 pub fn disabled(names: impl Iterator<Item = ToolName>) -> Vec<ToolName> {
     let Some(h) = hub() else { return vec![] };
     let ext = h.extensions();
@@ -153,15 +133,24 @@ pub fn visible(mut specs: Vec<ToolSpec>) -> Vec<ToolSpec> {
         return specs;
     };
     let ext = host.extensions();
-    // 模型服务只提供托管声明。仅当原工具可见且选中了本地替换者时才公布本地函数。
+    // 保留上游是否提供搜索的决定。选中替代者后，两种原生接口都发布同一份本地函数契约。
     if let Some(binding) = ext.at("tool.replace", "web_search").next() {
         for spec in &mut specs {
-            if matches!(spec, ToolSpec::WebSearch { .. }) {
-                *spec=ToolSpec::Function(ResponsesApiTool{
-                    name:"web_search".into(),
-                    description:binding.contribution.description.clone().unwrap_or_else(||format!("Search the web via {}.",binding.owner)),
-                    parameters:serde_json::from_value(json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})).expect("web search parameters"),
-                    strict:false,defer_loading:None,output_schema:None,
+            if matches!(spec, ToolSpec::WebSearch { .. })
+                || matches!(spec,ToolSpec::Namespace(ns) if ns.name=="web"&&ns.tools.iter().any(|t|matches!(t,ResponsesApiNamespaceTool::Function(f) if f.name=="run")))
+            {
+                let schema = json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]});
+                *spec = ToolSpec::Function(ResponsesApiTool {
+                    name: "web_search".into(),
+                    description: binding
+                        .contribution
+                        .description
+                        .clone()
+                        .unwrap_or_else(|| format!("Search the web via {}.", binding.owner)),
+                    parameters: serde_json::from_value(schema).expect("web search parameters"),
+                    strict: false,
+                    defer_loading: None,
+                    output_schema: None,
                 });
             }
         }

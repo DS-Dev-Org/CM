@@ -272,6 +272,14 @@ pub(super) fn resolve(
         };
         out.disabled.entry(key).or_default().push(b.owner.clone());
     }
+    if out.at("tool.replace", "web_search").next().is_none() {
+        for b in &mut out.bindings {
+            if b.point == "tool.wrap" && b.resource() == "web_search" && b.active {
+                b.active = false;
+                out.notices.push(format!("{}: wrapping web_search requires an active tool.replace:web_search mod. Default search is unchanged.",b.owner));
+            }
+        }
+    }
     Ok((out, all_edges))
 }
 

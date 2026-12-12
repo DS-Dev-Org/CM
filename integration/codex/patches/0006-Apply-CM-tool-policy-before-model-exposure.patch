@@ -5,26 +5,16 @@ Subject: [PATCH] Apply CM tool policy before model exposure
 
 
 diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
-index d6770359768815f0645bd27bdcc558d00a7e0b2b..3e198462a35604b6ea5e82f4141bc2e1b5ab8a26 100644
+index d6770359768815f0645bd27bdcc558d00a7e0b2b..1c45c50ab26135ba7f749b558622942fd29b83ea 100644
 --- a/codex-rs/core/src/tools/spec_plan.rs
 +++ b/codex-rs/core/src/tools/spec_plan.rs
-@@ -396,6 +396,11 @@ pub(crate) fn finalize_tool_router(
+@@ -396,6 +396,9 @@ pub(crate) fn finalize_tool_router(
          .map_err(CodexErrorDetails::InvalidRequest)?;
  
      hosted_specs.retain(|spec| registry.tool_policy.allows(&ToolName::plain(spec.name())));
-+    cm_codex::tools::check_search(&hosted_specs)
-+        .map_err(CodexErrorDetails::InvalidRequest)?;
 +    for name in cm_codex::tools::disabled(registry.entries().map(|entry| entry.runtime.tool_name())) {
 +        registry.remove(&name);
 +    }
      apply_direct_model_only_namespace_overrides(turn_context, &mut registry);
      enforce_strict_3p_tools(turn_context, model_info, &mut registry);
      let tool_mode = effective_tool_mode(turn_context, model_info);
-@@ -1218,6 +1223,7 @@ fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolR
- fn standalone_web_search_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
-     turn_context.provider.capabilities().web_search
-         && (model_info.use_responses_lite
-+            || cm_codex::tools::standalone_search()
-             || turn_context
-                 .config
-                 .features

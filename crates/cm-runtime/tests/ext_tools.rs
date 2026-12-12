@@ -25,33 +25,56 @@ fn tools() -> Value {
     ])
 }
 
+fn search_wrapper() -> Value {
+    json!([{"id":"filter","kind":"tool_around","resource":"web_search"}])
+}
+fn search_provider() -> Value {
+    json!([{"id":"search","kind":"tool_replacement","resource":"web_search"}])
+}
 #[test]
-fn local_search_provider_and_wrappers_share_the_tool_chain() {
-    run(
-        "local_search_provider_and_wrappers_share_the_tool_chain",
-        async {
-            let p = package();
-            install(
-                &p,
-                "searcher",
-                json!([
-                    {"id":"hello","kind":"tool_replacement","resource":"web_search"},
-                    {"id":"wrap","kind":"tool_around","resource":"web_search"}
-                ]),
-                "",
-            );
-            let hub = fixture::load(&p).await.unwrap();
-            let call = hub
-                .prepare_tool("web_search", json!({"query":"example"}))
-                .await
-                .unwrap();
-            assert_eq!(call.result.as_ref().unwrap()["text"], "CM extension active");
-            assert_eq!(
-                call.finish(Value::Null).await.unwrap().unwrap()["message"],
-                "wrapped"
-            );
-        },
-    )
+fn search_rewrite_requires_an_active_replacement() {
+    run("search_rewrite_requires_an_active_replacement", async {
+        let p = package();
+        install(&p, "filter", search_wrapper(), "");
+        let err = fixture::load(&p).await.err().unwrap();
+        assert!(
+            !err.already_native_executed && err.to_string().contains("tool.replace:web_search")
+        );
+        let baseline = Hub::start(&p.home, &Options::default()).await.unwrap();
+        assert!(
+            baseline.extensions().notices[0].contains("requires an active tool.replace:web_search")
+        );
+        let args = json!({"query":"Rust"});
+        let call = baseline
+            .prepare_tool("web_search", args.clone())
+            .await
+            .unwrap();
+        assert!(!call.wrapped() && call.result.is_none());
+        assert_eq!(call.arguments, args);
+        drop(baseline);
+        install(&p, "searcher", search_provider(), "");
+        install(&p, "other", search_provider(), "");
+        let hub = fixture::load(&p).await.unwrap();
+        let call = hub.prepare_tool("web_search", args.clone()).await.unwrap();
+        assert!(!call.wrapped() && call.result.is_none());
+        fs::write(
+            p.home.join("cm-runtime.toml"),
+            r#"format_version=2
+enabled=['filter','searcher','other']
+[exclusive]
+"tool.replace:web_search"='searcher'
+"#,
+        )
+        .unwrap();
+        hub.refresh().await.unwrap();
+        let call = hub.prepare_tool("web_search", args).await.unwrap();
+        assert_eq!(call.arguments["query"], "Rust site:rust-lang.org");
+        assert_eq!(call.result.as_ref().unwrap()["result"], "provider-hit");
+        assert_eq!(
+            call.finish(Value::Null).await.unwrap().unwrap(),
+            "filtered-hit"
+        );
+    })
 }
 
 #[test]
@@ -330,19 +353,20 @@ fn three_mod_host_fixture() {
                 fs::copy(entry.path(), root.join("mods").join(entry.file_name())).unwrap();
             }
             fs::copy(p.home.join("cm-runtime.toml"), root.join("cm-runtime.toml")).unwrap();
-            // 第二次 Host 验证单独启用原生 web.run 包装，避免向任何外部搜索服务发起请求。
-            install(
-                &p,
-                "searcher",
-                json!([{"id":"replace","kind":"tool_around","resource":"web_search"}]),
-                "",
-            );
-            let searcher = fs::read_dir(p.home.join("mods"))
+            install(&p, "searcher", search_provider(), "");
+            install(&p, "filter", search_wrapper(), "");
+            for entry in fs::read_dir(p.home.join("mods"))
                 .unwrap()
                 .map(Result::unwrap)
-                .find(|entry| entry.file_name().to_string_lossy().starts_with("searcher-"))
-                .unwrap();
-            fs::copy(searcher.path(), root.join(searcher.file_name())).unwrap();
+            {
+                let name = entry.file_name();
+                if ["filter-", "searcher-"]
+                    .iter()
+                    .any(|prefix| name.to_string_lossy().starts_with(prefix))
+                {
+                    fs::copy(entry.path(), root.join(name)).unwrap();
+                }
+            }
         }
     })
 }

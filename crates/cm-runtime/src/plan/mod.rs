@@ -834,6 +834,25 @@ fn prepare_selection(
             error
         }
     })?;
+    if !startup
+        && let Some(b) = plan
+            .extensions
+            .bindings
+            .iter()
+            .find(|b| b.point == "tool.wrap" && b.resource() == "web_search")
+        && !plan
+            .extensions
+            .bindings
+            .iter()
+            .any(|b| b.point == "tool.replace" && b.resource() == "web_search")
+    {
+        return Err(failure(
+            "contribution_contract",
+            &b.owner,
+            Some(&b.contribution.id),
+            "wrapping web_search requires an active tool.replace:web_search mod",
+        ));
+    }
     plan.extensions.notices.extend(notes);
     plan.candidate_contents = candidates
         .iter()

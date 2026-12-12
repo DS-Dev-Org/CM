@@ -80,6 +80,13 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
         b"status" | b"hello"=>return ok(br#"{"text":"CM extension active"}"#),
         b"after"=>return ok(br#"{"notice":"command finished"}"#),
         b"greet"=>return ok(br#"{"message":"Hello!"}"#),
+        b"search" if bytes.windows(b"site:rust-lang.org".len()).any(|s|s==b"site:rust-lang.org")=>
+            return ok(br#"{"result":"provider-hit"}"#),
+        b"search"=>return ok(br#"{"result":"unmodified"}"#),
+        b"filter" if !after=>return ok(br#"{"action":"rewrite","arguments":{"query":"Rust site:rust-lang.org"}}"#),
+        b"filter" if bytes.windows(b"provider-hit".len()).any(|s|s==b"provider-hit")=>
+            return ok(br#"{"action":"replace","result":"filtered-hit"}"#),
+        b"filter"=>return ok(br#"{"action":"continue"}"#),
         b"wrap" if after=>return ok(br#"{"action":"replace","result":{"message":"wrapped"}}"#),
         b"wrap"=>return ok(br#"{"action":"rewrite","arguments":"updated"}"#),
         b"pass"=>return ok(br#"{"action":"continue"}"#),

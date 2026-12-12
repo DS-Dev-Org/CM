@@ -60,7 +60,7 @@ output_schema = {type="object", properties={message={type="string"}}}
 | `{"action":"replace","result":{"message":"hello"}}` | 执行前直接返回结果，或在结果阶段改写结果 |
 | `{"action":"cancel","reason":"missing input"}` | 中止并报告原因 |
 
-`web_search` 同时覆盖托管搜索和 Codex 自带的 `web.run`。关闭时两者都会从模型请求中移除。若 mod 要包装搜索，CM 在提供方支持时使用内置 `web.run`，将参数和结果交给包装器。仅支持服务端搜索的提供方无法拦截原始请求，CM 会说明限制。也可显式声明 `tool_replacement`，使托管搜索改由接收 `query` 字符串的本地函数执行。
+`web_search` 默认沿用 Codex 的搜索方式。关闭时，托管搜索和内置 `web.run` 都会从模型请求中移除。只有选用一个生效的搜索替代 mod 后，其他 mod 才能用 `tool_around` 改写搜索参数和结果。没有生效的替代者时，启用检查会提示需要 `tool.replace:web_search`。启动时该包装不生效，原搜索保持不变。CM 不会为了包装切换搜索方式。
 
 调度策略使用 `kind = "tool_schedule"`，能力和资源均为 `tool.schedule`。收到工具名 `tool` 和上游判断 `parallel` 后，返回 JSON 布尔值决定本次是否允许并行，返回 `null` 沿用上游行为。未安装策略时直接使用上游判断。
 

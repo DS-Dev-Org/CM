@@ -31,9 +31,9 @@ def model_server():
                      "arguments": '{"name":"Sam"}'} if len(requests) == 1 else
                     {"type": "message", "id": "answer", "role": "assistant",
                      "content": [{"type": "output_text", "text": "CM confirmed"}]})
-            if len(requests) == 3:
-                item = {"type": "function_call", "call_id": "query", "namespace": "web",
-                        "name": "run", "arguments": '{"search_query":[{"q":"test"}]}'}
+            if len(requests) == 5:
+                item = {"type": "function_call", "call_id": "query",
+                        "name": "web_search", "arguments": '{"query":"Rust"}'}
             frames = [
                 {"type": "response.created", "response": {"id": key}},
                 {"type": "response.output_item.done", "item": item},
@@ -184,13 +184,14 @@ def verify_extensions(binary, fixtures):
         for path in (cm / "mods").iterdir():
             path.chmod(0o600)
         (cm / "cm-runtime.toml").chmod(0o600)
+        # 锁定目录中 gpt-5.5 使用直接工具调用，便于在请求边界逐字段比对 schema。
         (home / "config.toml").write_text(f"""
-model = "gpt-5.6-terra"
+model = "gpt-5.5"
 model_provider = "test"
 web_search = "live"
 suppress_unstable_features_warning = true
 features.daemon_auto_start = false
-notice.model_migrations."gpt-5.6-terra" = "gpt-6-sol"
+notice.model_migrations."gpt-5.5" = "gpt-6-sol"
 [projects.{json.dumps(str(root))}]
 trust_level = "trusted"
 [model_providers.test]
@@ -238,19 +239,36 @@ supports_standalone_web_search = true
         print("CM 模型请求、工具 schema、禁用与执行结果通过", flush=True)
         config = cm / "cm-runtime.toml"
         original = config.read_text(encoding="utf-8")
-        searcher = next(cm.glob("searcher-*.cmod"))
-        searcher.chmod(0o600)
-        searcher.rename(cm / "mods" / searcher.name)
-        config.write_text("format_version=2\nenabled=['searcher']\n", encoding="utf-8")
-        run("exec", "--skip-git-repo-check", "Use web.run once.")
-        if len(requests) != 4 or not any(
-            tool.get("name") == "run" for tool in advertised(requests[2])
+        for name in ("searcher", "filter"):
+            package = next(cm.glob(f"{name}-*.cmod"))
+            package.chmod(0o600)
+            package.rename(cm / "mods" / package.name)
+        # 对比同一提供方、同一模型的真实工具声明。两轮均不调用外部搜索。
+        def search_specs(request):
+            return [tool for tool in advertised(request)
+                    if tool.get("name") in ("run", "web_search") or tool["type"] == "web_search"]
+
+        config.write_text("format_version=2\nenabled=['quiet']\n", encoding="utf-8")
+        run("exec", "--skip-git-repo-check", "Check default tools.")
+        config.write_text("format_version=2\nenabled=['quiet','filter']\n", encoding="utf-8")
+        result = run("exec", "--skip-git-repo-check", "Check available tools.")
+        if (len(requests) != 4 or not search_specs(requests[2])
+                or search_specs(requests[2]) != search_specs(requests[3])
+                or "requires an active tool.replace:web_search" not in result.stderr):
+            raise AssertionError("未选择替代者时应保留默认搜索并拒绝包装")
+        config.write_text(
+            "format_version=2\nenabled=['quiet','filter','searcher']\n"
+            "[exclusive]\n\"tool.replace:web_search\"='searcher'\n", encoding="utf-8")
+        run("exec", "--skip-git-repo-check", "Use the local search provider.")
+        if len(requests) != 6 or not any(
+            tool.get("name") == "web_search" and tool["type"] == "function"
+            for tool in advertised(requests[4])
         ) or not any(
-            item.get("call_id") == "query" and "short circuit" in str(item.get("output"))
-            for item in requests[3]["input"]
+            item.get("call_id") == "query" and "filtered-hit" in str(item.get("output"))
+            for item in requests[5]["input"]
         ):
-            raise AssertionError("内置 web.run 未经过包装器")
-        print("CM 内置 web.run 本地拦截通过", flush=True)
+            raise AssertionError("搜索替代 mod 未收到改写后的关键词或模型未收到处理后的结果")
+        print("CM 默认搜索保持不变，选用替代 mod 后改写关键词与结果通过", flush=True)
         config.write_text(original, encoding="utf-8")
         if os.name == "posix":
             config.write_text(original.replace("banner=false", "banner=true"), encoding="utf-8")
