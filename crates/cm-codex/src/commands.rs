@@ -276,7 +276,7 @@ pub fn description(name: &str, default: &str) -> String {
     )
 }
 
-pub struct Reply<W>(Box<dyn FnOnce(&mut W) + Send>);
+pub struct Reply<W>(pub(crate) Box<dyn FnOnce(&mut W) + Send>);
 impl<W> std::fmt::Debug for Reply<W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CM command reply")

@@ -13,7 +13,7 @@ import time
 
 
 @contextmanager
-def model_server():
+def model_server(response=None):
     requests = []
 
     class Model(BaseHTTPRequestHandler):
@@ -25,7 +25,8 @@ def model_server():
                 self.send_error(404)
                 return
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            requests.append(json.loads(body))
+            request = json.loads(body)
+            requests.append(request)
             key = f"cm-test-{len(requests)}"
             item = ({"type": "function_call", "call_id": "greeting", "name": "greet",
                      "arguments": '{"name":"Sam"}'} if len(requests) == 1 else
@@ -40,6 +41,8 @@ def model_server():
                 {"type": "response.completed", "response": {"id": key, "usage": {
                     "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}}},
             ]
+            if response:
+                frames = response(request, key)
             data = "".join(f"data: {json.dumps(event)}\n\n" for event in frames).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -89,7 +92,7 @@ def check_turn(requests):
         raise AssertionError(f"greet 未正确执行 {outputs}")
 
 
-def check_tui(binary, cwd, env, banner):
+def check_tui(binary, cwd, env, banner=False, scenario=None):
     import fcntl
     import pty
     import select
@@ -114,7 +117,7 @@ def check_tui(binary, cwd, env, banner):
         text = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", bytes(buf))
         return b"".join(text.split()).decode(errors="replace")
 
-    def pump(seconds, expected=None):
+    def pump(seconds, expected=None, frame=None):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if select.select([master], [], [], 0.05)[0]:
@@ -122,12 +125,13 @@ def check_tui(binary, cwd, env, banner):
                 for query in list(probes):
                     if query in buf:
                         os.write(master, probes.pop(query))
-            if expected and expected in display():
+            if expected and expected in (frame(buf) if frame else display()):
                 return
             if proc.poll() is not None:
                 break
         if expected or proc.poll() is not None:
-            raise AssertionError(f"等待 {expected!r} 失败 {display()[-1700:]}")
+            observed = frame(buf) if frame else display()
+            raise AssertionError(f"等待 {expected!r} 失败 {observed[-1700:]}")
 
     def type_command(command, label=None):
         buf.clear()
@@ -141,6 +145,9 @@ def check_tui(binary, cwd, env, banner):
     try:
         pump(35, "OpenAICodex")
         pump(1)
+        if scenario:
+            scenario(master, pump, display, buf)
+            return
         if banner:
             pump(5, "Tip:")
             return
@@ -172,20 +179,18 @@ def check_tui(binary, cwd, env, banner):
         os.close(slave)
 
 
-def verify_extensions(binary, fixtures):
-    with tempfile.TemporaryDirectory(prefix="cm-extensions-") as directory, model_server() as (url, requests):
-        root = Path(directory).resolve()
-        home = root / ".codex"
-        home.mkdir(mode=0o700)
-        cm = home / "cm"
-        shutil.copytree(fixtures, cm)
-        cm.chmod(0o700)
-        (cm / "mods").chmod(0o700)
-        for path in (cm / "mods").iterdir():
-            path.chmod(0o600)
-        (cm / "cm-runtime.toml").chmod(0o600)
-        # 锁定目录中 gpt-5.5 使用直接工具调用，便于在请求边界逐字段比对 schema。
-        (home / "config.toml").write_text(f"""
+def setup(binary, fixtures, root, url):
+    home = root / ".codex"
+    home.mkdir(mode=0o700)
+    cm = home / "cm"
+    shutil.copytree(fixtures, cm)
+    cm.chmod(0o700)
+    (cm / "mods").chmod(0o700)
+    for path in (cm / "mods").iterdir():
+        path.chmod(0o600)
+    (cm / "cm-runtime.toml").chmod(0o600)
+    # 锁定目录中 gpt-5.5 使用直接工具调用，便于在请求边界逐字段比对 schema。
+    (home / "config.toml").write_text(f"""
 model = "gpt-5.5"
 model_provider = "test"
 web_search = "live"
@@ -202,21 +207,27 @@ requires_openai_auth = false
 supports_websockets = false
 supports_standalone_web_search = true
 """, encoding="utf-8")
-        env = {**os.environ, "CODEX_HOME": str(home), "NO_COLOR": "1",
-               "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED": "1"}
-        # cargo run 为 xtask 设置了动态库搜索路径。和原生夹具一样，让被测 CM 从干净的环境启动。
-        for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
-                    "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT",
-                    "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH"):
-            env.pop(key, None)
+    env = {**os.environ, "CODEX_HOME": str(home), "NO_COLOR": "1",
+           "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED": "1"}
+    # cargo run 为 xtask 设置了动态库搜索路径。和原生夹具一样，让被测 CM 从干净的环境启动。
+    for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
+                "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT",
+                "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH"):
+        env.pop(key, None)
 
-        def run(*args):
-            result = subprocess.run([binary, *args], stdin=subprocess.DEVNULL, capture_output=True,
-                                    env=env, cwd=root, text=True, encoding="utf-8", timeout=75)
-            if result.returncode:
-                raise RuntimeError(f"{args} exited {result.returncode} {result.stderr[-2000:]}")
-            return result
+    def run(*args):
+        result = subprocess.run([binary, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                                env=env, cwd=root, text=True, encoding="utf-8", timeout=75)
+        if result.returncode:
+            raise RuntimeError(f"{args} exited {result.returncode} {result.stderr[-2000:]}")
+        return result
+    return home, cm, env, run
 
+
+def verify_extensions(binary, fixtures):
+    with tempfile.TemporaryDirectory(prefix="cm-extensions-") as directory, model_server() as (url, requests):
+        root = Path(directory).resolve()
+        home, cm, env, run = setup(binary, fixtures, root, url)
         listing = json.loads(run("mod", "list", "--json").stdout)
         if (set(listing["mods"]) != {"editor", "quiet", "toolkit"}
                 or listing["disabled"]["telemetry"] != ["quiet"]

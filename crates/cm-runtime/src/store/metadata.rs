@@ -136,7 +136,7 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
                     let occupancy=ext.bindings.iter().filter(|b|b.owner==*id).map(|b|{
                         let module=match b.point{
                             "module.disable"=>Some(b.resource().to_owned()),
-                            "tool.schedule"=>Some("tool.schedule".into()),
+                            "tool.schedule"|"model.request"=>Some(b.point.into()),
                             p if p.starts_with("tool.")=>Some(format!("tools.{}",b.resource())),
                             p if p.starts_with("command.")=>Some(format!("commands.{}",b.resource())),
                             _=>None,

@@ -42,12 +42,13 @@ fn tables() -> String {
         )
         .unwrap();
     }
-    doc.push_str("\n## 内置模块\n\n| 模块 | 操作 | 生效时间 |\n| --- | --- | --- |\n");
+    doc.push_str("\n## 内置模块\n\n| 模块 | 说明 | 操作 | 生效时间 |\n| --- | --- | --- | --- |\n");
     for module in MODULES {
         writeln!(
             &mut doc,
-            "| `{}` | {} | {} |",
+            "| `{}` | {} | {} | {} |",
             module.id,
+            module.description,
             module.operations.join(", "),
             match module.timing {
                 Timing::Immediate => "立即",

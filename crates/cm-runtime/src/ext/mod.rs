@@ -5,6 +5,10 @@
 
 //! 清单、加载、派发和文档共同使用的扩展点登记表。
 pub mod commands;
+pub mod content;
+pub mod display;
+pub mod input;
+pub mod model_request;
 pub mod tools;
 pub use crate::manifest::{Contribution, Kind};
 use cm_abi::Event;
@@ -33,6 +37,8 @@ pub enum ResourceRule {
     Cli,
     Slash,
     Command,
+    Key,
+    Message,
     Module,
     Service,
 }
@@ -221,13 +227,49 @@ pub const POINTS: &[ExtPoint] = &[
         Stable
     ),
     point!(
-        "sampling.budget",
-        "core.turn_sampling_budget.v1",
-        SamplingBudget,
-        Turn,
-        Exclusive,
+        "input.submit",
+        "input.submit",
+        InputRewrite,
+        Request,
+        Stack,
         Fixed,
-        Experimental
+        Stable
+    ),
+    point!(
+        "input.edit",
+        "input.edit",
+        InputEdit,
+        Request,
+        Stack,
+        Key,
+        Stable
+    ),
+    point!(
+        "model.request",
+        "model.request",
+        ModelRequest,
+        Turn,
+        Stack,
+        Fixed,
+        Stable
+    ),
+    point!(
+        "content.rewrite",
+        "content.rewrite",
+        ContentRewrite,
+        Request,
+        Stack,
+        Message,
+        Stable
+    ),
+    point!(
+        "display.rewrite",
+        "display.rewrite",
+        DisplayRewrite,
+        Request,
+        Stack,
+        Message,
+        Stable
     ),
     point!(
         "response.stream",
@@ -312,6 +354,10 @@ impl ExtPoint {
             ResourceRule::Cli => !protected(r) && name(r),
             ResourceRule::Slash => r.strip_prefix('/').is_some_and(name),
             ResourceRule::Command => !protected(r) && name(r.strip_prefix('/').unwrap_or(r)),
+            ResourceRule::Key => input::valid_key(r),
+            ResourceRule::Message => {
+                matches!(r, "user" | "assistant" | "tool_call" | "tool_result")
+            }
             ResourceRule::Module => crate::modules::can_disable(r),
             ResourceRule::Service => r
                 .split_once('/')
@@ -327,6 +373,15 @@ impl ExtPoint {
         {
             return Err(format!(
                 "{}: invalid capability, priority or ordering",
+                self.id
+            ));
+        }
+        let streams = matches!(c.kind, Kind::DisplayRewrite | Kind::ContentRewrite)
+            && r == "assistant"
+            || c.kind == Kind::ResponseStream;
+        if streams != c.stream.is_some() {
+            return Err(format!(
+                "{}: stream must be set exactly for assistant output handlers and response observers",
                 self.id
             ));
         }

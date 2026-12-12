@@ -152,6 +152,9 @@ impl Drop for Thread {
 }
 
 impl Turn {
+    pub(crate) fn extensions(&self) -> &plan::Extensions {
+        &self.extensions
+    }
     pub async fn invoke<T: serde::de::DeserializeOwned>(
         &self,
         b: &plan::Binding,

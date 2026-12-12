@@ -952,11 +952,11 @@ mod tests {
 
     #[test]
     fn compatible_contributions_resolve_together_and_disabled_mods_stay_inert() {
-        let sampling = "core.turn_sampling_budget.v1";
+        let sampling = "model.request";
         let concurrency = "tool.schedule";
         let lifecycle = "runtime.lifecycle.v1";
         let manifests = [
-            metadata_fixture("budget", Kind::SamplingBudget, sampling, sampling),
+            metadata_fixture("budget", Kind::ModelRequest, sampling, sampling),
             metadata_fixture("limits", Kind::ToolSchedule, concurrency, concurrency),
             metadata_fixture("audit", Kind::Lifecycle, lifecycle, "audit__event"),
         ];
@@ -976,10 +976,10 @@ mod tests {
 
     #[test]
     fn exclusive_conflict_names_both_claimants_before_execution() {
-        let capability = "core.turn_sampling_budget.v1";
+        let capability = "tool.schedule";
         let manifests = [
-            metadata_fixture("first", Kind::SamplingBudget, capability, capability),
-            metadata_fixture("second", Kind::SamplingBudget, capability, capability),
+            metadata_fixture("first", Kind::ToolSchedule, capability, capability),
+            metadata_fixture("second", Kind::ToolSchedule, capability, capability),
         ];
         let plan = resolve_fixtures(&manifests, &["first", "second"], &[capability]).unwrap();
         assert_eq!(plan.mods.len(), 2);

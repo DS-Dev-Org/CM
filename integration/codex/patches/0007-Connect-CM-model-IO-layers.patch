@@ -1,0 +1,332 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM Integration <cm-integration@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 22:49:10 +0800
+Subject: [PATCH] Connect CM model IO layers
+
+
+diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
+index 5d6c6b8849bc22d8537188e91f9ac9cd1334f49b..a7f5a2ddab9d135c378c400dce47e4f33e7aebfd 100644
+--- a/codex-rs/Cargo.lock
++++ b/codex-rs/Cargo.lock
+@@ -1933,7 +1933,11 @@ dependencies = [
+  "clap",
+  "cm-cli",
+  "codex-extension-api",
++ "codex-history",
++ "codex-protocol",
+  "codex-tools",
++ "crossterm",
++ "serde",
+  "serde_json",
+  "tokio",
+  "toml 0.9.11+spec-1.1.0",
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+index 2ea4d86e36f2be58d67603382e4e578348d0c695..0f17709ad08ede05c1e8582285116dcd64d5c3f2 100644
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -1897,6 +1897,7 @@ impl Session {
+             InitialHistory::Resumed(resumed_history) => {
+                 let turn_context = self.new_default_turn().await;
+                 let rollout_items = resumed_history.history;
++                cm_codex::model_io::restore(&self.thread_id.to_string(), &rollout_items);
+                 if matches!(
+                     rollout_items
+                         .iter()
+@@ -4385,6 +4386,14 @@ impl Session {
+         realtime: Option<RealtimeRecord<'_>>,
+         origin: Option<InputOrigin>,
+     ) -> std::io::Result<u64> {
++        cm_codex::model_io::record(
++            &self.thread_id.to_string(),
++            &turn_context.sub_id,
++            origin.is_some(),
++            &mut items,
++        )
++        .await
++        .map_err(std::io::Error::other)?;
+         // Save the originating history budget for replay.
+         // Preserve any existing tool-specific override.
+         let policy: codex_utils_output_truncation::TruncationPolicy =
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+index 2062c9888aaeca25b05a60d53410cb0f45f57d9d..e60fd1e24f4761ef58a763be84bdf6167f3bd63e 100644
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -3234,6 +3234,21 @@ async fn try_run_sampling_request(
+     let mut response_completed = false;
+     let mut includes_reasoning = step_context.settings.model_info.use_responses_lite;
+     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
++    let mut prompt = prompt;
++    let cm_request = cm_codex::model_io::prepare(
++        sess.thread_id.to_string(),
++        &turn_context.sub_id,
++        diagnostic_cwd.as_path(),
++        &turn_store,
++        &step_context.extension_data,
++        &step_context.settings.model_info,
++        effort,
++        step_context.settings.reasoning_summary,
++        &mut prompt.base_instructions.text,
++        &mut prompt.input,
++    )
++    .await
++    .map_err(CodexErr::InvalidRequest)?;
+     let prompt = Arc::new(prompt);
+     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
+     let interrupt_at_boundary = SamplingInterrupt::enabled(&turn_context);
+@@ -3241,11 +3256,11 @@ async fn try_run_sampling_request(
+         let send = client_session
+             .open_model_response(
+                 &prompt,
+-                &step_context.settings.model_info,
++                &cm_request.model,
+                 &step_context.session_telemetry,
+                 SamplingOptions {
+-                    reasoning_effort: effort.clone(),
+-                    reasoning_summary: step_context.settings.reasoning_summary,
++                    reasoning_effort: cm_request.effort.clone(),
++                    reasoning_summary: cm_request.summary,
+                     service_tier: step_context.settings.service_tier.clone(),
+                 },
+                 responses_metadata,
+@@ -3297,6 +3312,7 @@ async fn try_run_sampling_request(
+     let mut needs_follow_up = false;
+     let mut last_agent_message = AssistantMessages::default();
+     let mut active_item = None;
++    let mut cm_output = cm_codex::model_io::Output::default();
+     let mut active_tool_argument_diff_consumer: Option<(
+         String,
+         Box<dyn ToolArgumentDiffConsumer>,
+@@ -3495,6 +3511,7 @@ async fn try_run_sampling_request(
+                 }
+             }
+             ResponseEvent::OutputItemDone(item) => {
++                cm_output.finish();
+                 between_items = true;
+                 // Serving emits one final value immediately before this item's completion.
+                 // After this handoff, the invocation/cell owns it independently of the stream.
+@@ -3927,6 +3944,12 @@ async fn try_run_sampling_request(
+                 {
+                     let item_id = active.id();
+                     if matches!(active, TurnItem::AgentMessage(_)) {
++                        cm_output.push(
++                            &sess.thread_id.to_string(),
++                            &turn_context.sub_id,
++                            &item_id,
++                            &delta,
++                        );
+                         let parsed = assistant_message_stream_parsers.parse_delta(&item_id, &delta);
+                         emit_streamed_assistant_text_delta(
+                             &sess,
+diff --git a/codex-rs/history/src/lib.rs b/codex-rs/history/src/lib.rs
+index 43203dde393e5dc0e42c872a6d8e1597ae44457c..90ad4a70fea11e4a74ba5d1636db360bc76a50c2 100644
+--- a/codex-rs/history/src/lib.rs
++++ b/codex-rs/history/src/lib.rs
+@@ -78,6 +78,9 @@ pub struct GuardianMcpHandoff {
+ ///
+ #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+ pub struct CodexHarnessMetadata {
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub cm_rewrites: Option<serde_json::Value>,
++
+     /// Realtime provenance for an accepted ordinary turn input. Never model-visible.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub realtime_handoff: Option<Box<RealtimeHandoffMetadata>>,
+diff --git a/codex-rs/tui/src/chatwidget/interaction.rs b/codex-rs/tui/src/chatwidget/interaction.rs
+index 14372a1ef40da594e90dd0ebf6fc2414f702d2cf..e82525ca3276290a0246d77cbfd8b7924049f608 100644
+--- a/codex-rs/tui/src/chatwidget/interaction.rs
++++ b/codex-rs/tui/src/chatwidget/interaction.rs
+@@ -218,6 +218,34 @@ impl ChatWidget {
+         key_event: KeyEvent,
+         activation_key: Option<crate::key_hint::KeyBinding>,
+     ) -> KeyEventAction {
++        if !self.bottom_pane.has_active_view()
++            && self.bottom_pane.composer_input_enabled()
++            && let Some(key) = cm_codex::model_io::shortcut(key_event)
++        {
++            self.bottom_pane.flush_pending_composer_input();
++            let tx = self.app_event_tx.clone();
++            cm_codex::model_io::edit(
++                key,
++                self.bottom_pane.composer_text_with_pending(),
++                move |reply| tx.send(AppEvent::Cm(reply)),
++                |chat: &mut Self, original, result| {
++                    if chat.bottom_pane.composer_text_with_pending() != original {
++                        return;
++                    }
++                    match result {
++                        Ok(text) => {
++                            let images = chat.bottom_pane.composer_local_images().iter()
++                                .map(|image| image.path.clone()).collect();
++                            chat.bottom_pane.set_composer_pending_pastes(Vec::new());
++                            chat.bottom_pane.set_composer_text(text, Vec::new(), images);
++                            chat.request_redraw();
++                        }
++                        Err(error) => chat.add_error_message(error),
++                    }
++                },
++            );
++            return KeyEventAction::None;
++        }
+         if self.handle_quick_dial_menu(key_event) {
+             return KeyEventAction::None;
+         }
+diff --git a/codex-rs/tui/src/chatwidget/protocol.rs b/codex-rs/tui/src/chatwidget/protocol.rs
+index 58b970d7b0163a9d0a481750843e470e679ba3e7..e5654ebdf9431b80e24215926a6d5a71cc7ae583 100644
+--- a/codex-rs/tui/src/chatwidget/protocol.rs
++++ b/codex-rs/tui/src/chatwidget/protocol.rs
+@@ -12,6 +12,14 @@ impl ChatWidget {
+         {
+             self.flush_answer_stream_with_separator();
+         }
++        let delta = if cm_codex::model_io::placeholder() {
++            if self.transcript.active_streamed_agent_message.as_ref() == Some(&key) {
++                return;
++            }
++            "Processing…".to_owned()
++        } else {
++            delta
++        };
+         self.transcript.active_streamed_agent_message = Some(key);
+         self.on_agent_message_delta(delta);
+     }
+diff --git a/codex-rs/tui/src/chatwidget/session_flow.rs b/codex-rs/tui/src/chatwidget/session_flow.rs
+index ee2765b95c5daf44743e797e6629f47e03ed2843..f2c68ecb0baa1217f4dd524270e3e156af3e5fdf 100644
+--- a/codex-rs/tui/src/chatwidget/session_flow.rs
++++ b/codex-rs/tui/src/chatwidget/session_flow.rs
+@@ -100,6 +100,21 @@ impl ChatWidget {
+         let cwd_changed = self.current_cwd != session.cwd;
+         let connector_scope_changed = previous_thread_id != Some(session.thread_id) || cwd_changed;
+         self.thread_id = Some(session.thread_id);
++        let tx = self.app_event_tx.clone();
++        cm_codex::model_io::listen(
++            session.thread_id.to_string(),
++            move |reply| tx.send(AppEvent::Cm(reply)),
++            |chat: &mut Self, thread, text, alternate| {
++                if chat.thread_id.is_none_or(|active| active.to_string() != thread) {
++                    return;
++                }
++                let mut cell = history_cell::AgentMarkdownCell::new_with_inline_visualizations(
++                    text, chat.config.cwd.as_path(), None,
++                );
++                cell.cm_alternate = alternate;
++                chat.add_to_history(cell);
++            },
++        );
+         self.read_only_history = session.read_only_history;
+         self.thread_settings_confirmed = session.thread_settings_confirmed;
+         self.confirmed_permissions = session.confirmed_permissions.clone();
+diff --git a/codex-rs/tui/src/chatwidget/streaming.rs b/codex-rs/tui/src/chatwidget/streaming.rs
+index 15cbe04f11359f2e90b6b0aef5f22f3803080784..a6a9f974fefec1e37b2b4bae6d86367ebce3a23b 100644
+--- a/codex-rs/tui/src/chatwidget/streaming.rs
++++ b/codex-rs/tui/src/chatwidget/streaming.rs
+@@ -589,6 +589,32 @@ impl ChatWidget {
+                 AgentMessageContent::Text { text } => message.push_str(text),
+             }
+         }
++        let tx = self.app_event_tx.clone();
++        let cm_pending = self.thread_id.is_some_and(|thread| {
++            cm_codex::model_io::complete(
++                thread.to_string(), &key, &message, from_replay,
++                move |reply| tx.send(AppEvent::Cm(reply)),
++                |chat: &mut Self, thread, item, text, alternate| {
++                    if chat.thread_id.is_none_or(|active| active.to_string() != thread) {
++                        return;
++                    }
++                    let mut cell = history_cell::AgentMarkdownCell::new_with_inline_visualizations(
++                        text, chat.config.cwd.as_path(), None,
++                    );
++                    cell.cm_alternate = alternate;
++                    cell.interrupted_item = Some(item.clone());
++                    chat.app_event_tx.send(AppEvent::CorrectFlushedAgentMessage {
++                        item, cell, preserve_scrollback: false,
++                    });
++                },
++            )
++        });
++        if cm_pending && self.transcript.active_streamed_agent_message.as_ref() == Some(&key) {
++            self.flush_answer_stream_with_separator();
++        }
++        if cm_pending && cm_codex::model_io::placeholder() {
++            message = "Processing…".to_owned();
++        }
+         let parsed = parse_assistant_markdown(&message, self.config.cwd.as_path());
+         let questions = item.questions.as_deref().unwrap_or_default();
+         let cloud = self.transcript.replayed_cloud_text.is_some();
+@@ -663,7 +689,7 @@ impl ChatWidget {
+             // the authoritative message. Markdown references can span interruptions.
+             self.flush_answer_stream_with_separator();
+         }
+-        if (from_replay || !questions.is_empty() || correcting || unrelated_activity)
++        if (cm_pending || from_replay || !questions.is_empty() || correcting || unrelated_activity)
+             && (correcting || !owns_stream || self.stream_controller.is_none())
+             && (!parsed.visible_markdown.is_empty() || correcting)
+         {
+@@ -689,7 +715,7 @@ impl ChatWidget {
+             if parsed.visible_markdown.is_empty() {
+                 cell = cell.with_copy_source(/*source*/ None);
+             }
+-            if cloud && (from_replay && !completing || order < 0) {
++            if cm_pending || cloud && (from_replay && !completing || order < 0) {
+                 cell.interrupted_item = Some(key.clone());
+             }
+             if correcting {
+diff --git a/codex-rs/tui/src/history_cell/messages.rs b/codex-rs/tui/src/history_cell/messages.rs
+index 871002983700c5eeb213bd4dab71415728e50423..7ff5466fab07c80083a72ecb048637a32f971de9 100644
+--- a/codex-rs/tui/src/history_cell/messages.rs
++++ b/codex-rs/tui/src/history_cell/messages.rs
+@@ -607,6 +607,7 @@ impl HistoryCell for PendingAgentMessageCell {
+ #[derive(Debug)]
+ pub(crate) struct AgentMarkdownCell {
+     /// Reply identity used for completion replacement and corrected copy ordering.
++    pub(crate) cm_alternate: Option<String>,
+     pub(crate) interrupted_item: Option<(String, String)>,
+     pub(crate) phase: Option<codex_protocol::models::MessagePhase>,
+     markdown_source: String,
+@@ -661,6 +662,7 @@ impl AgentMarkdownCell {
+             (!crate::inline_visualization::contains_inline_visualization(&markdown_source))
+                 .then(MarkdownRenderCache::default);
+         Self {
++            cm_alternate: None,
+             interrupted_item: None,
+             markdown_source,
+             copy_source: None,
+@@ -673,6 +675,18 @@ impl AgentMarkdownCell {
+         }
+     }
+ 
++    pub(crate) fn cm_flip(&self) -> Option<Self> {
++        let mut cell = Self::new_with_inline_visualizations(
++            self.cm_alternate.clone()?,
++            &self.cwd,
++            self.inline_visualization_context.clone(),
++        );
++        cell.cm_alternate = Some(self.markdown_source.clone());
++        cell.interrupted_item = self.interrupted_item.clone();
++        cell.phase = self.phase.clone();
++        Some(cell)
++    }
++
+     pub(crate) fn with_phase(
+         mut self,
+         phase: Option<codex_protocol::models::MessagePhase>,
+diff --git a/codex-rs/tui/src/pager_overlay/transcript.rs b/codex-rs/tui/src/pager_overlay/transcript.rs
+index 74ddc4de21d6141d5cdc953b39341aa69cca51e7..de6655dfa5d6c37c7b17538d6f7e68b27c1fc8cb 100644
+--- a/codex-rs/tui/src/pager_overlay/transcript.rs
++++ b/codex-rs/tui/src/pager_overlay/transcript.rs
+@@ -497,6 +497,16 @@ impl TranscriptOverlay {
+         if key.kind == KeyEventKind::Release {
+             return None;
+         }
++        if !self.view.is_search_editing()
++            && !self.view.is_select_mode()
++            && let Some(cells) = cm_codex::model_io::toggle(key, &self.cells, |cell| {
++                let agent = cell.as_any().downcast_ref::<crate::history_cell::AgentMarkdownCell>()?;
++                Some(Arc::new(agent.cm_flip()?) as Arc<dyn HistoryCell>)
++            })
++        {
++            self.replace_cells(cells);
++            return Some(ViewAction::Changed);
++        }
+         if !self.view.is_search_editing()
+             && !self.view.is_select_mode()
+             && (!self.view.has_active_interaction() || !self.view.owns_interaction_key(key))

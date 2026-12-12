@@ -64,6 +64,46 @@ output_schema = {type="object", properties={message={type="string"}}}
 
 调度策略使用 `kind = "tool_schedule"`，能力和资源均为 `tool.schedule`。收到工具名 `tool` 和上游判断 `parallel` 后，返回 JSON 布尔值决定本次是否允许并行，返回 `null` 沿用上游行为。未安装策略时直接使用上游判断。
 
+### 内容层与显示层
+
+下面用 [翻译测试 mod](../tests/mods/example-tool/src/translation.rs) 演示三个步骤。示例使用固定词表，运行时按 `id` 将请求送给对应的处理函数。
+
+1. 在 `mod.toml` 登记下面的贡献，在 `compat.required_capabilities` 中列出 `input.edit`、`input.submit`、`display.rewrite`。加载时用 `cm/register` 提交相同的条目。
+
+```toml
+[[contributions]]
+id = "edit"
+kind = "input_edit"
+capability = "input.edit"
+resource = "alt+u"
+
+[[contributions]]
+id = "translate"
+kind = "input_rewrite"
+capability = "input.submit"
+resource = "input.submit"
+
+[[contributions]]
+id = "translate-display"
+kind = "display_rewrite"
+capability = "display.rewrite"
+resource = "assistant"
+stream = "placeholder"
+```
+
+2. 处理输入。按 Alt+U 时，`edit` 收到草稿 `draft`，返回 `{"text":"Revised"}`，光标移到末尾。只有按下提交键后才触发 `translate`。用户提交「你好世界」，处理函数返回 `{"text":"Hello world"}`。界面保留中文并显示 `input.submit · translator`，模型收到英文。多个处理函数依次读取上一步的结果，返回 `{}` 表示保持原样。
+3. 处理回复。接收 `phase = "batch"` 的文本批次时返回 `{}`。收到 `phase = "final"` 的完整英文 `English answer` 后返回 `{"text":"中文回复"}`。这条译文只在界面显示，标记为 `display.rewrite · translator`。按 Ctrl+T 打开转录视图，再按小写 O 在原文和改写结果间切换。历史和下一次请求仍保留英文。
+
+`content_rewrite` 使用 `content.rewrite` 能力，在提交改写之后、历史写入之前运行。它和 `display_rewrite` 都用资源名选择 `user`、`assistant`、`tool_call` 或 `tool_result`。请求里有 `id`（线程、轮次和条目）、`kind`、`text` 和可选的工具名 `tool`。改写工具历史不改变已经执行的操作。内容层会把结果、原文和每位改写者的 `mod_id`、`layer` 一起保存。恢复会话时直接读取，禁用 mod 也不会重新翻译旧内容。原文会保存在本地会话记录中。
+
+处理 `assistant` 时必须指定流式模式。`original-then-replace` 先显示原文，完成后替换。`placeholder` 先显示 `Processing…`，完成后一次显示。若两种模式同时启用，优先显示占位文字。运行时按时间或大小合并增量，批次异步送达，最终结果以完整文本为准。
+
+### 模型请求与采样预算
+
+登记 `kind = "model_request"`，能力和资源均为 `model.request`。处理函数可按工作目录 `cwd` 选项目，返回 `model`、`reasoning_effort`、`reasoning_summary`、追加的 `system` 文本或 `context` 字符串数组。修改只作用于本次请求。多个包装依次处理，界面会标明改动模型的 mod。
+
+`sample` 是本轮从 1 开始的逻辑采样编号。限制为每轮一次的 mod 在 `sample > 1` 时返回 `{"cancel":"Turn budget exhausted"}`。同一步骤的传输重试复用改写结果，工具调用后的下一次采样会增加编号，新一轮从 1 重新开始。
+
 ## 排序与冲突
 
 同一位置的叠加与包装先满足依赖，再按贡献的 `before`、`after` 排序。引用可写 mod ID 或 `mod::贡献ID`。无约束时按安装顺序。环上的贡献只在成环的位置停用。多个 mod 争用同一个独占位置时，默认都不生效。启动提示和 `cm mod list` 给出冲突位置与归属。
