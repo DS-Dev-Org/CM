@@ -342,6 +342,7 @@ pub(crate) const MAX_PACKAGE: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
 
 pub(crate) struct Candidate {
+    pub path: PathBuf,
     pub manifest: Manifest,
     pub manifest_sha256: String,
     pub content_sha256: String,
@@ -566,7 +567,7 @@ pub(crate) fn candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
     }
     let manifest = crate::manifest::parse(raw)?;
     let manifest_sha256 = hash(raw);
-    collect_candidate(manifest, manifest_sha256, files, vec![pin], None)
+    collect_candidate(package, manifest, manifest_sha256, files, vec![pin], None)
 }
 
 // 托管存储把验证后的归档内容解包到私有内容寻址目录。
@@ -597,7 +598,7 @@ pub(crate) fn stored_candidate(package: &Path) -> Result<Candidate, crate::LoadE
     {
         return Err(invalid("manifest: changed during package snapshot".into()));
     }
-    collect_candidate(manifest, manifest_sha256, files, pins, Some(tree))
+    collect_candidate(package, manifest, manifest_sha256, files, pins, Some(tree))
 }
 
 fn attachment_limit(manifest: &Manifest, path: &str) -> u64 {
@@ -657,6 +658,7 @@ pub fn pack_cmod(source: &Path) -> Result<(String, Vec<u8>), crate::LoadError> {
 }
 
 fn collect_candidate(
+    package: &Path,
     manifest: Manifest,
     manifest_sha256: String,
     files: BTreeMap<String, Vec<u8>>,
@@ -678,6 +680,7 @@ fn collect_candidate(
     let content_sha256 =
         hash(&serde_json::to_vec(&identities).expect("content identities serialize"));
     Ok(Candidate {
+        path: package.to_owned(),
         manifest,
         manifest_sha256,
         content_sha256,

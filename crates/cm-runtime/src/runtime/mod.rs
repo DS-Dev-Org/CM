@@ -183,6 +183,7 @@ impl Drop for Turn {
 impl Hub {
     /// 先完成整组静态检查，然后在 worker 上装载实例。
     pub async fn load(home: &Path, options: &config::Options) -> Result<Self, LoadError> {
+        crate::init_logging()?;
         let home = home.to_path_buf();
         let options = options.clone();
         let mut prepared = WORKERS
@@ -210,6 +211,8 @@ impl Hub {
                 continue;
             };
             let path = binary.path.clone();
+            tracing::debug!(owner = %id, "Initializing native mod");
+            let package = candidate.path.clone();
             let state_dir = match (
                 &state,
                 prepared
@@ -234,7 +237,7 @@ impl Hub {
                 .map_err(|mut err| {
                     err.resource = Some(path);
                     err.already_native_executed |= !hub.instances.is_empty();
-                    err
+                    err.at(&prepared.home, &package)
                 })?;
             if instance.has_load() {
                 instance.lifecycle(Event::Load).await.map_err(|error| {

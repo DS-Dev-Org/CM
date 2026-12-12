@@ -22,6 +22,7 @@ pub enum Command {
 }
 
 pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, LoadError> {
+    tracing::debug!("Checking CM package metadata");
     let mut managed = crate::profile::snapshot(home)?;
     if matches!(command, Command::List) {
         let paths: Vec<_> = if let Some(snapshot) = &managed {
@@ -54,7 +55,7 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
                 if error.mod_id.is_none() {
                     error.mod_id = Some(slot.clone());
                 }
-                error
+                error.at(home, &path)
             })?;
             let id = candidate.manifest.id.clone();
             input_pins.extend(candidate.pins.iter().cloned());
@@ -74,22 +75,34 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
             } else {
                 candidate.content_sha256.clone()
             };
-            let unsupported = candidate.manifest.compatible(&host).is_err()
-                || candidate
-                    .manifest
-                    .compat
-                    .required_capabilities
-                    .iter()
-                    .any(|cap| !host.capabilities.contains(cap));
+            let problem = candidate
+                .manifest
+                .compatible(&host)
+                .err()
+                .or_else(|| {
+                    candidate
+                        .manifest
+                        .compat
+                        .required_capabilities
+                        .iter()
+                        .find(|cap| !host.capabilities.contains(cap))
+                        .map(|cap| format!("compat.required_capabilities: missing {cap}"))
+                })
+                .map(|reason| {
+                    LoadError::input("compatibility", &id, &reason)
+                        .at(home, &candidate.path)
+                        .json()
+                });
+            let unsupported = problem.is_some();
             let declared = json!({"version": candidate.manifest.version, "format_version": candidate.manifest.format_version,
                 "distribution": managed.as_ref().and_then(|s| s.generation.provenance.get(&id))
                     .map(crate::provenance::Proof::summary).unwrap_or_else(|| json!({"status":"unverified_provenance","native_sandbox":false})),
                 "manifest_sha256": candidate.manifest_sha256, "content_sha256": content,
                 "metadata": candidate.manifest.summary(),
-                "qualification": {"declared":true,"verified":false,"unsupported":unsupported}});
-            candidate
-                .verify()
-                .map_err(|e| LoadError::input("package_input", &id, &e))?;
+                "qualification": {"declared":true,"verified":false,"unsupported":unsupported,"reason":problem}});
+            candidate.verify().map_err(|e| {
+                LoadError::input("package_input", &id, &e).at(home, &candidate.path)
+            })?;
             if mods.insert(id.clone(), declared).is_some() {
                 return Err(LoadError::input("duplicate_mod", &id, "duplicate Mod ID"));
             }

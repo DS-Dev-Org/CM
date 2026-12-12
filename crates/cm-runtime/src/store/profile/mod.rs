@@ -52,9 +52,9 @@ pub(crate) fn validate_environment(home: &Path) -> Result<(), LoadError> {
         "DYLD_LIBRARY_PATH",
     ] {
         if std::env::var_os(name).is_some() {
-            return Err(failure(&format!(
-                "loader environment override {name} is forbidden"
-            )));
+            let mut error = failure(&format!("loader environment override {name} is forbidden"));
+            error.rule = crate::LoadRule::Environment;
+            return Err(error);
         }
     }
     if std::env::vars_os()

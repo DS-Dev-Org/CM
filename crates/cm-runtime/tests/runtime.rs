@@ -4,6 +4,8 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 mod fixture;
+#[path = "checks/security.rs"]
+mod security;
 
 use cm_runtime::runtime::{DispatchError, Turn};
 use fixture::{WAIT, fixture, load};
@@ -78,15 +80,21 @@ fn ui_keeps_running_and_nonreentrant_requests_wait_for_completion() {
         let turn = thread.turn();
         let start = Instant::now();
         let blocked = turn
-            .dispatch("example", "echo", b"sleep".to_vec(), WAIT)
+            .dispatch(
+                "example",
+                "echo",
+                b"sleep".to_vec(),
+                Duration::from_secs(20),
+            )
             .unwrap();
         let mut redraws = 0;
-        while start.elapsed() < Duration::from_millis(100) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        while start.elapsed() < Duration::from_secs(9) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
             redraws += 1;
         }
-        assert!(redraws > 1);
+        assert!(redraws > 100, "UI loop stalled while the mod was busy");
         assert_eq!(blocked.await.unwrap(), b"sleep");
+        assert!(start.elapsed() >= Duration::from_secs(10));
         let held = turn
             .dispatch("example", "echo", b"hold".to_vec(), WAIT)
             .unwrap();
@@ -152,7 +160,12 @@ fn reentrant_requests_and_a_thousand_deadlines_share_workers() {
             })
             .collect();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(thread_count() <= before + 4);
+        let during = thread_count();
+        assert!(
+            during <= before + 4,
+            "thread count grew from {before} to {during}"
+        );
+        eprintln!("1000 pending requests: {before} threads before, {during} during execution");
         for request in requests {
             assert_eq!(request.await, Err(DispatchError::Timeout));
         }
@@ -184,31 +197,4 @@ fn thread_count() -> usize {
         assert_ne!(count, 0);
         count
     }
-}
-
-#[test]
-fn registration_and_abi_failures_never_enable_a_mod() {
-    if !child("registration_and_abi_failures_never_enable_a_mod") {
-        return;
-    }
-    run(async {
-        for (mode, rule) in [
-            ("wrong-abi", "^99.0"),
-            ("init-fail", "status"),
-            ("future-minor", "unsupported ABI"),
-            ("short", "struct_size"),
-            ("null-dispatch", "missing dispatch"),
-            ("missing", "missing"),
-            ("extra", "example__other"),
-            ("invalid", "invalid"),
-        ] {
-            let package = fixture(mode, false);
-            let error = load(&package)
-                .await
-                .err()
-                .expect("fixture must be rejected");
-            assert!(error.message.contains(rule), "{mode}: {}", error.message);
-            assert_eq!(error.already_native_executed, mode != "wrong-abi");
-        }
-    });
 }

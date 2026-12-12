@@ -115,9 +115,7 @@ release_notes = "Example fixture"
 }
 
 pub async fn load(package: &Package) -> Result<Hub, cm_runtime::LoadError> {
-    Hub::load(&package.home, &config::Options::default())
-        .await
-        .inspect_err(|error| eprintln!("{}", error.message))
+    Hub::load(&package.home, &config::Options::default()).await
 }
 
 pub const WAIT: Duration = Duration::from_secs(4);

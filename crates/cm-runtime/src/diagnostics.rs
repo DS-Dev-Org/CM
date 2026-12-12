@@ -8,6 +8,88 @@ use serde_json::{Value, json};
 
 use crate::LoadError;
 
+/// 启用 CM 的 stderr 日志。宿主可预先安装自己的 subscriber。
+pub fn init_logging() -> Result<(), LoadError> {
+    let Some(raw) = std::env::var_os("CM_LOG") else {
+        return Ok(());
+    };
+    let level = raw
+        .to_str()
+        .and_then(|value| value.parse::<tracing::level_filters::LevelFilter>().ok())
+        .ok_or_else(|| {
+            LoadError::input(
+                "CM_LOG",
+                "",
+                "CM_LOG requires off, error, warn, info, debug or trace",
+            )
+        })?;
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .try_init();
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadRule {
+    Manifest,
+    Compatibility,
+    Package,
+    Native,
+    Registration,
+    PrivateDirectory,
+    Environment,
+    Other,
+}
+
+impl LoadRule {
+    pub(crate) fn from_code(code: &str) -> Self {
+        match code {
+            "manifest_parse" => Self::Manifest,
+            "abi" | "compatibility" | "unknown_capability" => Self::Compatibility,
+            "installation" | "package_write" | "package_input" => Self::Package,
+            "native_load" | "on_load" => Self::Native,
+            "registration" => Self::Registration,
+            "private_directory" => Self::PrivateDirectory,
+            _ => Self::Other,
+        }
+    }
+}
+
+fn public_message(error: &LoadError) -> String {
+    if error.rule == LoadRule::Other {
+        return "CM operation rejected; raw error text is omitted from public diagnostics.".into();
+    }
+    let message = error.message.as_str();
+    let lower = message.to_ascii_lowercase();
+    if [
+        "secret",
+        "password",
+        "token",
+        "api_key",
+        "api-key",
+        "authorization",
+        "://",
+        ":\\",
+        "/home/",
+        "/users/",
+    ]
+    .iter()
+    .any(|name| lower.contains(name))
+    {
+        return format!(
+            "{}: <redacted>",
+            identifier(error.field.as_deref().unwrap_or(&error.code))
+        );
+    }
+    message
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(2048)
+        .collect()
+}
+
 fn identifier(value: &str) -> &str {
     if !value.is_empty()
         && value.len() <= 160
@@ -32,7 +114,10 @@ fn compatibility_dimension(error: &LoadError) -> &'static str {
     let field = error.field.as_deref().unwrap_or("");
     if field.starts_with("compat.exact_host") || field == "compat.prepared_slot" {
         "exact_host"
-    } else if field.starts_with("compat.abi") || field == "binary.entry" || error.code == "abi" {
+    } else if field.starts_with("compat.abi")
+        || matches!(field, "cm_api" | "binary.entry")
+        || error.code == "abi"
+    {
         "abi"
     } else if field == "compat.host_api_min" {
         "host_api"
@@ -124,6 +209,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
     };
     json!({
         "stage": identifier(&error.stage), "code": identifier(&error.code),
+        "rule": error.rule, "file": error.file,
         "compatibility_dimension": compatibility_dimension(error),
         "already_native_executed": error.already_native_executed,
         "mod_id": optional(&error.mod_id), "contribution": optional(&error.contribution),
@@ -131,7 +217,7 @@ pub(crate) fn error(error: &LoadError) -> Value {
         "resource": optional(&error.resource), "field": optional(&error.field),
         "graph": optional(&error.graph),
         "native_status": error.native_status,
-        "message": "CM operation rejected; raw error text is omitted from public diagnostics.",
+        "message": public_message(error),
         "reason": if error.already_native_executed { "native_failure" } else { "input_rejected" },
         "expected": expected,
         "actual": {"stage": identifier(&error.stage), "code": identifier(&error.code),
@@ -180,6 +266,28 @@ pub(crate) fn metadata(mut value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_error_names_the_file_and_rule_without_exporting_home_or_credentials() {
+        let home = std::env::temp_dir().join("cm-diagnostic-home");
+        let path = home.join("mods").join("demo.cmod");
+        let mut failure = LoadError::input(
+            "compatibility",
+            "demo",
+            "binary.glibc_min: mod requires 2.41, host provides 2.28",
+        )
+        .at(&home, &path);
+        let text = failure.to_string();
+        let record = failure.json();
+        assert!(text.contains("mods/demo.cmod") && text.contains("2.41") && text.contains("2.28"));
+        assert_eq!(record["file"], "mods/demo.cmod");
+        assert_eq!(record["rule"], "compatibility");
+        assert_eq!(record["field"], "binary.glibc_min");
+        assert!(!record.to_string().contains("cm-diagnostic-home"));
+        failure.message = "settings: api_key=fixture-private".into();
+        assert!(!failure.json().to_string().contains("fixture-private"));
+        assert!(!failure.to_string().contains("fixture-private"));
+    }
 
     #[test]
     fn compatibility_dimensions_use_structured_context() {

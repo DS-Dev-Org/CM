@@ -35,6 +35,11 @@ pub use fs::fault::fail_before_rename;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing {
+    #[cfg(target_os = "linux")]
+    pub fn elf(bytes: &[u8]) {
+        let _ = crate::loader::dl::elf::check(bytes);
+    }
+
     pub fn zip(bytes: &[u8]) {
         let _ = crate::loader::zip_files(bytes, crate::loader::MAX_PACKAGE);
     }
@@ -48,6 +53,7 @@ pub mod fuzzing {
     }
 }
 
+pub use diagnostics::{LoadRule, init_logging};
 pub use host::package;
 pub use loader::pack_cmod;
 #[cfg(feature = "schema")]
@@ -59,6 +65,8 @@ use trust as provenance;
 
 #[derive(Clone)]
 pub struct LoadError {
+    pub rule: LoadRule,
+    pub file: Option<Box<str>>,
     pub stage: String,
     pub already_native_executed: bool,
     pub message: String,
@@ -75,6 +83,8 @@ pub struct LoadError {
 impl LoadError {
     pub(crate) fn new(stage: &str, already_native_executed: bool, message: &str) -> Self {
         Self {
+            rule: LoadRule::from_code(stage),
+            file: None,
             stage: stage.into(),
             already_native_executed,
             message: message.into(),
@@ -92,6 +102,7 @@ impl LoadError {
     pub fn input(code: &str, owner: &str, message: &str) -> Self {
         let mut error = Self::new("preflight", false, message);
         error.code = code.into();
+        error.rule = LoadRule::from_code(code);
         error.field = Some(
             message
                 .split_once(':')
@@ -140,6 +151,22 @@ impl LoadError {
         }
         self
     }
+
+    pub(crate) fn at(mut self, home: &std::path::Path, path: &std::path::Path) -> Self {
+        let relative = path
+            .strip_prefix(home)
+            .ok()
+            .and_then(std::path::Path::to_str)
+            .map(|path| path.replace('\\', "/"));
+        self.file = relative
+            .filter(|value| loader::payload_path(home, value).is_ok())
+            .map(String::into_boxed_str);
+        self
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        diagnostics::error(self)
+    }
 }
 
 impl std::fmt::Display for LoadError {
@@ -147,10 +174,14 @@ impl std::fmt::Display for LoadError {
         let diagnostic = crate::diagnostics::error(self);
         write!(
             output,
-            "CM {} [{}] mod={} (already_native_executed={}): {}; next_action={}",
+            "CM {} [{}] mod={} file={} (already_native_executed={}): {}; next_action={}",
             diagnostic["stage"].as_str().unwrap_or("unknown"),
             diagnostic["code"].as_str().unwrap_or("unknown"),
             diagnostic["mod_id"].as_str().unwrap_or("-"),
+            diagnostic["file"]
+                .as_str()
+                .or_else(|| diagnostic["resource"].as_str())
+                .unwrap_or("-"),
             self.already_native_executed,
             diagnostic["message"]
                 .as_str()

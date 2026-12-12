@@ -672,7 +672,7 @@ fn prepare_selection(
             if error.mod_id.is_none() {
                 error.mod_id = Some(directory.clone());
             }
-            error
+            error.at(home, &package)
         })?;
         let manifest = &candidate.manifest;
         if let Some(expected) = expected
@@ -794,7 +794,14 @@ fn prepare_selection(
             mods: config_identities,
         },
         candidate_manifests,
-    )?;
+    )
+    .map_err(|error| {
+        if let Some(candidate) = error.mod_id.as_ref().and_then(|id| candidates.get(id)) {
+            error.at(home, &candidate.path)
+        } else {
+            error
+        }
+    })?;
     plan.candidate_contents = candidates
         .iter()
         .map(|(id, candidate)| (id.clone(), candidate.content_sha256.clone()))
@@ -805,7 +812,7 @@ fn prepare_selection(
         candidate.verify().map_err(|e| {
             let mut error = failure("package_input", id, None, &e);
             error.field = Some("binary.native".into());
-            error
+            error.at(home, &candidate.path)
         })?;
     }
     candidates.retain(|id, _| enabled.contains(id));

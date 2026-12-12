@@ -17,6 +17,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum ManagementCommand {
     /// Inspect mods.
     Mod {
+        /// Print structured diagnostics as JSON.
+        #[arg(long, global = true)]
+        json: bool,
         #[command(subcommand)]
         command: ModCommand,
     },
@@ -45,23 +48,25 @@ pub enum ModCommand {
 }
 
 pub fn bind_host(codex_version: &str) -> Result<(), LoadError> {
+    cm_runtime::init_logging()?;
     host::bind_launch(VERSION, codex_version)
 }
 
 pub fn run(command: ManagementCommand, cm_home: &Path) -> Result<(), LoadError> {
-    let command = match command {
-        ManagementCommand::Mod {
-            command: ModCommand::List,
-        } => metadata::Command::List,
-        ManagementCommand::Mod {
-            command: ModCommand::Plan,
-        } => metadata::Command::Plan,
-        ManagementCommand::Mod {
-            command: ModCommand::Doctor,
-        } => metadata::Command::Doctor,
-        ManagementCommand::SelfCommand => return Ok(()),
+    let ManagementCommand::Mod { command, json } = command else {
+        return Ok(());
     };
-    let value = metadata::run(cm_home, command, &config::Options::default())?;
+    let command = match command {
+        ModCommand::List => metadata::Command::List,
+        ModCommand::Plan => metadata::Command::Plan,
+        ModCommand::Doctor => metadata::Command::Doctor,
+    };
+    let value =
+        metadata::run(cm_home, command, &config::Options::default()).inspect_err(|error| {
+            if json {
+                println!("{}", error.json());
+            }
+        })?;
     println!("{value}");
     Ok(())
 }
@@ -89,8 +94,14 @@ mod tests {
         assert!(matches!(
             cli.command,
             ManagementCommand::Mod {
-                command: ModCommand::List
+                command: ModCommand::List,
+                json: false,
             }
+        ));
+        let cli = Cli::try_parse_from(["cm", "mod", "list", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            ManagementCommand::Mod { json: true, .. }
         ));
     }
 }

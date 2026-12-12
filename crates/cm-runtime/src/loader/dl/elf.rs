@@ -42,7 +42,7 @@ fn number(data: &[u8], offset: u64, size: u64) -> Result<u64, String> {
         }))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn check(data: &[u8]) -> Result<Vec<String>, String> {
     inspect(data, None)
 }
@@ -327,6 +327,14 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn incomplete_elf_headers_never_reach_loading(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
+            prop_assert!(check(&bytes).is_err());
+        }
+    }
 
     #[test]
     fn actual_cpu_requirements_and_glibc_versions_are_bounded() {

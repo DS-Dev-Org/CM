@@ -79,7 +79,9 @@ impl Snapshot {
             return Err(std::io::Error::last_os_error().to_string());
         }
         let library = unsafe { Library::from_raw(module as _) };
-        Ok(&Box::leak(Box::new((library, self))).0)
+        // LoadLibraryExW 已映射并核对该副本，释放用于检查的目录句柄。
+        drop(self);
+        Ok(Box::leak(Box::new(library)))
     }
 }
 

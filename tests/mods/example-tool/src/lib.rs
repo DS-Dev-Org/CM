@@ -47,8 +47,8 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
     }
     if request.event == Event::Complete as u32 {
         let count = state.ticks.fetch_add(1, Ordering::Relaxed) + 1;
-        if request.handle == 100 && count < 3 {
-            send(host, request.handle, b"cm/timer", &10_u64.to_le_bytes());
+        if (100..=102).contains(&request.handle) && count < 3 {
+            send(host, request.handle + 1, b"cm/timer", &10_u64.to_le_bytes());
         } else {
             finish(
                 state.outstanding.swap(0, Ordering::Relaxed),
@@ -62,7 +62,7 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
     match bytes {
         b"hold" => {}
         b"sleep" => {
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_secs(10));
             ok(bytes);
         }
         b"cancelled" => ok(&state.cancelled.load(Ordering::Relaxed).to_le_bytes()),
@@ -78,11 +78,24 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
             if bytes == b"timer" {
                 send(host, 100, b"cm/timer", &10_u64.to_le_bytes());
             } else {
-                send(host, 101, b"cm/background", bytes);
+                send(host, 103, b"cm/background", bytes);
             }
         }
         _ => ok(bytes),
     }
+}
+
+unsafe extern "C" fn load_error(context: *mut c_void, raw: *const Request) {
+    let state = unsafe { &*context.cast::<State>() };
+    let host = unsafe { &*state.host };
+    unsafe {
+        host.complete.unwrap()(
+            host.context,
+            (*raw).handle,
+            Status::Failed as u32,
+            view(b""),
+        )
+    };
 }
 
 #[unsafe(no_mangle)]
@@ -100,6 +113,9 @@ pub unsafe extern "C" fn cm_mod_entry(
     };
     if mode == b"init-fail" {
         return Status::Failed as u32;
+    }
+    if mode == b"null-table" {
+        return Status::Ok as u32;
     }
     let state = Box::new(State {
         host,
@@ -125,11 +141,18 @@ pub unsafe extern "C" fn cm_mod_entry(
         } else {
             Some(dispatch)
         },
-        on_load: None,
+        on_load: if mode == b"load-error" {
+            Some(load_error)
+        } else {
+            None
+        },
         on_unload: None,
     };
     let registration = match mode {
         b"missing" => b"[]".as_slice(),
+        b"duplicate-id" => br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"},{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"}]"#,
+        b"foreign" => br#"[{"id":"echo","kind":"tool","resource":"foreign__echo","capability":"runtime.tool.v1"}]"#,
+        b"reserved" => br#"[{"id":"cm","kind":"tool","resource":"cm__echo","capability":"runtime.tool.v1"}]"#,
         b"extra" => br#"[{"id":"other","kind":"tool","resource":"example__other","capability":"runtime.tool.v1"}]"#,
         b"invalid" => b"\xff",
         _ => REGISTRATION,
