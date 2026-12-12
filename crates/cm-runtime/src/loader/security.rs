@@ -7,6 +7,186 @@ use super::*;
 use std::io::Cursor;
 use zip::write::SimpleFileOptions;
 
+#[test]
+fn verified_bytes_survive_replacement_and_source_is_unlocked() {
+    let scratch = cm_test_support::TempHome::new().unwrap();
+    let canonical = std::fs::canonicalize(scratch.path()).unwrap();
+    let raw = canonical.to_str().unwrap();
+    let root = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(raw));
+    let home = root.join("cm");
+    crate::runtime::create_home(&home).unwrap();
+    let fixture = cm_test_support::build_test_mod("example-tool").unwrap();
+    let path = home.join("mods").join(fixture.file_name().unwrap());
+    std::fs::copy(fixture, &path).unwrap();
+    let (bytes, _) = read_input(&path, MAX_PAYLOAD).unwrap();
+    let binary = crate::manifest::Binary {
+        path: path.file_name().unwrap().to_str().unwrap().into(),
+        size: bytes.len() as u64,
+        sha256: hash(&bytes),
+        target: TARGET.into(),
+        cpu: CPU.into(),
+        glibc_min: "99.0".into(),
+        windows_min: None,
+        entry: "cm_mod_entry".into(),
+    };
+    let dependencies = native_dependencies(&binary, &bytes).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    let _entry = dl::load_entry(&home, &bytes, &dependencies).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn elf_forbids_search_paths_and_unlisted_dependencies() {
+    use object::elf;
+    use object::endian::LittleEndian as LE;
+    use object::read::elf::{Dyn, FileHeader, ProgramHeader};
+    let fixture = cm_test_support::build_test_mod("example-tool").unwrap();
+    let bytes = std::fs::read(fixture).unwrap();
+    let dependencies = dl::elf::check(&bytes).unwrap();
+    assert!(dependencies.iter().any(|name| name == "libc.so.6"));
+    let header = elf::FileHeader64::<LE>::parse(bytes.as_slice()).unwrap();
+    let segments = header.program_headers(LE, bytes.as_slice()).unwrap();
+    let segment = segments
+        .iter()
+        .find(|segment| segment.p_type(LE) == elf::PT_DYNAMIC)
+        .unwrap();
+    let dynamic = segment.dynamic(LE, bytes.as_slice()).unwrap().unwrap();
+    let index = dynamic
+        .iter()
+        .position(|entry| entry.tag32(LE) == Some(elf::DT_NEEDED))
+        .unwrap();
+    let offset = segment.p_offset(LE) as usize + index * 16;
+    for (tag, rule) in [(elf::DT_RPATH, "RPATH"), (elf::DT_RUNPATH, "RUNPATH")] {
+        let mut changed = bytes.clone();
+        changed[offset..offset + 8].copy_from_slice(&u64::from(tag).to_le_bytes());
+        assert!(dl::elf::check(&changed).unwrap_err().contains(rule));
+    }
+    let mut changed = bytes.clone();
+    for name in changed
+        .windows(10)
+        .enumerate()
+        .filter_map(|(index, bytes)| (bytes == b"libc.so.6\0").then_some(index))
+        .collect::<Vec<_>>()
+    {
+        changed[name..name + 9].copy_from_slice(b"test.so.6");
+    }
+    assert!(dl::elf::check(&changed).unwrap_err().contains("test.so.6"));
+    let error = dl::elf::check_declared(&bytes, "1.0").unwrap_err();
+    assert!(error.contains("GLIBC_") && error.contains("host glibc"));
+}
+
+#[test]
+fn loader_environment_is_rejected_before_entry() {
+    if let Some(name) = std::env::var_os("CM_TEST_LOADER_VARIABLE") {
+        let error = crate::profile::validate_environment(Path::new(".")).unwrap_err();
+        assert!(error.message.contains(name.to_str().unwrap()));
+        assert!(!error.already_native_executed);
+        return;
+    }
+    for name in ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"] {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "loader::security::loader_environment_is_rejected_before_entry",
+            ])
+            .env_remove("LD_PRELOAD")
+            .env_remove("LD_AUDIT")
+            .env_remove("LD_LIBRARY_PATH")
+            .env("CM_TEST_LOADER_VARIABLE", name)
+            .env(name, "")
+            .status()
+            .unwrap();
+        assert!(child.success(), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn home_and_mod_directory_reject_shared_writes_and_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let scratch = cm_test_support::TempHome::new().unwrap();
+    let home = scratch.path().join("private");
+    crate::runtime::create_home(&home).unwrap();
+    let mods = home.join("mods");
+    for path in [&home, &mods] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(crate::fs::Directory::open(path).is_err());
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::rename(&mods, home.join("saved")).unwrap();
+    symlink(home.join("saved"), &mods).unwrap();
+    assert!(crate::fs::Directory::open(&mods).is_err());
+}
+
+#[test]
+fn missing_or_damaged_host_components_are_rejected_during_preflight() {
+    let scratch = cm_test_support::TempHome::new().unwrap();
+    let canonical = std::fs::canonicalize(scratch.path()).unwrap();
+    let raw = canonical.to_str().unwrap();
+    let home = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(raw));
+    let inventory = home.join("cm-runtime-files.json");
+    let entries = if cfg!(windows) {
+        vec![
+            "bin/cm.exe",
+            "bin/codex-code-mode-host.exe",
+            "codex-path/rg.exe",
+            "codex-resources/codex-command-runner.exe",
+            "codex-resources/codex-windows-sandbox-setup.exe",
+        ]
+    } else {
+        vec![
+            "bin/cm",
+            "bin/codex-code-mode-host",
+            "codex-path/rg",
+            "codex-resources/bwrap",
+        ]
+    };
+    let executable = home.join(entries[0]);
+    let check = || crate::package::validate_at(&executable, false);
+    assert!(
+        check()
+            .unwrap_err()
+            .message
+            .contains("cm-runtime-files.json")
+    );
+    let mut files = Vec::new();
+    for name in
+        entries
+            .iter()
+            .copied()
+            .chain(["cm-host.json", "dependency-inventory.json", "licenses/cm"])
+    {
+        let path = home.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"fixture").unwrap();
+        files.push(serde_json::json!({"path":name, "mode":"100644", "sha256":hash(b"fixture")}));
+    }
+    let mut record = serde_json::json!({"schema_version":1, "files":files, "system_files":[]});
+    std::fs::write(&inventory, serde_json::to_vec(&record).unwrap()).unwrap();
+    check().unwrap();
+    for name in entries[1..].iter().copied().chain(["cm-host.json"]) {
+        let path = home.join(name);
+        if name == "cm-host.json" {
+            std::fs::write(&path, b"damaged").unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        let error = check().unwrap_err();
+        assert_eq!(error.code, "package");
+        assert!(error.message.contains(name), "{}", error.message);
+        std::fs::write(&path, b"fixture").unwrap();
+        check().unwrap();
+    }
+    let library = home.join("missing.library");
+    record["system_files"] = serde_json::json!([library]);
+    std::fs::write(&inventory, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert!(check().unwrap_err().message.contains("missing.library"));
+    std::fs::write(&library, b"restored").unwrap();
+    check().unwrap();
+}
+
 fn archive(entries: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for name in entries {

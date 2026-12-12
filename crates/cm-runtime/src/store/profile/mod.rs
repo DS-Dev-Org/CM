@@ -44,11 +44,17 @@ pub(crate) fn object_path(home: &Path, sha256: &str) -> PathBuf {
 }
 
 pub(crate) fn validate_environment(home: &Path) -> Result<(), LoadError> {
-    for name in ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"] {
+    for name in [
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+    ] {
         if std::env::var_os(name).is_some() {
-            return Err(failure(
-                "managed execution rejects loader and remote executor environment overrides",
-            ));
+            return Err(failure(&format!(
+                "loader environment override {name} is forbidden"
+            )));
         }
     }
     if std::env::vars_os()

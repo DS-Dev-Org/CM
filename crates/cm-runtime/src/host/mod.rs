@@ -163,7 +163,7 @@ pub fn bind_launch(api_version: &str, codex_version: &str) -> Result<(), LoadErr
         target: loader::TARGET.into(),
         api_version: api_version.into(),
         codex_version: Some(codex_version.into()),
-        capabilities: Vec::new(),
+        capabilities: vec!["runtime.tool.v1".into()],
         abis: Vec::new(),
         patch_map_sha256: None,
     })

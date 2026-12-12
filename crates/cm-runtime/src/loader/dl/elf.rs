@@ -3,7 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-// Bounded ELF64 program-header/dynamic-table inspection, before any native code.
+use object::elf;
+use object::endian::LittleEndian as LE;
+use object::read::elf::{Dyn, FileHeader, ProgramHeader};
+
 const SYSTEM_LIBRARIES: &[&str] = &[
     "libc.so.6",
     "libgcc_s.so.1",
@@ -40,11 +43,11 @@ fn number(data: &[u8], offset: u64, size: u64) -> Result<u64, String> {
 }
 
 #[cfg(test)]
-pub(super) fn check(data: &[u8]) -> Result<Vec<String>, String> {
+pub(crate) fn check(data: &[u8]) -> Result<Vec<String>, String> {
     inspect(data, None)
 }
 
-pub(super) fn check_declared(data: &[u8], minimum: &str) -> Result<Vec<String>, String> {
+pub(crate) fn check_declared(data: &[u8], minimum: &str) -> Result<Vec<String>, String> {
     inspect(data, Some(minimum))
 }
 
@@ -131,48 +134,47 @@ fn cpu_notes(data: &[u8]) -> Result<(), String> {
 }
 
 fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
-    if bytes(data, 0, 7)? != b"\x7fELF\x02\x01\x01"
-        || ![0, 3].contains(&number(data, 7, 1)?)
-        || number(data, 16, 2)? != 3
-        || number(data, 18, 2)? != MACHINE
-        || number(data, 20, 4)? != 1
-        || number(data, 52, 2)? != 64
-        || number(data, 54, 2)? != 56
+    let header = elf::FileHeader64::<LE>::parse(data).map_err(|err| err.to_string())?;
+    if !header.is_little_endian()
+        || ![elf::ELFOSABI_NONE, elf::ELFOSABI_LINUX].contains(&header.e_ident().os_abi)
+        || header.e_type(LE) != elf::ET_DYN
+        || u64::from(header.e_machine(LE)) != MACHINE
+        || header.e_version(LE) != u32::from(elf::EV_CURRENT)
+        || header.e_ehsize(LE) != 64
+        || header.e_phentsize(LE) != 56
     {
-        return Err(if MACHINE == 62 {
-            "expected ELF64 little-endian x86_64 shared object".into()
-        } else {
-            "expected ELF64 little-endian aarch64 shared object".into()
-        });
+        return Err(format!(
+            "expected an ELF64 little-endian shared object for {}",
+            crate::loader::TARGET
+        ));
     }
-    let start = number(data, 32, 8)?;
-    let count = number(data, 56, 2)?;
-    if !(1..=256).contains(&count) {
+    if !(1..=256).contains(&header.e_phnum(LE)) {
         return Err("unsupported ELF program-header count".into());
     }
-    bytes(data, start, count * 56)?;
-    let mut loads = Vec::new();
+    let segments = header
+        .program_headers(LE, data)
+        .map_err(|err| err.to_string())?;
     let mut dynamic = None;
-    for index in 0..count {
-        let header = start + index * 56;
-        let kind = number(data, header, 4)?;
-        let offset = number(data, header + 8, 8)?;
-        let address = number(data, header + 16, 8)?;
-        let size = number(data, header + 32, 8)?;
-        bytes(data, offset, size)?;
-        match kind {
-            1 => loads.push((address, offset, size)),
-            2 if dynamic.is_none() => dynamic = Some((offset, size)),
-            2 => return Err("duplicate ELF dynamic segment".into()),
-            3 => return Err("ELF executable interpreter is not a Mod library".into()),
-            4 | 0x6474_e553 => cpu_notes(bytes(data, offset, size)?)?,
+    for segment in segments {
+        let content = segment
+            .data(LE, data)
+            .map_err(|_| "truncated ELF segment")?;
+        match segment.p_type(LE) {
+            elf::PT_DYNAMIC => {
+                if dynamic.is_some() {
+                    return Err("duplicate ELF dynamic segment".into());
+                }
+                if !content.len().is_multiple_of(16) || content.len() > 64 * 1024 {
+                    return Err("invalid ELF dynamic segment size".into());
+                }
+                dynamic = segment.dynamic(LE, data).map_err(|err| err.to_string())?;
+            }
+            elf::PT_INTERP => return Err("ELF executable interpreter is not a Mod library".into()),
+            elf::PT_NOTE | elf::PT_GNU_PROPERTY => cpu_notes(content)?,
             _ => {}
         }
     }
-    let (offset, size) = dynamic.ok_or("missing ELF dynamic segment")?;
-    if !size.is_multiple_of(16) || size > 64 * 1024 {
-        return Err("invalid ELF dynamic segment size".into());
-    }
+    let dynamic = dynamic.ok_or("missing ELF dynamic segment")?;
     let mut needed = Vec::new();
     let mut table = None;
     let mut table_size = None;
@@ -180,9 +182,9 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
     let mut version_table = None;
     let mut version_count = None;
     let mut soname = None;
-    for index in 0..size / 16 {
-        let tag = number(data, offset + index * 16, 8)?;
-        let value = number(data, offset + index * 16 + 8, 8)?;
+    for entry in dynamic {
+        let tag = entry.d_tag(LE);
+        let value = entry.d_val(LE);
         match tag {
             0 => {
                 terminated = true;
@@ -198,10 +200,10 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
                 return Err("duplicate ELF version/SONAME declaration".into());
             }
             5 | 10 => return Err("duplicate ELF string-table declaration".into()),
-            15 | 29 | 0x7fff_fffd | 0x7fff_ffff | 0x6fff_fefb | 0x6fff_fefc => {
-                return Err(
-                    "RPATH/RUNPATH, filters and native audit resolution are unsupported".into(),
-                );
+            15 => return Err("ELF RPATH is forbidden".into()),
+            29 => return Err("ELF RUNPATH is forbidden".into()),
+            0x7fff_fffd | 0x7fff_ffff | 0x6fff_fefb | 0x6fff_fefc => {
+                return Err("ELF filters and native audit resolution are unsupported".into());
             }
             _ => {}
         }
@@ -214,59 +216,48 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
     if size > 4 * 1024 * 1024 {
         return Err("ELF dynamic string table too large".into());
     }
-    let offset = loads
-        .iter()
-        .find_map(|(base, offset, length)| {
-            let relative = address.checked_sub(*base)?;
-            if relative.checked_add(size)? > *length {
-                return None;
-            }
-            offset.checked_add(relative)
-        })
-        .ok_or("ELF string table is not in a file-backed LOAD segment")?;
-    let strings = bytes(data, offset, size)?;
+    let mapped = |address: u64, size: u64| {
+        segments
+            .iter()
+            .filter(|segment| segment.p_type(LE) == elf::PT_LOAD)
+            .find_map(|segment| segment.data_range(LE, data, address, size).ok().flatten())
+            .ok_or("ELF address is not in a file-backed LOAD segment")
+    };
+    let strings = mapped(address, size)?;
     if let Some(soname) = soname {
         let name = string(strings, soname)?;
         if name.is_empty() || name.len() > 128 || name.contains(['/', '\\']) {
             return Err("invalid ELF SONAME".into());
         }
     }
-    let mapped = |address: u64, size: u64| -> Result<u64, String> {
-        loads
-            .iter()
-            .find_map(|(base, offset, length)| {
-                let relative = address.checked_sub(*base)?;
-                if relative.checked_add(size)? > *length {
-                    return None;
-                }
-                offset.checked_add(relative)
-            })
-            .ok_or_else(|| "ELF version requirement is not file-backed".into())
-    };
     match (version_table, version_count) {
         (None, None) => {}
         (Some(mut address), Some(requirement_count)) if (1..=32).contains(&requirement_count) => {
             let actual = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
                 .to_str()
                 .map_err(|_| "glibc identity")?;
-            let actual = version(actual)?;
+            let current = version(actual)?;
+            let baseline = declared.unwrap_or("host");
             let declared = declared.map(version).transpose()?;
             let mut total = 0;
             for index in 0..requirement_count {
-                let entry = mapped(address, 16)?;
-                if number(data, entry, 2)? != 1 {
+                let (entry, _) = object::pod::from_bytes::<elf::Verneed<LE>>(mapped(address, 16)?)
+                    .map_err(|_| "ELF Verneed alignment")?;
+                if entry.vn_version.get(LE) != elf::VER_NEED_CURRENT {
                     return Err("unsupported ELF Verneed version".into());
                 }
-                let count = number(data, entry + 2, 2)?;
-                let dependency = string(strings, number(data, entry + 4, 4)?)?;
+                let count = u64::from(entry.vn_cnt.get(LE));
+                let dependency = string(strings, entry.vn_file.get(LE).into())?;
                 if !SYSTEM_LIBRARIES.contains(&dependency) || !(1..=256).contains(&count) {
-                    return Err("unsupported ELF version dependency/count".into());
+                    return Err(format!(
+                        "unsupported ELF version dependency/count: {dependency}"
+                    ));
                 }
                 total += count;
                 if total > 1024 {
                     return Err("ELF version requirement budget".into());
                 }
-                let relative = number(data, entry + 8, 4)?;
+                let relative = u64::from(entry.vn_aux.get(LE));
                 if relative < 16 {
                     return Err("invalid ELF Vernaux offset".into());
                 }
@@ -274,22 +265,23 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
                     .checked_add(relative)
                     .ok_or("ELF version offset overflow")?;
                 for number_index in 0..count {
-                    let item = mapped(auxiliary, 16)?;
-                    let name = string(strings, number(data, item + 8, 4)?)?;
+                    let (item, _) =
+                        object::pod::from_bytes::<elf::Vernaux<LE>>(mapped(auxiliary, 16)?)
+                            .map_err(|_| "ELF Vernaux alignment")?;
+                    let name = string(strings, item.vna_name.get(LE).into())?;
                     if let Some(requirement) = name.strip_prefix("GLIBC_") {
                         let requirement = version(requirement)?;
-                        if requirement > actual
+                        if requirement > current
                             || declared
                                 .as_ref()
                                 .is_some_and(|minimum| &requirement > minimum)
                         {
-                            return Err(
-                                "ELF GLIBC requirement exceeds the declared or current baseline"
-                                    .into(),
-                            );
+                            return Err(format!(
+                                "ELF requires {name}, declared glibc {baseline}, host glibc {actual}"
+                            ));
                         }
                     }
-                    let next = number(data, item + 12, 4)?;
+                    let next = u64::from(item.vna_next.get(LE));
                     if (number_index + 1 == count && next != 0)
                         || (number_index + 1 < count && next < 16)
                     {
@@ -299,7 +291,7 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
                         .checked_add(next)
                         .ok_or("ELF version offset overflow")?;
                 }
-                let next = number(data, entry + 12, 4)?;
+                let next = u64::from(entry.vn_next.get(LE));
                 if (index + 1 == requirement_count && next != 0)
                     || (index + 1 < requirement_count && next < 16)
                 {

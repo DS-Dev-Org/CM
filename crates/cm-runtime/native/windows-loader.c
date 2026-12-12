@@ -145,6 +145,10 @@ int cm_windows_system_dependencies(const wchar_t *csv) {
 }
 
 CmWindowsPin *cm_windows_pin_copy(const unsigned char *bytes, size_t length, unsigned kind) {
+    return cm_windows_pin_copy_at(bytes, length, kind, NULL);
+}
+
+CmWindowsPin *cm_windows_pin_copy_at(const unsigned char *bytes, size_t length, unsigned kind, const wchar_t *parent) {
     const wchar_t *extensions[] = {L"dll", L"exe", L"jsonl", L"bin"};
     const size_t limits[] = {64 * 1024 * 1024, 128 * 1024 * 1024, 2 * 1024 * 1024, 32 * 1024 * 1024};
     if (!bytes || !length || kind >= 4 || length > limits[kind]) {
@@ -152,9 +156,10 @@ CmWindowsPin *cm_windows_pin_copy(const unsigned char *bytes, size_t length, uns
     }
     wchar_t temp[4096], path[4096], token[33], name[32];
     BYTE random[16];
-    DWORD received = GetEnvironmentVariableW(L"CM_WINDOWS_SNAPSHOT_ROOT", temp, 4096);
+    DWORD received = parent ? 0 : GetEnvironmentVariableW(L"CM_WINDOWS_SNAPSHOT_ROOT", temp, 4096);
     CmWindowsPin *root = NULL;
-    if (received && received < 4096) root = cm_windows_directory_open(temp);
+    if (parent) root = cm_windows_directory_open(parent);
+    else if (received && received < 4096) root = cm_windows_directory_open(temp);
     else if (!received && GetLastError() == ERROR_ENVVAR_NOT_FOUND) root = cm_windows_snapshot_root();
     else { SetLastError(ERROR_INVALID_NAME); return NULL; }
     if (!root) return NULL;

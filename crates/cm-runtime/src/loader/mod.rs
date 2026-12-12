@@ -20,9 +20,7 @@ use std::path::PathBuf;
 use sha2::Digest;
 use sha2::Sha256;
 
-mod dl;
-#[cfg(not(windows))]
-mod elf;
+pub(crate) mod dl;
 #[cfg(windows)]
 pub(crate) use crate::fs::Information;
 use crate::fs::entries;
@@ -33,11 +31,10 @@ pub(crate) use crate::fs::{
     Handle, Identity, Pin as InputPin, hash, identity, open_at, open_directory, read_input,
     try_lock,
 };
-#[cfg(windows)]
-mod pe;
+use dl::native_dependencies;
 #[cfg(test)]
 mod security;
-use crate::manifest::{Binary, Manifest};
+use crate::manifest::Manifest;
 #[cfg(any(windows, test))]
 pub(crate) use dl::snapshot_path;
 pub(crate) use dl::{Snapshot, sealed_named_snapshot};
@@ -350,7 +347,7 @@ pub(crate) struct Candidate {
     pub content_sha256: String,
     pub pins: Vec<InputPin>,
     pub tree: Option<BTreeSet<String>>,
-    files: BTreeMap<String, Vec<u8>>,
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
 }
 
 pub(crate) struct InstallationSnapshot {
@@ -424,24 +421,21 @@ pub(crate) fn index_native_dependencies(
     Ok(needed)
 }
 
-fn native_dependencies(binary: &Binary, bytes: &[u8]) -> Result<Vec<String>, String> {
-    #[cfg(windows)]
-    {
-        #[cfg(target_arch = "aarch64")]
-        const MACHINE: u16 = 0xaa64;
-        #[cfg(target_arch = "x86_64")]
-        const MACHINE: u16 = 0x8664;
-        pe::check(bytes, MACHINE, &binary.entry)
-            .map(|audit| audit.dependencies)
-            .map_err(str::to_owned)
-    }
-    #[cfg(not(windows))]
-    {
-        elf::check_declared(bytes, &binary.glibc_min)
-    }
-}
-
 impl Candidate {
+    pub(crate) fn entry(&self, home: &Path) -> Result<cm_abi::ModEntry, String> {
+        let binary = self
+            .manifest
+            .binary
+            .as_ref()
+            .ok_or("missing native payload")?;
+        if self.manifest.format_version != crate::manifest::FORMAT {
+            return Err("mod.toml: native loading requires format 4 and cm_api".into());
+        }
+        let bytes = &self.files[&binary.path];
+        let dependencies = native_dependencies(binary, bytes)?;
+        dl::load_entry(home, bytes, &dependencies)
+    }
+
     pub(crate) fn snapshot_size(&self) -> usize {
         self.files.values().map(Vec::len).sum()
     }
@@ -456,7 +450,8 @@ impl Candidate {
             if payload.len() as u64 != binary.size || hash(payload) != binary.sha256 {
                 return Err("payload size or SHA-256 mismatch".into());
             }
-            native_dependencies(binary, payload)?;
+            native_dependencies(binary, payload)
+                .map_err(|error| format!("{}: {error}", binary.path))?;
         }
         for resource in &manifest.resources {
             let bytes = self

@@ -80,6 +80,7 @@ pub fn build_test_mod(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     } else {
         let target = tests.parent().unwrap().join("target/cm-test-mods");
         let output = Command::new(env!("CARGO"))
+            .current_dir(manifest.parent().unwrap())
             .args(["build", "--locked", "--lib", "--manifest-path"])
             .arg(manifest)
             .arg("--target-dir")

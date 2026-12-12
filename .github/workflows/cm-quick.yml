@@ -56,6 +56,14 @@ jobs:
           fi
           cargo xtask gen --check --base "$BASE"
       - run: cargo xtask upstream check
+      - name: 测量示例 mod 加载与请求往返
+        run: cargo xtask ci runtime-bench
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-benchmark-linux-x64
+          path: target/runtime-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
 
   abi-layout-windows:
     runs-on: windows-2025

@@ -72,9 +72,11 @@ impl RuntimePlan {
 
 /// Opaque, process-owned inputs. A serialized RuntimePlan cannot construct this.
 pub struct PreparedPlan {
-    home: PathBuf,
+    pub(crate) home: PathBuf,
+    pub(crate) selected: BTreeMap<String, loader::Candidate>,
+    pub(crate) config_bytes: BTreeMap<String, Vec<u8>>,
     inventory: Option<Inventory>,
-    managed: Option<crate::profile::Snapshot>,
+    pub(crate) managed: Option<crate::profile::Snapshot>,
     pins: Vec<(String, InputPin)>,
     config_present: bool,
     trees: Vec<(PathBuf, BTreeSet<String>)>,
@@ -761,7 +763,8 @@ fn prepare_selection(
                 .map(|result| result.map(|owner| (id.clone(), owner)))
         })
         .collect::<Result<BTreeMap<_, _>, LoadError>>()?;
-    let (_, config_identities) = selection.resolve(options, &manifests, managed.is_some())?;
+    let (config_bytes, config_identities) =
+        selection.resolve(options, &manifests, managed.is_some())?;
     let selected: BTreeMap<_, _> = candidates
         .iter()
         .filter(|(id, _)| enabled.contains(*id))
@@ -805,7 +808,10 @@ fn prepare_selection(
             error
         })?;
     }
+    candidates.retain(|id, _| enabled.contains(id));
     Ok(PreparedPlan {
+        selected: candidates,
+        config_bytes,
         home: home.into(),
         inventory,
         managed,

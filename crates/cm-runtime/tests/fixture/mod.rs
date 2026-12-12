@@ -1,0 +1,138 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+//! 在私有目录中构造可被宿主正常发现的 .cmod 夹具。
+use cm_runtime::{config, host, pack_cmod, runtime::Hub};
+use cm_test_support::{TempHome, build_test_mod};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub struct Package {
+    _root: TempHome,
+    pub home: PathBuf,
+    pub archive: PathBuf,
+}
+
+pub fn fixture(mode: &str, reentrant: bool) -> Package {
+    let root = TempHome::new().unwrap();
+    let mut parent = root.path().to_path_buf();
+    if cfg!(windows) {
+        let canonical = std::fs::canonicalize(&parent).unwrap();
+        let path = canonical.to_str().unwrap();
+        parent = Path::new(path.strip_prefix(r"\\?\").unwrap_or(path)).to_owned();
+    }
+    let home = parent.join("cm");
+    cm_runtime::runtime::create_home(&home).unwrap();
+    let source = parent.join("source");
+    std::fs::create_dir(&source).unwrap();
+    let path = build_test_mod("example-tool").unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    std::fs::write(source.join(name), &bytes).unwrap();
+    let (target, cpu, system) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => (
+            "x86_64-pc-windows-msvc",
+            "x86-64",
+            "windows_min = '10.0.19041'",
+        ),
+        ("windows", "aarch64") => (
+            "aarch64-pc-windows-msvc",
+            "armv8-a",
+            "windows_min = '10.0.19041'",
+        ),
+        ("linux", "x86_64") => ("x86_64-unknown-linux-gnu", "x86-64", "glibc_min = '2.17'"),
+        ("linux", "aarch64") => ("aarch64-unknown-linux-gnu", "armv8-a", "glibc_min = '2.17'"),
+        _ => unreachable!(),
+    };
+    #[cfg(target_os = "linux")]
+    let system = {
+        let _ = system;
+        let actual = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
+            .to_str()
+            .unwrap();
+        format!("glibc_min = '{actual}'")
+    };
+    let api = if mode == "wrong-abi" { "^99.0" } else { "^1.0" };
+    std::fs::write(source.join("mode.txt"), mode).unwrap();
+    let manifest = format!(
+        r#"
+format_version = 4
+id = "example"
+version = "1.0.0"
+kind = "sdk"
+cm_api = "{api}"
+reentrant = {reentrant}
+[binary]
+path = "{name}"
+size = {}
+sha256 = "{:x}"
+target = "{target}"
+cpu = "{cpu}"
+entry = "cm_mod_entry"
+{system}
+[compat]
+abi_major = 1
+abi_minor_min = 0
+abi_minor_max = 0
+host_api_min = "0.0.0"
+required_capabilities = ["runtime.tool.v1"]
+[[contributions]]
+id = "echo"
+kind = "tool"
+resource = "example__echo"
+capability = "runtime.tool.v1"
+[[resources]]
+path = "mode.txt"
+size = {}
+sha256 = "{:x}"
+[provenance]
+repository = "https://example.org/test"
+revision = "{}"
+license = "MIT"
+release_notes = "Example fixture"
+"#,
+        bytes.len(),
+        Sha256::digest(&bytes),
+        mode.len(),
+        Sha256::digest(mode.as_bytes()),
+        "e".repeat(40)
+    );
+    std::fs::write(source.join("mod.toml"), manifest).unwrap();
+    let (name, bytes) =
+        pack_cmod(&source).unwrap_or_else(|error| panic!("packing fixture: {}", error.message));
+    assert!(name.starts_with("example-1.0.0-") && !name.ends_with("-any.cmod"));
+    let archive = home.join("mods").join(name);
+    std::fs::write(&archive, bytes).unwrap();
+    host::bind_launch("0.1.0", "0.175.0").unwrap();
+    Package {
+        _root: root,
+        home,
+        archive,
+    }
+}
+
+pub async fn load(package: &Package) -> Result<Hub, cm_runtime::LoadError> {
+    Hub::load(&package.home, &config::Options::default())
+        .await
+        .inspect_err(|error| eprintln!("{}", error.message))
+}
+
+pub const WAIT: Duration = Duration::from_secs(4);
+
+pub fn clean_child() -> std::process::Command {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    for name in [
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd.env("CM_TEST_NATIVE_CHILD", "1");
+    cmd
+}

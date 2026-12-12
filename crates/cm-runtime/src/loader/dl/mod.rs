@@ -4,9 +4,39 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 #[cfg(not(windows))]
+pub(crate) mod elf;
+#[cfg(not(windows))]
 mod linux;
 #[cfg(windows)]
+mod pe;
+#[cfg(windows)]
 mod windows;
+
+#[cfg(not(windows))]
+pub(crate) use linux::{encode_path, load_entry};
+#[cfg(windows)]
+pub(crate) use windows::{encode_path, load_entry};
+
+#[cfg(not(windows))]
+pub(super) fn native_dependencies(
+    binary: &crate::manifest::Binary,
+    bytes: &[u8],
+) -> Result<Vec<String>, String> {
+    elf::check_declared(bytes, &binary.glibc_min)
+}
+
+#[cfg(windows)]
+pub(super) fn native_dependencies(
+    binary: &crate::manifest::Binary,
+    bytes: &[u8],
+) -> Result<Vec<String>, String> {
+    let machine = if cfg!(target_arch = "aarch64") {
+        0xaa64
+    } else {
+        0x8664
+    };
+    pe::check(bytes, machine, &binary.entry).map(|audit| audit.dependencies)
+}
 
 #[cfg(all(not(windows), test))]
 pub(crate) use linux::snapshot_path;

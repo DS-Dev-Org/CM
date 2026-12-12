@@ -3,5 +3,19 @@
 version = 4
 
 [[package]]
+name = "codex-modloader"
+version = "0.1.0"
+dependencies = [
+ "codex-modloader-abi",
+]
+
+[[package]]
+name = "codex-modloader-abi"
+version = "0.1.0"
+
+[[package]]
 name = "example-tool"
 version = "0.1.0"
+dependencies = [
+ "codex-modloader",
+]

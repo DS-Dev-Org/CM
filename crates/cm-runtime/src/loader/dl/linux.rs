@@ -5,10 +5,8 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-#[cfg(test)]
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
-#[cfg(test)]
 use std::path::PathBuf;
 
 use crate::fs::hash;
@@ -51,7 +49,27 @@ pub(crate) fn sealed_named_snapshot(
     Ok(snapshot)
 }
 
-#[cfg(test)]
 pub(crate) fn snapshot_path(snapshot: &File) -> PathBuf {
     format!("/proc/self/fd/{}", snapshot.as_raw_fd()).into()
+}
+
+pub(crate) fn load_entry(
+    _home: &std::path::Path,
+    bytes: &[u8],
+    _dependencies: &[String],
+) -> Result<cm_abi::ModEntry, String> {
+    use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
+    let snapshot = sealed_named_snapshot(bytes, c"cm-mod-payload")?;
+    let library = unsafe { Library::open(Some(snapshot_path(&snapshot)), RTLD_LOCAL | RTLD_NOW) }
+        .map_err(|err| err.to_string())?;
+    // glibc 缓存 dlopen 的路径，实例退役后也必须保留 fd 与映射。
+    let (library, _) = Box::leak(Box::new((library, snapshot)));
+    unsafe { library.get::<cm_abi::ModEntry>(b"cm_mod_entry\0") }
+        .map(|entry| *entry)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn encode_path(path: &std::path::Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().to_vec()
 }

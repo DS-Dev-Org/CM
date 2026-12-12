@@ -113,12 +113,12 @@ fn overlap<T: Ord>(left: &Range<T>, right: &Range<T>) -> bool {
 
 /// Validate native DLL metadata before any system loader or constructor runs.
 /// This function does not establish retained-byte or resolved-module identity.
-pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, &'static str> {
+pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, String> {
     if bytes.len() > MAX_FILE
         || !matches!(machine, 0x8664 | 0xaa64)
         || !crate::manifest::valid_entry_name(required_entry)
     {
-        return Err("PE input policy");
+        return Err("PE input policy".into());
     }
     let file = PeFile64::parse(bytes).map_err(|_| "PE headers")?;
     let header = file.nt_headers();
@@ -131,7 +131,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
     let headers = optional.size_of_headers();
     let image_size = optional.size_of_image();
     if coff.machine.get(LE) != machine || coff.characteristics.get(LE) & 0x2002 != 0x2002 {
-        return Err("PE native DLL required");
+        return Err("PE native DLL required".into());
     }
     if !(1..=96).contains(&count)
         || nt_offset < 64
@@ -154,7 +154,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
         || !optional.image_base().is_multiple_of(65536)
         || optional.dll_characteristics() & 0x0140 != 0x0140
     {
-        return Err("PE header bounds or protections");
+        return Err("PE header bounds or protections".into());
     }
     let mut image = Image {
         bytes,
@@ -196,21 +196,21 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                         && overlap(&old.raw, &candidate.raw))
             })
         {
-            return Err("PE section bounds, overlap or protections");
+            return Err("PE section bounds, overlap or protections".into());
         }
         image.sections.push(candidate);
     }
     if optional.address_of_entry_point() != 0
         && !image.executable(optional.address_of_entry_point())
     {
-        return Err("PE DLL entry RVA");
+        return Err("PE DLL entry RVA".into());
     }
     let mut directories = [(0u32, 0u32); 16];
     for (index, directory) in file.data_directories().enumerate() {
         let rva = directory.virtual_address.get(LE);
         let size = directory.size.get(LE);
         if (rva == 0) != (size == 0) {
-            return Err("PE directory pair");
+            return Err("PE directory pair".into());
         }
         directories[index] = (rva, size);
         if size != 0 {
@@ -225,7 +225,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                         .iter()
                         .any(|section| overlap(&section.raw, &(rva as usize..end as usize)))
                 {
-                    return Err("PE certificate range");
+                    return Err("PE certificate range".into());
                 }
             } else {
                 image.data(rva, size)?;
@@ -237,7 +237,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
         .iter()
         .any(|index| directories[*index] != (0, 0))
     {
-        return Err("PE unsupported bound, delay, managed or reserved directory");
+        return Err("PE unsupported bound, delay, managed or reserved directory".into());
     }
     let mut audit = Audit {
         dependencies: Vec::new(),
@@ -248,7 +248,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
     let (import_rva, import_size) = directories[1];
     let (iat_rva, iat_size) = directories[12];
     if (import_rva == 0) != (iat_rva == 0) {
-        return Err("PE import and IAT pair");
+        return Err("PE import and IAT pair".into());
     }
     if import_rva != 0 {
         if !(40..=33 * 20).contains(&import_size)
@@ -256,7 +256,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
             || iat_size > (MAX_IMPORTS as u32 + 32) * 8
             || !iat_size.is_multiple_of(8)
         {
-            return Err("PE import table bounds");
+            return Err("PE import table bounds".into());
         }
         let table = file
             .import_table()
@@ -269,7 +269,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
             let Some(descriptor) = descriptors.next().map_err(|_| "PE import descriptor")? else {
                 let tail = image.data(import_rva + index * 20, import_size - index * 20)?;
                 if tail.iter().any(|byte| *byte != 0) {
-                    return Err("PE data after null import");
+                    return Err("PE data after null import".into());
                 }
                 terminated = true;
                 break;
@@ -278,7 +278,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                 || descriptor.time_date_stamp.get(LE) != 0
                 || !matches!(descriptor.forwarder_chain.get(LE), 0 | u32::MAX)
             {
-                return Err("PE bound import or dependency count");
+                return Err("PE bound import or dependency count".into());
             }
             let name = image.string(descriptor.name.get(LE), 128)?;
             if table
@@ -286,13 +286,15 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                 .map_err(|_| "PE import name")?
                 != name
             {
-                return Err("PE import name mismatch");
+                return Err("PE import name mismatch".into());
             }
             let name = std::str::from_utf8(name)
                 .map_err(|_| "PE DLL name")?
                 .to_ascii_lowercase();
             if !SYSTEM_DLLS.contains(&name.as_str()) || audit.dependencies.contains(&name) {
-                return Err("PE dependency is not a unique permitted system DLL");
+                return Err(format!(
+                    "PE dependency is not a unique permitted system DLL: {name}"
+                ));
             }
             let iat = descriptor.first_thunk.get(LE);
             let lookup = match descriptor.original_first_thunk.get(LE) {
@@ -300,7 +302,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                 value => value,
             };
             if lookup == 0 || !lookup.is_multiple_of(8) || !iat.is_multiple_of(8) {
-                return Err("PE import thunk alignment");
+                return Err("PE import thunk alignment".into());
             }
             let thunks = table.thunks(lookup).map_err(|_| "PE import thunks")?;
             let mut thunk_end = None;
@@ -324,28 +326,28 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                     .get::<object::pe::ImageNtHeaders64>(index)
                     .map_err(|_| "PE thunk")?;
                 if raw != thunk.raw() || actual != raw {
-                    return Err("PE bound or inconsistent IAT");
+                    return Err("PE bound or inconsistent IAT".into());
                 }
                 if raw == 0 {
                     thunk_end = Some(slot + 8);
                     break;
                 }
                 if audit.imports == MAX_IMPORTS {
-                    return Err("PE import count");
+                    return Err("PE import count".into());
                 }
                 if thunk.is_ordinal() {
                     if raw & 0x7fff_ffff_ffff_0000 != 0 || thunk.ordinal() == 0 {
-                        return Err("PE ordinal import encoding");
+                        return Err("PE ordinal import encoding".into());
                     }
                     audit.ordinal_imports += 1;
                 } else {
                     if raw > 0x7fff_ffff {
-                        return Err("PE named import RVA");
+                        return Err("PE named import RVA".into());
                     }
                     image.data(raw as u32, 2)?;
                     let name = image.string(raw as u32 + 2, 512)?;
                     if table.hint_name(raw as u32).map_err(|_| "PE hint/name")?.1 != name {
-                        return Err("PE named import mismatch");
+                        return Err("PE named import mismatch".into());
                     }
                 }
                 audit.imports += 1;
@@ -356,13 +358,13 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                 || u64::from(end) > u64::from(iat_rva) + u64::from(iat_size)
                 || iat_ranges.iter().any(|old| overlap(old, &range))
             {
-                return Err("PE IAT range or overlap");
+                return Err("PE IAT range or overlap".into());
             }
             iat_ranges.push(range);
             audit.dependencies.push(name);
         }
         if !terminated {
-            return Err("PE missing null import descriptor");
+            return Err("PE missing null import descriptor".into());
         }
     }
     let exports = file
@@ -381,7 +383,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
             .checked_add(exports.addresses().len() as u32)
             .is_none()
     {
-        return Err("PE export counts");
+        return Err("PE export counts".into());
     }
     image.string(directory.name.get(LE), 128)?;
     for address in exports.addresses() {
@@ -393,7 +395,7 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                     .iter()
                     .any(|section| section.memory.contains(&address)))
         {
-            return Err("PE forwarded or unmapped export");
+            return Err("PE forwarded or unmapped export".into());
         }
     }
     let mut previous: &[u8] = &[];
@@ -405,24 +407,24 @@ pub fn check(bytes: &[u8], machine: u16, required_entry: &str) -> Result<Audit, 
                 .map_err(|_| "PE export name")?
                 != name
         {
-            return Err("PE unsorted or invalid export name");
+            return Err("PE unsorted or invalid export name".into());
         }
         previous = name;
         let address = exports
             .address_by_index(u32::from(ordinal))
             .map_err(|_| "PE export ordinal")?;
         if address == 0 {
-            return Err("PE null named export");
+            return Err("PE null named export".into());
         }
         if name == required_entry.as_bytes() {
             if !image.executable(address) {
-                return Err("PE entry is not executable");
+                return Err("PE entry is not executable".into());
             }
             audit.entry_rva = address;
         }
     }
     if audit.entry_rva == 0 {
-        return Err("PE missing required entry");
+        return Err("PE missing required entry".into());
     }
     audit.dependencies.sort();
     Ok(audit)

@@ -481,6 +481,15 @@ pub(crate) struct Guard {
 }
 
 impl Guard {
+    pub(crate) fn state_dir(&self, view: &View, id: &str) -> Result<Option<PathBuf>> {
+        let Some(owner) = view.owners.get(id) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            owner_directory(&self.store.tree(view)?, id, owner)?.path,
+        ))
+    }
+
     pub(crate) fn revalidate(&self) -> Result<()> {
         self.store.revalidate()?;
         for pin in &self.pins {
@@ -1162,7 +1171,6 @@ pub(crate) fn reconcile(
     Ok(())
 }
 
-#[expect(dead_code, reason = "运行时状态租约在 M1 恢复接线")]
 pub(crate) fn acquire_runtime(
     home: &Path,
     snapshot: Option<&Snapshot>,

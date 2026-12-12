@@ -1,0 +1,308 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+//! 实例、Thread、Turn 和 Request 共用一套调度与取消机制。
+mod native;
+mod worker;
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Weak};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use cm_abi::{Event, Status};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::oneshot;
+
+use crate::{LoadError, config, fs::Directory, loader, mod_lock, plan, profile, state};
+use worker::Instance;
+
+static WORKERS: LazyLock<Runtime> = LazyLock::new(|| {
+    Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_name("cm-worker")
+        .enable_time()
+        .build()
+        .expect("create CM worker pool")
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchError {
+    Cancelled,
+    Timeout,
+    Busy,
+    UnknownTarget,
+    InvalidReply,
+    Mod(Status),
+}
+
+pub type Response = Result<Vec<u8>, DispatchError>;
+
+/// 一次请求的异步结果。丢弃接收端会取消仍在进行的请求。
+pub struct Request {
+    instance: Weak<Instance>,
+    handle: u64,
+    reply: oneshot::Receiver<Response>,
+}
+
+impl Request {
+    pub fn cancel(&self) {
+        if let Some(instance) = self.instance.upgrade() {
+            instance.finish(self.handle, Err(DispatchError::Cancelled));
+        }
+    }
+}
+
+impl Future for Request {
+    type Output = Response;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
+        Pin::new(&mut self.reply)
+            .poll(cx)
+            .map(|reply| reply.unwrap_or(Err(DispatchError::Cancelled)))
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+type Instances = BTreeMap<String, Arc<Instance>>;
+
+/// 创建供 .cmod 本地加载使用的私有目录。
+pub fn create_home(home: &Path) -> Result<(), LoadError> {
+    let private = |err: String| LoadError::input("private_directory", "", &err);
+    Directory::create_home(home)
+        .map_err(private)?
+        .child("mods")
+        .map_err(private)?;
+    Ok(())
+}
+
+pub struct Hub {
+    instances: Arc<Instances>,
+}
+
+#[derive(Clone)]
+struct Scope {
+    thread: Arc<AtomicBool>,
+    turn: Arc<AtomicBool>,
+}
+
+impl Scope {
+    fn closed(&self) -> bool {
+        self.thread.load(Ordering::Acquire) || self.turn.load(Ordering::Acquire)
+    }
+}
+
+pub struct Thread {
+    instances: Weak<Instances>,
+    closed: Arc<AtomicBool>,
+}
+
+pub struct Turn {
+    instances: Weak<Instances>,
+    scope: Scope,
+}
+
+fn cancel_scope(instances: &Weak<Instances>, closed: &AtomicBool) {
+    if !closed.swap(true, Ordering::AcqRel)
+        && let Some(instances) = instances.upgrade()
+    {
+        for instance in instances.values() {
+            instance.cancel_closed();
+        }
+    }
+}
+
+impl Thread {
+    pub fn turn(&self) -> Turn {
+        Turn {
+            instances: self.instances.clone(),
+            scope: Scope {
+                thread: self.closed.clone(),
+                turn: Arc::new(AtomicBool::new(false)),
+            },
+        }
+    }
+
+    pub fn cancel(&self) {
+        cancel_scope(&self.instances, &self.closed);
+    }
+}
+
+impl Drop for Thread {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl Turn {
+    /// 将请求送到已声明的贡献。调用方可以继续处理输入，在需要结果时再 await。
+    pub fn dispatch(
+        &self,
+        owner: &str,
+        contribution: &str,
+        data: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Request, DispatchError> {
+        let instances = self.instances.upgrade().ok_or(DispatchError::Cancelled)?;
+        let instance = instances.get(owner).ok_or(DispatchError::UnknownTarget)?;
+        if !instance.targets.contains(contribution) {
+            return Err(DispatchError::UnknownTarget);
+        }
+        instance.submit(
+            Some(self.scope.clone()),
+            Event::Service,
+            format!("{owner}/{contribution}"),
+            data,
+            timeout,
+        )
+    }
+
+    pub fn cancel(&self) {
+        cancel_scope(&self.instances, &self.scope.turn);
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+impl Hub {
+    /// 先完成整组静态检查，然后在 worker 上装载实例。
+    pub async fn load(home: &Path, options: &config::Options) -> Result<Self, LoadError> {
+        let home = home.to_path_buf();
+        let options = options.clone();
+        let mut prepared = WORKERS
+            .spawn_blocking(move || {
+                profile::validate_environment(&home)?;
+                let prepared = plan::prepare_options(&home, &options)?;
+                validate_load(&prepared)?;
+                Ok::<_, LoadError>(prepared)
+            })
+            .await
+            .map_err(worker_error)??;
+        let state = state::acquire_runtime(
+            &prepared.home,
+            prepared.managed.as_ref(),
+            prepared.state_contracts(),
+            &prepared.plan().initialization_order,
+        )?
+        .map(Arc::new);
+        let mut hub = Hub {
+            instances: Arc::new(BTreeMap::new()),
+        };
+        for id in prepared.plan().initialization_order.clone() {
+            let candidate = prepared.selected.remove(&id).expect("selected mod");
+            let Some(binary) = &candidate.manifest.binary else {
+                continue;
+            };
+            let path = binary.path.clone();
+            let state_dir = match (
+                &state,
+                prepared
+                    .managed
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.generation.state.as_ref()),
+            ) {
+                (Some(lease), Some(view)) if prepared.state_contracts().contains_key(&id) => {
+                    lease.state_dir(view, &id)?
+                }
+                _ => None,
+            };
+            let config = prepared.config_bytes.remove(&id).unwrap_or_default();
+            let home = prepared.home.clone();
+            let lease = state.clone();
+            let instance = WORKERS
+                .spawn_blocking(move || {
+                    native::initialize(&home, candidate, &config, state_dir.as_deref(), lease)
+                })
+                .await
+                .map_err(worker_error)?
+                .map_err(|mut err| {
+                    err.resource = Some(path);
+                    err.already_native_executed |= !hub.instances.is_empty();
+                    err
+                })?;
+            if instance.has_load() {
+                instance.lifecycle(Event::Load).await.map_err(|error| {
+                    LoadError::new("on_load", true, &format!("on_load: {error:?}")).owner(&id, None)
+                })?;
+            }
+            Arc::get_mut(&mut hub.instances)
+                .expect("private during initialization")
+                .insert(id, instance);
+        }
+        Ok(hub)
+    }
+
+    pub fn thread(&self) -> Thread {
+        Thread {
+            instances: Arc::downgrade(&self.instances),
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+fn worker_error(error: tokio::task::JoinError) -> LoadError {
+    LoadError::new("runtime", false, &error.to_string())
+}
+
+fn validate_load(prepared: &plan::PreparedPlan) -> Result<(), LoadError> {
+    if !prepared.selected.is_empty() {
+        let private = |err: String| LoadError::input("private_directory", "", &err);
+        Directory::open(&prepared.home).map_err(private)?;
+        if prepared.managed.is_none() {
+            Directory::open(&prepared.home.join("mods")).map_err(private)?;
+        } else {
+            for module in prepared.selected.values() {
+                Directory::open(&profile::object_path(
+                    &prepared.home,
+                    &module.content_sha256,
+                ))
+                .map_err(private)?;
+            }
+        }
+        for (id, module) in &prepared.selected {
+            if module.manifest.format_version != crate::manifest::FORMAT {
+                return Err(LoadError::input(
+                    "abi",
+                    id,
+                    "mod.toml: native loading requires format 4 and cm_api",
+                ));
+            }
+        }
+    }
+    if let Some(snapshot) = &prepared.managed {
+        if loader::hash(&mod_lock::canonical(prepared.plan())) != snapshot.generation.lock_sha256 {
+            return Err(LoadError::input(
+                "mod_lock",
+                "",
+                "managed generation lock is stale",
+            ));
+        }
+    } else if mod_lock::present(&prepared.home)? {
+        mod_lock::check(&prepared.home, prepared.plan())?;
+    }
+    prepared.revalidate()
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        for instance in self.instances.values() {
+            instance.shutdown();
+        }
+    }
+}

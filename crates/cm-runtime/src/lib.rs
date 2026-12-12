@@ -24,6 +24,7 @@ pub mod index;
 mod loader;
 mod manifest;
 pub mod plan;
+pub mod runtime;
 pub mod state;
 pub mod store;
 mod trust;

@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Output};
 
+mod benchmark;
 mod build;
 mod cache;
 mod plan;
@@ -169,6 +170,7 @@ fn capture(command: &mut Command) -> Result<Output> {
 pub(crate) fn run(root: &Path, args: &[String]) -> Result {
     match args {
         [action] if action == "fuzz" => fuzz(root),
+        [action] if action == "runtime-bench" => benchmark::run(root),
         [action, base] if action == "host-required" => {
             let changed = capture(command(root, "git").args([
                 "diff",

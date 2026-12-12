@@ -16,6 +16,12 @@ use libloading::os::windows::Library;
 
 unsafe extern "C" {
     fn cm_windows_pin_copy(bytes: *const u8, length: usize, kind: u32) -> *mut c_void;
+    fn cm_windows_pin_copy_at(
+        bytes: *const u8,
+        length: usize,
+        kind: u32,
+        parent: *const u16,
+    ) -> *mut c_void;
     fn cm_windows_pin_free(pin: *mut c_void);
     fn cm_windows_pin_path(pin: *const c_void) -> *const u16;
     fn cm_windows_pin_load(pin: *const c_void, dependencies: *const u16) -> *mut c_void;
@@ -65,19 +71,46 @@ impl Snapshot {
         &self.path
     }
 
-    #[expect(dead_code, reason = "M1 接入原生模块加载")]
     pub(crate) fn load(self, needed: &[String]) -> Result<&'static Library, String> {
         let dependencies = wide(OsStr::new(&needed.join(",")))?;
         // Constructors can publish pointers even if loading or negotiation fails.
-        // The Windows entry supervisor discards its owned stage after the child exits.
-        let pinned = Box::leak(Box::new(self));
-        let module = unsafe { cm_windows_pin_load(pinned.pin.as_ptr(), dependencies.as_ptr()) };
+        let module = unsafe { cm_windows_pin_load(self.pin.as_ptr(), dependencies.as_ptr()) };
         if module.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
         let library = unsafe { Library::from_raw(module as _) };
-        Ok(Box::leak(Box::new(library)))
+        Ok(&Box::leak(Box::new((library, self))).0)
     }
+}
+
+pub(crate) fn load_entry(
+    home: &Path,
+    bytes: &[u8],
+    dependencies: &[String],
+) -> Result<cm_abi::ModEntry, String> {
+    let staging = crate::fs::Directory::open(home)?.child("snapshots")?;
+    let expected = crate::fs::identity(&staging.file)?;
+    let path = staging.path.clone();
+    let parent = wide(path.as_os_str())?;
+    drop(staging);
+    let snapshot = Snapshot::take(unsafe {
+        cm_windows_pin_copy_at(bytes.as_ptr(), bytes.len(), 0, parent.as_ptr())
+    })
+    .map_err(|error| format!("Windows snapshot: {error}"))?;
+    if crate::fs::identity(&crate::fs::Directory::open(&path)?.file)? != expected {
+        return Err("snapshot directory identity changed".into());
+    }
+    let library = snapshot.load(dependencies)?;
+    unsafe { library.get::<cm_abi::ModEntry>(b"cm_mod_entry\0") }
+        .map(|entry| *entry)
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) fn encode_path(path: &Path) -> Vec<u8> {
+    path.as_os_str()
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect()
 }
 
 impl Drop for Snapshot {

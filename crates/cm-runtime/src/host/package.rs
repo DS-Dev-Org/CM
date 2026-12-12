@@ -142,7 +142,7 @@ fn validate(allow_development: bool) -> Result<(), LoadError> {
     validate_at(&executable, allow_development)
 }
 
-fn validate_at(executable: &Path, allow_development: bool) -> Result<(), LoadError> {
+pub(crate) fn validate_at(executable: &Path, allow_development: bool) -> Result<(), LoadError> {
     let result = (|| -> Result<(), String> {
         let root = executable
             .parent()
@@ -162,7 +162,7 @@ fn validate_at(executable: &Path, allow_development: bool) -> Result<(), LoadErr
         }
         let mut bytes = Vec::new();
         fs::File::open(root.join("cm-runtime-files.json"))
-            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("cm-runtime-files.json: {error}"))?
             .take(4 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
