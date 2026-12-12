@@ -37,6 +37,74 @@ async fn echo(turn: &Turn, data: &[u8]) -> Result<Vec<u8>, DispatchError> {
 }
 
 #[test]
+fn composition_resolves_order_conflicts_cycles_and_disabled_mods() {
+    if !child("composition_resolves_order_conflicts_cycles_and_disabled_mods") {
+        return;
+    }
+    run(async {
+        let package = fixture("normal", false);
+        let source = package.home.parent().unwrap().join("data");
+        std::fs::create_dir(&source).unwrap();
+        let install = |id: &str, declaration: &str| {
+            let manifest = format!(
+                r#"format_version = 4
+id = "{id}"
+version = "1.0.0"
+kind = "sdk"
+cm_api = "^1.0"
+{declaration}
+[compat]
+abi_major = 1
+abi_minor_min = 0
+abi_minor_max = 0
+host_api_min = "0.0.0"
+required_capabilities = []
+[provenance]
+repository = "https://example.org/test"
+revision = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+license = "MIT"
+release_notes = "Composition test"
+"#
+            );
+            std::fs::write(source.join("mod.toml"), manifest).unwrap();
+            let (name, data) = cm_runtime::pack_cmod(&source).unwrap();
+            std::fs::write(package.home.join("mods").join(name), data).unwrap();
+        };
+        install("alpha", "dependencies = [{id='example',version='^1'}]");
+        let plan = cm_runtime::plan::prepare(&package.home).unwrap();
+        assert_eq!(plan.plan().initialization_order, ["example", "alpha"]);
+        let hub = load(&package).await.unwrap();
+        let thread = hub.thread();
+        assert_eq!(echo(&thread.turn(), b"ready").await.unwrap(), b"ready");
+        drop(hub);
+
+        install("alpha", "conflicts = ['example']");
+        let conflict = load(&package).await.err().expect("conflict");
+        assert_eq!(conflict.code, "declared_conflict");
+        assert!(!conflict.already_native_executed);
+        install("alpha", "dependencies = [{id='beta',version='^1'}]");
+        install("beta", "dependencies = [{id='alpha',version='^1'}]");
+        let cycle = load(&package).await.err().expect("cycle");
+        assert_eq!(cycle.code, "dependency_cycle");
+        assert!(!cycle.already_native_executed);
+        assert!(cycle.to_string().contains("alpha") && cycle.to_string().contains("beta"));
+
+        let selection = package.home.join("cm-runtime.toml");
+        std::fs::write(&selection, "format_version = 2\nenabled = ['example']\n").unwrap();
+        let active = load(&package).await.unwrap();
+        let thread = active.thread();
+        assert_eq!(echo(&thread.turn(), b"active").await.unwrap(), b"active");
+        std::fs::write(selection, "format_version = 2\nenabled = []\n").unwrap();
+        let empty = load(&package).await.unwrap();
+        let thread = empty.thread();
+        assert_eq!(
+            echo(&thread.turn(), b"off").await,
+            Err(DispatchError::UnknownTarget)
+        );
+    });
+}
+
+#[test]
 fn native_dispatch_and_first_completion() {
     if !child("native_dispatch_and_first_completion") {
         return;

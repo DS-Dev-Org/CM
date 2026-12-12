@@ -42,4 +42,3 @@ path = "fuzz_targets/elf.rs"
 test = false
 doc = false
 bench = false
-
