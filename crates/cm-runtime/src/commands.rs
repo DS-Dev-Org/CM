@@ -4,12 +4,14 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! One immutable metadata graph; no native entry is needed to inspect commands.
-use crate::{LoadError, config, loader, manifest, runtime_plan};
+use crate::manifest::{Kind, Manifest};
+use crate::{LoadError, config, runtime_plan};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Section {
     Cli,
@@ -17,6 +19,7 @@ pub enum Section {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Input {
     None,
@@ -25,6 +28,7 @@ pub enum Input {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Declaration {
     pub id: String,
@@ -36,6 +40,7 @@ pub struct Declaration {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {
     pub version: u32,
@@ -68,16 +73,11 @@ pub(crate) fn valid_name(owner: &str, name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
 }
 
-pub(crate) fn validate_manifest(manifest: &manifest::BinaryManifest) -> Result<(), String> {
+pub(crate) fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
     let commands: Vec<_> = manifest
         .contributions
         .iter()
-        .filter(|item| {
-            matches!(
-                item.kind,
-                loader::Kind::CliCommand | loader::Kind::TuiCommand
-            )
-        })
+        .filter(|item| matches!(item.kind, Kind::CliCommand | Kind::TuiCommand))
         .collect();
     let Some(metadata) = &manifest.commands else {
         return if commands.is_empty() {
@@ -98,8 +98,8 @@ pub(crate) fn validate_manifest(manifest: &manifest::BinaryManifest) -> Result<(
     let mut routes = BTreeSet::new();
     for entry in &metadata.entries {
         let kind = match entry.section {
-            Section::Cli => loader::Kind::CliCommand,
-            Section::Tui => loader::Kind::TuiCommand,
+            Section::Cli => Kind::CliCommand,
+            Section::Tui => Kind::TuiCommand,
         };
         if !valid_name(&manifest.id, &entry.name)
             || entry.help.is_empty()

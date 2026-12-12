@@ -26,7 +26,8 @@ use crate::config::Options;
 use crate::fs::{
     Handle as File, Inode, MetadataStamp, Pin as SharedPin, PrivateMetadata as Metadata,
 };
-use crate::loader::{self, Manifest};
+use crate::loader;
+use crate::manifest::Manifest;
 use crate::package::ManagedHost;
 use crate::profile::{self, Directory, Generation, Snapshot, Transaction};
 
@@ -96,20 +97,17 @@ impl Owner {
 
 pub(crate) fn declaration(manifest: &Manifest, object: &str) -> Result<Option<Owner>> {
     if !manifest
+        .compat
         .required_capabilities
         .iter()
         .any(|cap| cap == CAPABILITY)
     {
         return Ok(None);
     }
-    let state = manifest
-        .binary_manifest
-        .as_ref()
-        .and_then(|m| m.state.as_ref());
-    let Some(state) = state else {
+    let Some(state) = &manifest.state else {
         return Err(failure(
             "state_compatibility",
-            "file state requires a format 3 declaration",
+            "file state requires an owned state declaration",
         ));
     };
     let owner = Owner {

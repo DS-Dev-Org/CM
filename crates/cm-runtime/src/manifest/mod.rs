@@ -3,19 +3,19 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-//! format 3 包的声明与验证。
+//! mod.toml 的声明与验证。
 use serde::Deserialize;
 use serde::Serialize;
 
 use crate::config::Contract;
 use crate::loader;
-use crate::loader::Contribution;
-use crate::loader::Dependency;
-use crate::loader::Manifest;
-use crate::loader::Resource;
 use crate::runtime_plan::HostIdentity;
 
+const LEGACY_FORMAT: u32 = 3;
+pub(crate) const FORMAT: u32 = 4;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ModKind {
     Sdk,
@@ -23,6 +23,7 @@ pub(crate) enum ModKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Binary {
     pub path: String,
@@ -38,6 +39,16 @@ pub(crate) struct Binary {
 }
 
 impl Binary {
+    pub(crate) fn platform(&self) -> Option<&'static str> {
+        match self.target.as_str() {
+            "x86_64-unknown-linux-gnu" => Some("linux-x64"),
+            "aarch64-unknown-linux-gnu" => Some("linux-arm64"),
+            "x86_64-pc-windows-msvc" => Some("windows-x64"),
+            "aarch64-pc-windows-msvc" => Some("windows-arm64"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn valid_platform(&self) -> bool {
         let cpu = match self.target.as_str() {
             "x86_64-unknown-linux-gnu" | "x86_64-pc-windows-msvc" => "x86-64",
@@ -62,6 +73,7 @@ impl Binary {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExactHost {
     pub build_id: String,
@@ -70,6 +82,7 @@ pub(crate) struct ExactHost {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Compatibility {
     pub abi_major: u16,
@@ -81,6 +94,7 @@ pub(crate) struct Compatibility {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Provenance {
     pub repository: String,
@@ -90,6 +104,7 @@ pub(crate) struct Provenance {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct State {
     pub owner: String,
@@ -98,21 +113,104 @@ pub(crate) struct State {
     pub preserve: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Kind {
+    OutputLimit,
+    Lifecycle,
+    Tool,
+    ContextSection,
+    SamplingBudget,
+    ToolConcurrency,
+    ToolAround,
+    ToolReplacement,
+    ResponseStream,
+    CliCommand,
+    TuiCommand,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub(crate) struct BinaryManifest {
+pub(crate) struct Dependency {
+    pub id: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Contribution {
+    pub id: String,
+    pub capability: String,
+    pub resource: String,
+    pub kind: Kind,
+    #[serde(default, alias = "before")]
+    pub order_before: Vec<String>,
+    #[serde(default, alias = "after")]
+    pub order_after: Vec<String>,
+    #[serde(default)]
+    pub priority: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Resource {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Reload {
+    #[default]
+    Automatic,
+    Restart,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Manifest {
+    #[cfg_attr(feature = "schema", schemars(extend("const" = FORMAT)))]
     pub format_version: u32,
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = "^[a-z0-9._-]{1,128}$")))]
     pub id: String,
     pub version: String,
     pub kind: ModKind,
-    pub binary: Binary,
+    /// 支持的 CM ABI SemVer 范围。
+    #[cfg_attr(feature = "schema", schemars(required, length(min = 1, max = 128)))]
+    pub cm_api: Option<String>,
+    /// 可选的 Codex 版本范围。
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
+    pub codex: Option<String>,
+    #[serde(default)]
+    pub reload: Reload,
+    #[serde(default)]
+    pub reentrant: bool,
+    pub binary: Option<Binary>,
     pub compat: Compatibility,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(length(max = 32)))]
     pub dependencies: Vec<Dependency>,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(length(max = 32)))]
     pub conflicts: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(length(max = 128)))]
     pub contributions: Vec<Contribution>,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
     pub resources: Vec<Resource>,
     pub config: Option<Contract>,
     pub state: Option<State>,
@@ -121,8 +219,14 @@ pub(crate) struct BinaryManifest {
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, crate::LoadError> {
-    let invalid =
-        |owner: &str, message: &str| crate::LoadError::input("manifest_parse", owner, message);
+    let invalid = |owner: &str, message: &str| {
+        let mut error = crate::LoadError::input("manifest_parse", owner, message);
+        error.resource = Some("mod.toml".into());
+        error
+    };
+    if bytes.len() as u64 > loader::MAX_MANIFEST {
+        return Err(invalid("", "manifest: byte limit"));
+    }
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("", "manifest: invalid UTF-8"))?;
     let value: toml::Value =
         toml::from_str(text).map_err(|_| invalid("", "manifest: invalid TOML"))?;
@@ -132,34 +236,23 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, crate::LoadError> {
         .filter(|id| loader::identifier(id))
         .unwrap_or("")
         .to_string();
-    if value
+    let format = value
         .get("format_version")
         .and_then(toml::Value::as_integer)
-        != Some(3)
-    {
-        return Err(invalid(&owner, "manifest: format 3 required"));
+        .and_then(|format| u32::try_from(format).ok());
+    if !matches!(format, Some(LEGACY_FORMAT | FORMAT)) {
+        return Err(invalid(&owner, "format_version: expected 3 or 4"));
     }
-    let external: BinaryManifest = value
+    let manifest: Manifest = value
         .try_into()
-        .map_err(|_| invalid(&owner, "manifest: invalid format 3 fields"))?;
-    external.validate().map_err(|e| invalid(&owner, &e))?;
-    Ok(Manifest {
-        format_version: 3,
-        id: external.id.clone(),
-        version: external.version.clone(),
-        payload: external.binary.path.clone(),
-        payload_size: external.binary.size,
-        payload_sha256: external.binary.sha256.clone(),
-        target: external.binary.target.clone(),
-        abi_major: external.compat.abi_major,
-        abi_minor: external.compat.abi_minor_min,
-        required_capabilities: external.compat.required_capabilities.clone(),
-        dependencies: external.dependencies.clone(),
-        conflicts: external.conflicts.clone(),
-        contributions: external.contributions.clone(),
-        resources: external.resources.clone(),
-        binary_manifest: Some(external),
-    })
+        .map_err(|_| invalid(&owner, "manifest: invalid fields"))?;
+    manifest.validate().map_err(|e| invalid(&owner, &e))?;
+    Ok(manifest)
+}
+
+#[cfg(feature = "schema")]
+pub fn schema() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(Manifest)).expect("清单 schema 可序列化")
 }
 
 pub(crate) fn valid_entry_name(entry: &str) -> bool {
@@ -173,14 +266,34 @@ pub(crate) fn valid_entry_name(entry: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
-impl BinaryManifest {
+fn version_range(field: &str, range: &str) -> Result<semver::VersionReq, String> {
+    if range.len() > 128 {
+        return Err(format!("{field}: SemVer range exceeds 128 bytes"));
+    }
+    semver::VersionReq::parse(range).map_err(|_| format!("{field}: invalid SemVer range"))
+}
+
+impl Manifest {
     fn validate(&self) -> Result<(), String> {
         let abi = &self.compat;
-        if self.format_version != 3
+        if !matches!(self.format_version, LEGACY_FORMAT | FORMAT)
             || !loader::identifier(&self.id)
+            || !loader::version(&self.version)
             || semver::Version::parse(&self.version).is_err()
         {
             return Err("identity: invalid format/id/SemVer".into());
+        }
+        match &self.cm_api {
+            Some(range) => {
+                version_range("cm_api", range)?;
+            }
+            None if self.format_version == FORMAT => {
+                return Err("cm_api: required for format 4".into());
+            }
+            None => {}
+        }
+        if let Some(range) = &self.codex {
+            version_range("codex", range)?;
         }
         if abi.abi_major == 0 || abi.abi_minor_min > abi.abi_minor_max {
             return Err("compat.abi_minor: invalid or unsupported ABI interval".into());
@@ -188,49 +301,74 @@ impl BinaryManifest {
         if semver::Version::parse(&abi.host_api_min).is_err() {
             return Err("compat.host_api_min: invalid Host API SemVer".into());
         }
-        if !valid_entry_name(&self.binary.entry) {
-            return Err("binary.entry: invalid symbol name".into());
-        }
-        if !self
-            .binary
-            .path
-            .ends_with(if cfg!(windows) { ".dll" } else { ".so" })
-        {
-            return Err("binary.path: unsupported payload path".into());
-        }
-        if self.binary.target != loader::TARGET {
-            return Err("binary.target: unsupported target".into());
-        }
-        if self.binary.cpu != loader::CPU {
-            return Err("binary.cpu: unsupported CPU baseline".into());
-        }
-        if !self.binary.valid_platform() {
-            return Err(if cfg!(windows) {
-                "binary.windows_min: invalid or mixed system declaration"
-            } else {
-                "binary.glibc_min: invalid system declaration"
+        if let Some(binary) = &self.binary {
+            if !valid_entry_name(&binary.entry)
+                || (self.format_version == FORMAT && binary.entry != "cm_mod_entry")
+            {
+                return Err("binary.entry: invalid symbol name".into());
             }
-            .into());
+            if !loader::digest(&binary.sha256) || !(1..=loader::MAX_PAYLOAD).contains(&binary.size)
+            {
+                return Err("binary: invalid SHA-256 or size".into());
+            }
+            if binary.target != loader::TARGET {
+                return Err(format!(
+                    "binary.target: package requires {}, host is {}",
+                    binary.target,
+                    loader::TARGET
+                ));
+            }
+            if binary.cpu != loader::CPU {
+                return Err("binary.cpu: unsupported CPU baseline".into());
+            }
+            if !binary.valid_platform() {
+                return Err(if cfg!(windows) {
+                    "binary.windows_min: invalid or mixed system declaration"
+                } else {
+                    "binary.glibc_min: invalid system declaration"
+                }
+                .into());
+            }
+        } else if self.format_version == LEGACY_FORMAT || self.kind == ModKind::ExactHost {
+            return Err("binary: required by the format or Mod kind".into());
         }
-        loader::payload_path(std::path::Path::new("/package"), &self.binary.path)?;
-        if self.contributions.is_empty()
-            || self.contributions.len() > 128
+        if self.binary.is_some() && self.contributions.is_empty() {
+            return Err("contributions: a native Mod must declare its contributions".into());
+        }
+        if self.binary.is_none() && !self.contributions.is_empty() {
+            return Err("contributions: a data Mod cannot declare native contributions".into());
+        }
+        if self.contributions.len() > 128
             || self.dependencies.len() > 32
             || self.conflicts.len() > 32
             || self.resources.len() > 64
         {
             return Err("manifest: collection limit".into());
         }
+        let mut paths = std::collections::BTreeSet::from(["MOD.TOML".to_owned()]);
+        if let Some(binary) = &self.binary {
+            loader::payload_path(std::path::Path::new("/package"), &binary.path)?;
+            paths.insert(binary.path.to_uppercase());
+        }
+        for resource in &self.resources {
+            loader::payload_path(std::path::Path::new("/package"), &resource.path)?;
+            if !paths.insert(resource.path.to_uppercase())
+                || resource.size > loader::MAX_RESOURCE
+                || !loader::digest(&resource.sha256)
+            {
+                return Err(
+                    "resources: duplicate/overlapping path, invalid SHA-256 or size".into(),
+                );
+            }
+        }
         for dependency in &self.dependencies {
             if !loader::identifier(&dependency.id)
-                || dependency.version.is_empty()
-                || dependency.version.len() > 128
-                || semver::VersionReq::parse(&dependency.version).is_err()
+                || version_range("dependencies.version", &dependency.version).is_err()
             {
                 return Err("dependencies.version: invalid ID or SemVer range".into());
             }
         }
-        if abi.required_capabilities.is_empty()
+        if (self.binary.is_some() && abi.required_capabilities.is_empty())
             || abi.required_capabilities.len() > 8
             || abi
                 .required_capabilities
@@ -311,7 +449,15 @@ impl BinaryManifest {
                 );
             }
         }
-        if !host.abis.iter().any(|value| {
+        if let Some(range) = &self.cm_api {
+            let actual =
+                semver::Version::new(cm_abi::ABI_MAJOR.into(), cm_abi::ABI_MINOR.into(), 0);
+            if !version_range("cm_api", range)?.matches(&actual) {
+                return Err(format!(
+                    "cm_api: mod requires {range}, host provides {actual}"
+                ));
+            }
+        } else if !host.abis.iter().any(|value| {
             value.split_once('.').is_some_and(|(major, minor)| {
                 major.parse::<u16>() == Ok(self.compat.abi_major)
                     && minor.parse::<u16>().is_ok_and(|minor| {
@@ -321,27 +467,50 @@ impl BinaryManifest {
         }) {
             return Err("compat.abi: Host does not advertise a matching ABI".into());
         }
+        if let Some(range) = &self.codex {
+            let actual = host.codex_version.as_deref().ok_or_else(|| {
+                format!("codex: mod requires {range}, host version is unavailable")
+            })?;
+            let version =
+                semver::Version::parse(actual).map_err(|_| "codex: invalid host version")?;
+            if !version_range("codex", range)?.matches(&version) {
+                return Err(format!(
+                    "codex: mod requires {range}, host provides {actual}"
+                ));
+            }
+        }
+        let Some(binary) = &self.binary else {
+            return Ok(());
+        };
         #[cfg(not(windows))]
         {
             let actual = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
                 .to_str()
                 .map_err(|_| "glibc identity")?;
-            if system_version(actual) < system_version(&self.binary.glibc_min) {
-                return Err("binary.glibc_min: current system is too old".into());
+            if system_version(actual) < system_version(&binary.glibc_min) {
+                return Err(format!(
+                    "binary.glibc_min: mod requires {}, host provides {actual}",
+                    binary.glibc_min
+                ));
             }
         }
         #[cfg(windows)]
         {
             let actual = loader::windows_system_version()?;
             let actual = windows_version(&actual).ok_or("native Windows identity")?;
-            let minimum = self
-                .binary
+            let minimum = binary
                 .windows_min
                 .as_deref()
                 .and_then(windows_version)
                 .ok_or("binary.windows_min: invalid system declaration")?;
             if actual < minimum {
-                return Err("binary.windows_min: current system is too old".into());
+                return Err(format!(
+                    "binary.windows_min: mod requires {}, host provides {}.{}.{}",
+                    binary.windows_min.as_deref().unwrap_or(""),
+                    actual.0,
+                    actual.1,
+                    actual.2
+                ));
             }
         }
         Ok(())
@@ -359,6 +528,12 @@ impl BinaryManifest {
         if let Some(commands) = &self.commands {
             value["commands"] =
                 serde_json::to_value(commands).expect("command metadata serializes");
+        }
+        if self.format_version == FORMAT {
+            value["cm_api"] = serde_json::json!(self.cm_api);
+            value["codex"] = serde_json::json!(self.codex);
+            value["reload"] = serde_json::json!(self.reload);
+            value["reentrant"] = serde_json::json!(self.reentrant);
         }
         value
     }
@@ -400,14 +575,41 @@ pub(crate) fn windows_version(value: &str) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn manifest_range_checks_match_semver_intervals(
+            major in 1_u64..100,
+            minor in 0_u64..100,
+            actual_major in 1_u64..100,
+            actual_minor in 0_u64..100,
+        ) {
+            let range = format!(">={major}.{minor}.0, <{}.0.0", major + 1);
+            let requirement = version_range("cm_api", &range).unwrap();
+            let actual = semver::Version::new(actual_major, actual_minor, 0);
+            prop_assert_eq!(requirement.matches(&actual), major == actual_major && minor <= actual_minor);
+        }
+
+        #[test]
+        fn malformed_manifest_diagnostics_keep_untrusted_input_out(
+            bytes in prop::collection::vec(any::<u8>(), 0..512)
+        ) {
+            if let Err(error) = parse(&bytes) {
+                prop_assert_eq!(&error.code, "manifest_parse");
+                prop_assert_eq!(error.resource.as_deref(), Some("mod.toml"));
+                prop_assert!(!error.message.chars().any(char::is_control));
+            }
+        }
+    }
 
     #[test]
-    fn requires_format_three() {
+    fn rejects_obsolete_manifest_formats() {
         for version in [1, 2] {
             let bytes = format!("format_version = {version}\nid = 'obsolete'");
             let error = parse(bytes.as_bytes()).unwrap_err();
             assert_eq!(error.code, "manifest_parse");
-            assert_eq!(error.message, "manifest: format 3 required");
+            assert_eq!(error.message, "format_version: expected 3 or 4");
         }
     }
 
@@ -418,11 +620,12 @@ mod tests {
             executable_sha256: "b".repeat(64),
             target: loader::TARGET.into(),
             api_version: "0.10.0".into(),
+            codex_version: Some("0.175.0".into()),
             capabilities: vec!["test.metadata".into()],
             abis: vec!["99.0".into()],
             patch_map_sha256: Some("c".repeat(64)),
         };
-        let mut manifest: BinaryManifest = serde_json::from_value(serde_json::json!({
+        let mut manifest: Manifest = serde_json::from_value(serde_json::json!({
             "format_version": 3, "id": "hook-fixture", "version": "1.0.0", "kind": "exact_host",
             "binary": {"path": "payload.so", "size": 1, "sha256": "d".repeat(64),
                 "target": loader::TARGET, "entry": "cm_fixture_entry", "glibc_min": "2.17", "cpu": loader::CPU},
@@ -438,9 +641,10 @@ mod tests {
         .unwrap();
         #[cfg(windows)]
         {
-            manifest.binary.path = "payload.dll".into();
-            manifest.binary.glibc_min.clear();
-            manifest.binary.windows_min = Some("10.0.26100".into());
+            let binary = manifest.binary.as_mut().unwrap();
+            binary.path = "payload.dll".into();
+            binary.glibc_min.clear();
+            binary.windows_min = Some("10.0.26100".into());
         }
         manifest.validate().unwrap();
         manifest.compatible(&host).unwrap();
@@ -450,10 +654,10 @@ mod tests {
             "x86-64"
         };
         for cpu in ["unsupported", foreign_cpu] {
-            manifest.binary.cpu = cpu.into();
+            manifest.binary.as_mut().unwrap().cpu = cpu.into();
             assert!(manifest.validate().is_err(), "{cpu}");
         }
-        manifest.binary.cpu = loader::CPU.into();
+        manifest.binary.as_mut().unwrap().cpu = loader::CPU.into();
         for field in [
             "build",
             "executable",
@@ -485,6 +689,31 @@ mod tests {
         manifest.kind = ModKind::Sdk;
         manifest.compat.exact_host = None;
         manifest.validate().unwrap();
+        manifest.compatible(&host).unwrap();
+
+        manifest.format_version = FORMAT;
+        manifest.binary.as_mut().unwrap().entry = "cm_mod_entry".into();
+        assert_eq!(
+            manifest.validate().unwrap_err(),
+            "cm_api: required for format 4"
+        );
+        manifest.cm_api = Some("vNo".into());
+        assert_eq!(
+            manifest.validate().unwrap_err(),
+            "cm_api: invalid SemVer range"
+        );
+        manifest.cm_api = Some("^2.0".into());
+        manifest.validate().unwrap();
+        let error = manifest.compatible(&host).unwrap_err();
+        assert!(error.contains("^2.0") && error.contains("1.0.0"), "{error}");
+        manifest.cm_api = Some(format!("^{}.{}", cm_abi::ABI_MAJOR, cm_abi::ABI_MINOR));
+        manifest.codex = Some("~0.174".into());
+        let error = manifest.compatible(&host).unwrap_err();
+        assert!(
+            error.contains("~0.174") && error.contains("0.175.0"),
+            "{error}"
+        );
+        manifest.codex = Some("~0.175".into());
         manifest.compatible(&host).unwrap();
     }
 
@@ -533,7 +762,7 @@ mod tests {
             super::parse(b"format_version = 3\npostinstall = 'secret'\n")
                 .unwrap_err()
                 .message
-                .contains("format 3 fields")
+                .contains("invalid fields")
         );
     }
 }

@@ -184,7 +184,7 @@ struct Declaration {
     kind: crate::manifest::ModKind,
     binary: crate::manifest::Binary,
     compat: crate::manifest::Compatibility,
-    dependencies: Vec<loader::Dependency>,
+    dependencies: Vec<crate::manifest::Dependency>,
     conflicts: Vec<String>,
     state: Option<crate::manifest::State>,
 }
@@ -843,11 +843,7 @@ async fn stage(
                 ));
             }
             let manifest = crate::manifest::parse(&snapshot.files["mod.toml"])?;
-            let binary = manifest
-                .binary_manifest
-                .as_ref()
-                .ok_or_else(|| reject(record, "index_record", "format 3 required"))?;
-            let summary = binary.summary();
+            let summary = manifest.summary();
             let expected = profile::canonical(&record.declarations);
             let actual =
                 config::json_bytes(&json!({"kind":summary["kind"],"binary":summary["binary"],
@@ -857,7 +853,10 @@ async fn stage(
                 || manifest.version != record.version
                 || snapshot.sha256 != record.object_sha256
                 || loader::hash(&snapshot.files["mod.toml"]) != record.manifest_sha256
-                || manifest.payload_sha256 != record.payload_sha256
+                || manifest
+                    .binary
+                    .as_ref()
+                    .is_none_or(|binary| binary.sha256 != record.payload_sha256)
                 || expected != actual
                 || snapshot.files.keys().any(|path| !relative(path))
             {

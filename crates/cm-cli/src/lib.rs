@@ -44,8 +44,8 @@ pub enum ModCommand {
     Doctor,
 }
 
-pub fn bind_host() -> Result<(), LoadError> {
-    host::bind_launch(VERSION)
+pub fn bind_host(codex_version: &str) -> Result<(), LoadError> {
+    host::bind_launch(VERSION, codex_version)
 }
 
 pub fn run(command: ManagementCommand, cm_home: &Path) -> Result<(), LoadError> {

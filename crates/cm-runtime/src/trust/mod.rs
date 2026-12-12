@@ -477,13 +477,17 @@ impl Proof {
     fn verify(&self, snapshot: &InstallationSnapshot) -> Result<InputPin, LoadError> {
         let parsed = receipt(self.receipt.as_bytes())?;
         let manifest = crate::manifest::parse(&snapshot.files["mod.toml"])?;
+        let binary = manifest
+            .binary
+            .as_ref()
+            .ok_or_else(|| failure("receipt requires a native payload"))?;
         if parsed.role != "mod"
             || parsed.name != snapshot.id
             || parsed.version != manifest.version
             || self.object_sha256 != snapshot.sha256
             || parsed.artifact.object_sha256 != snapshot.sha256
             || parsed.artifact.manifest_sha256 != loader::hash(&snapshot.files["mod.toml"])
-            || parsed.artifact.payload_sha256 != loader::hash(&snapshot.files[&manifest.payload])
+            || parsed.artifact.payload_sha256 != loader::hash(&snapshot.files[&binary.path])
             || snapshot.archive.as_ref().is_some_and(|(size, hash)| {
                 parsed.artifact.archive_size != *size || parsed.artifact.archive_sha256 != *hash
             })

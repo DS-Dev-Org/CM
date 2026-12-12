@@ -74,15 +74,10 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
             } else {
                 candidate.content_sha256.clone()
             };
-            loader::check_manifest(&candidate.manifest)
-                .map_err(|e| LoadError::input("manifest_contract", &id, &e))?;
-            let unsupported = candidate
-                .manifest
-                .binary_manifest
-                .as_ref()
-                .is_some_and(|m| m.compatible(&host).is_err())
+            let unsupported = candidate.manifest.compatible(&host).is_err()
                 || candidate
                     .manifest
+                    .compat
                     .required_capabilities
                     .iter()
                     .any(|cap| !host.capabilities.contains(cap));
@@ -90,7 +85,7 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
                 "distribution": managed.as_ref().and_then(|s| s.generation.provenance.get(&id))
                     .map(crate::provenance::Proof::summary).unwrap_or_else(|| json!({"status":"unverified_provenance","native_sandbox":false})),
                 "manifest_sha256": candidate.manifest_sha256, "content_sha256": content,
-                "metadata": candidate.manifest.binary_manifest.as_ref().map(crate::manifest::BinaryManifest::summary),
+                "metadata": candidate.manifest.summary(),
                 "qualification": {"declared":true,"verified":false,"unsupported":unsupported}});
             candidate
                 .verify()

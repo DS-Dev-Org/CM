@@ -36,7 +36,7 @@ pub fn configure_cli(command: clap::Command) -> clap::Command {
 }
 
 pub fn startup(codex_home: &Path) -> Result<PathBuf, LoadError> {
-    cm_cli::bind_host()?;
+    cm_cli::bind_host(env!("CM_UPSTREAM_VERSION"))?;
     Ok(codex_home.join("cm"))
 }
 

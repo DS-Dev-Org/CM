@@ -9,6 +9,7 @@ use std::error::Error;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::process::Command;
 
 pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let (check, base) = match args {
@@ -30,9 +31,31 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let current = snapshot::Snapshot::current()?;
     let mut json = serde_json::to_vec_pretty(&current)?;
     json.push(b'\n');
+    let schema = Command::new(env!("CARGO"))
+        .current_dir(root)
+        .args([
+            "run",
+            "--quiet",
+            "--locked",
+            "-p",
+            "cm-runtime",
+            "--features",
+            "schema",
+            "--bin",
+            "cm-manifest-schema",
+        ])
+        .output()?;
+    if !schema.status.success() {
+        return Err(format!(
+            "清单 schema 生成失败\n{}",
+            String::from_utf8_lossy(&schema.stderr)
+        )
+        .into());
+    }
     for (path, expected) in [
         (abi.join("include/cm_mod.h"), header),
         (root.join(snapshot::PATH), json),
+        (root.join("schemas/mod.schema.json"), schema.stdout),
     ] {
         if check {
             let actual = fs::read_to_string(&path).unwrap_or_default();

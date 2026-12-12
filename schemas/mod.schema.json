@@ -1,327 +1,35 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CM binary Mod manifest format 3",
-  "type": "object",
-  "additionalProperties": false,
-  "properties": {
-    "format_version": {
-      "const": 3
-    },
-    "id": {
-      "type": "string",
-      "pattern": "^[a-z0-9._-]{1,128}$"
-    },
-    "version": {
-      "type": "string"
-    },
-    "kind": {
-      "enum": [
-        "sdk",
-        "exact_host",
-        "advanced_hook"
-      ]
-    },
-    "binary": {
-      "$ref": "#/$defs/binary"
-    },
-    "compat": {
-      "$ref": "#/$defs/compat"
-    },
-    "dependencies": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/dependency"
-      },
-      "maxItems": 32
-    },
-    "conflicts": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "pattern": "^[a-z0-9._-]{1,128}$"
-      },
-      "maxItems": 32
-    },
-    "contributions": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/contribution"
-      },
-      "maxItems": 128,
-      "minItems": 1
-    },
-    "resources": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/resource"
-      },
-      "maxItems": 64
-    },
-    "config": {
-      "$ref": "#/$defs/config"
-    },
-    "state": {
-      "$ref": "#/$defs/state"
-    },
-    "provenance": {
-      "$ref": "#/$defs/provenance"
-    },
-    "commands": {
-      "$ref": "#/$defs/commands"
-    }
-  },
-  "required": [
-    "format_version",
-    "id",
-    "version",
-    "kind",
-    "binary",
-    "compat",
-    "contributions",
-    "provenance"
-  ],
-  "allOf": [
-    {
-      "if": {
-        "properties": {
-          "kind": {
-            "const": "sdk"
-          }
-        },
-        "required": [
-          "kind"
-        ]
-      },
-      "then": {
-        "properties": {
-          "compat": {
-            "not": {
-              "required": [
-                "exact_host"
-              ]
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "kind": {
-            "enum": [
-              "exact_host",
-              "advanced_hook"
-            ]
-          }
-        },
-        "required": [
-          "kind"
-        ]
-      },
-      "then": {
-        "properties": {
-          "compat": {
-            "required": [
-              "exact_host"
-            ]
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "kind": {
-            "const": "advanced_hook"
-          }
-        },
-        "required": [
-          "kind"
-        ]
-      },
-      "then": {
-        "properties": {
-          "compat": {
-            "properties": {
-              "abi_major": {
-                "const": 2
-              },
-              "required_capabilities": {
-                "const": [
-                  "core.tool_parallel_eligibility.compose.v1"
-                ]
-              },
-              "exact_host": {
-                "required": [
-                  "patch_map_sha256"
-                ]
-              }
-            }
-          },
-          "contributions": {
-            "items": {
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "before",
-                    "around",
-                    "replacement",
-                    "after"
-                  ]
-                },
-                "capability": {
-                  "const": "core.tool_parallel_eligibility.compose.v1"
-                },
-                "resource": {
-                  "const": "core.tool_parallel_eligibility.v1"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "compat": {
-            "properties": {
-              "required_capabilities": {
-                "contains": {
-                  "const": "state.files.v1"
-                }
-              }
-            },
-            "required": [
-              "required_capabilities"
-            ]
-          }
-        },
-        "required": [
-          "compat"
-        ]
-      },
-      "then": {
-        "required": [
-          "state"
-        ],
-        "properties": {
-          "compat": {
-            "properties": {
-              "abi_major": {
-                "const": 2
-              }
-            }
-          },
-          "state": {
-            "properties": {
-              "owner": {
-                "not": {
-                  "enum": [
-                    ".",
-                    ".."
-                  ]
-                }
-              },
-              "schema": {
-                "not": {
-                  "enum": [
-                    ".",
-                    ".."
-                  ]
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "contributions": {
-            "contains": {
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "cli_command",
-                    "tui_command"
-                  ]
-                }
-              },
-              "required": [
-                "kind"
-              ]
-            }
-          }
-        },
-        "required": [
-          "contributions"
-        ]
-      },
-      "then": {
-        "required": [
-          "commands"
-        ],
-        "properties": {
-          "compat": {
-            "properties": {
-              "abi_major": {
-                "const": 2
-              },
-              "abi_minor_min": {
-                "const": 3
-              },
-              "abi_minor_max": {
-                "const": 3
-              }
-            }
-          }
-        }
-      }
-    }
-  ],
   "$defs": {
-    "binary": {
-      "type": "object",
+    "Binary": {
       "additionalProperties": false,
       "properties": {
-        "path": {
-          "type": "string",
-          "pattern": "\\.so$",
-          "minLength": 1,
-          "maxLength": 512
-        },
-        "size": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 67108864
-        },
-        "sha256": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        },
-        "target": {
-          "enum": [
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu"
-          ]
+        "cpu": {
+          "type": "string"
         },
         "entry": {
-          "enum": [
-            "cm_mod_entry_v1",
-            "cm_mod_entry_v2"
-          ]
+          "type": "string"
         },
         "glibc_min": {
-          "type": "string",
-          "pattern": "^[0-9]+\\.[0-9]+$",
-          "maxLength": 16
+          "type": "string"
         },
-        "cpu": {
-          "enum": [
-            "x86-64",
-            "armv8-a"
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "type": "string"
+        },
+        "windows_min": {
+          "type": [
+            "string",
+            "null"
           ]
         }
       },
@@ -331,94 +39,49 @@
         "sha256",
         "target",
         "entry",
-        "glibc_min",
         "cpu"
       ],
-      "oneOf": [
-        {
-          "properties": {
-            "target": {
-              "const": "x86_64-unknown-linux-gnu"
-            },
-            "cpu": {
-              "const": "x86-64"
-            }
-          }
-        },
-        {
-          "properties": {
-            "target": {
-              "const": "aarch64-unknown-linux-gnu"
-            },
-            "cpu": {
-              "const": "armv8-a"
-            }
-          }
-        }
-      ]
+      "type": "object"
     },
-    "exact_host": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "build_id": {
-          "type": "string",
-          "pattern": "^sha256:[a-f0-9]{64}$"
-        },
-        "executable_sha256": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        },
-        "patch_map_sha256": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        }
-      },
-      "required": [
-        "build_id",
-        "executable_sha256"
-      ]
-    },
-    "compat": {
-      "type": "object",
+    "Compatibility": {
       "additionalProperties": false,
       "properties": {
         "abi_major": {
-          "enum": [
-            1,
-            2
-          ]
-        },
-        "abi_minor_min": {
-          "enum": [
-            0,
-            1,
-            2,
-            3
-          ]
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
         },
         "abi_minor_max": {
-          "enum": [
-            0,
-            1,
-            2,
-            3
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "abi_minor_min": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exact_host": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExactHost"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "host_api_min": {
           "type": "string"
         },
         "required_capabilities": {
-          "type": "array",
           "items": {
             "type": "string"
           },
-          "maxItems": 8,
-          "minItems": 1,
-          "uniqueItems": true
-        },
-        "exact_host": {
-          "$ref": "#/$defs/exact_host"
+          "type": "array"
         }
       },
       "required": [
@@ -427,167 +90,217 @@
         "abi_minor_max",
         "host_api_min",
         "required_capabilities"
-      ]
+      ],
+      "type": "object"
     },
-    "dependency": {
-      "type": "object",
+    "Contract": {
+      "additionalProperties": false,
+      "properties": {
+        "defaults": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "schema",
+        "defaults"
+      ],
+      "type": "object"
+    },
+    "Contribution": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "order_after": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "order_before": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "priority": {
+          "default": 0,
+          "format": "int32",
+          "type": "integer"
+        },
+        "resource": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "capability",
+        "resource",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Declaration": {
+      "additionalProperties": false,
+      "properties": {
+        "help": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/Input"
+        },
+        "name": {
+          "type": "string"
+        },
+        "route": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "section": {
+          "$ref": "#/$defs/Section"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "help",
+        "input",
+        "section",
+        "route"
+      ],
+      "type": "object"
+    },
+    "Dependency": {
       "additionalProperties": false,
       "properties": {
         "id": {
-          "type": "string",
-          "pattern": "^[a-z0-9._-]{1,128}$"
-        },
-        "version": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
+          "type": "string"
         },
         "optional": {
           "type": "boolean"
+        },
+        "version": {
+          "type": "string"
         }
       },
       "required": [
         "id",
         "version"
-      ]
+      ],
+      "type": "object"
     },
-    "contribution": {
-      "type": "object",
+    "ExactHost": {
       "additionalProperties": false,
       "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^[a-z0-9._-]{1,128}$"
+        "build_id": {
+          "type": "string"
         },
-        "kind": {
-          "enum": [
-            "before",
-            "around",
-            "replacement",
-            "after",
-            "legacy_filter",
-            "output_limit",
-            "lifecycle",
-            "tool",
-            "context_section",
-            "sampling_budget",
-            "submit_review",
-            "tool_concurrency",
-            "tool_around",
-            "tool_replacement",
-            "response_stream",
-            "cli_command",
-            "tui_command"
+        "executable_sha256": {
+          "type": "string"
+        },
+        "patch_map_sha256": {
+          "type": [
+            "string",
+            "null"
           ]
-        },
-        "capability": {
-          "type": "string"
-        },
-        "resource": {
-          "type": "string"
-        },
-        "order_before": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "maxItems": 128
-        },
-        "order_after": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "maxItems": 128
-        },
-        "priority": {
-          "type": "integer",
-          "minimum": -1000000,
-          "maximum": 1000000
         }
       },
       "required": [
-        "id",
-        "kind",
-        "capability",
-        "resource"
-      ]
+        "build_id",
+        "executable_sha256"
+      ],
+      "type": "object"
     },
-    "resource": {
-      "type": "object",
+    "Input": {
+      "enum": [
+        "none",
+        "optional",
+        "required"
+      ],
+      "type": "string"
+    },
+    "Kind": {
+      "enum": [
+        "output_limit",
+        "lifecycle",
+        "tool",
+        "context_section",
+        "sampling_budget",
+        "tool_concurrency",
+        "tool_around",
+        "tool_replacement",
+        "response_stream",
+        "cli_command",
+        "tui_command"
+      ],
+      "type": "string"
+    },
+    "Metadata": {
       "additionalProperties": false,
       "properties": {
-        "path": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 512
-        },
-        "size": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 8388608
-        },
-        "sha256": {
-          "type": "string",
-          "pattern": "^[a-f0-9]{64}$"
-        }
-      },
-      "required": [
-        "path",
-        "size",
-        "sha256"
-      ]
-    },
-    "state": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "owner": {
-          "type": "string",
-          "pattern": "^[a-z0-9._-]{1,128}$"
-        },
-        "schema": {
-          "type": "string",
-          "pattern": "^[a-z0-9._-]{1,128}$"
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/Declaration"
+          },
+          "type": "array"
         },
         "version": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 4294967295
-        },
-        "preserve": {
-          "type": "boolean"
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
-        "owner",
-        "schema",
         "version",
-        "preserve"
-      ]
+        "entries"
+      ],
+      "type": "object"
     },
-    "provenance": {
-      "type": "object",
+    "ModKind": {
+      "enum": [
+        "sdk",
+        "exact_host"
+      ],
+      "type": "string"
+    },
+    "Provenance": {
       "additionalProperties": false,
       "properties": {
-        "repository": {
-          "type": "string",
-          "pattern": "^https://",
-          "maxLength": 512
-        },
-        "revision": {
-          "type": "string",
-          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+        "license": {
+          "type": "string"
         },
         "release_notes": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2048
+          "type": "string"
         },
-        "license": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128
+        "repository": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
         }
       },
       "required": [
@@ -595,161 +308,202 @@
         "revision",
         "release_notes",
         "license"
-      ]
+      ],
+      "type": "object"
     },
-    "static_schema": {
-      "type": "object",
+    "Reload": {
+      "enum": [
+        "automatic",
+        "restart"
+      ],
+      "type": "string"
+    },
+    "Resource": {
       "additionalProperties": false,
       "properties": {
-        "type": {
-          "enum": [
-            "object",
-            "array",
-            "string",
-            "integer",
-            "number",
-            "boolean"
-          ]
+        "path": {
+          "type": "string"
         },
-        "properties": {
-          "type": "object",
-          "propertyNames": {
-            "type": "string",
-            "pattern": "^[a-z0-9._-]{1,128}$"
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/static_schema"
-          }
+        "sha256": {
+          "type": "string"
         },
-        "required": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": {
-          "const": false
-        },
-        "items": {
-          "$ref": "#/$defs/static_schema"
-        },
-        "enum": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 128
-        },
-        "minimum": {
-          "type": "number"
-        },
-        "maximum": {
-          "type": "number"
-        },
-        "minLength": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "maxLength": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "minItems": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "maxItems": {
-          "type": "integer",
-          "minimum": 0
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
-        "type"
+        "path",
+        "size",
+        "sha256"
       ],
-      "description": "CM static subset, not full JSON Schema. Runtime restricts keywords by type, requires properties/additionalProperties=false on objects and items on arrays, and validates enum values, bound consistency, 32 KiB and depth 16."
+      "type": "object"
     },
-    "config": {
-      "type": "object",
+    "Section": {
+      "enum": [
+        "cli",
+        "tui"
+      ],
+      "type": "string"
+    },
+    "State": {
       "additionalProperties": false,
       "properties": {
-        "schema_version": {
-          "const": 1
+        "owner": {
+          "type": "string"
+        },
+        "preserve": {
+          "type": "boolean"
         },
         "schema": {
-          "$ref": "#/$defs/static_schema"
+          "type": "string"
         },
-        "defaults": {
-          "type": "object"
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
-        "schema_version",
+        "owner",
         "schema",
-        "defaults"
+        "version",
+        "preserve"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "binary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Binary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cm_api": {
+      "description": "支持的 CM ABI SemVer 范围。",
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "codex": {
+      "description": "可选的 Codex 版本范围。",
+      "maxLength": 128,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
       ]
     },
     "commands": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "version": {
-          "const": 1
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Metadata"
         },
-        "entries": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 32,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^[a-z0-9._-]{1,128}$"
-              },
-              "name": {
-                "type": "string",
-                "pattern": "^[a-z0-9_-]+__[a-z0-9_-]+$",
-                "maxLength": 64
-              },
-              "help": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256,
-                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
-              },
-              "input": {
-                "enum": [
-                  "none",
-                  "optional",
-                  "required"
-                ]
-              },
-              "section": {
-                "enum": [
-                  "cli",
-                  "tui"
-                ]
-              },
-              "route": {
-                "type": "integer",
-                "minimum": 1
-              }
-            },
-            "required": [
-              "id",
-              "name",
-              "help",
-              "input",
-              "section",
-              "route"
-            ]
-          }
+        {
+          "type": "null"
         }
-      },
-      "required": [
-        "version",
-        "entries"
       ]
+    },
+    "compat": {
+      "$ref": "#/$defs/Compatibility"
+    },
+    "config": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Contract"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "conflicts": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "contributions": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Contribution"
+      },
+      "maxItems": 128,
+      "type": "array"
+    },
+    "dependencies": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Dependency"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "format_version": {
+      "const": 4,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "id": {
+      "pattern": "^[a-z0-9._-]{1,128}$",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ModKind"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "reentrant": {
+      "default": false,
+      "type": "boolean"
+    },
+    "reload": {
+      "$ref": "#/$defs/Reload",
+      "default": "automatic"
+    },
+    "resources": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Resource"
+      },
+      "maxItems": 64,
+      "type": "array"
+    },
+    "state": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/State"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "version": {
+      "type": "string"
     }
   },
-  "description": "JSON view of mod.toml; Rust additionally checks SemVer, ABI/entry/minor intervals, Host/system/capability and ownership relationships, canonical paths, digests and all config constraints. Formats 1/2 retain their grammar. advanced_hook accepts only the exact-bound ABI-2 prepared eligibility policy slot; detour and arbitrary Rust hooks are unsupported."
+  "required": [
+    "format_version",
+    "id",
+    "version",
+    "kind",
+    "cm_api",
+    "compat",
+    "provenance"
+  ],
+  "title": "Manifest",
+  "type": "object"
 }

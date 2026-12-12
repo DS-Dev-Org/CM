@@ -200,7 +200,11 @@ pub fn run(
     let executable =
         loader::current_executable().map_err(|e| failure("host_identity", &e.to_string()))?;
     let current = runtime_plan::HostIdentity::read(&executable)?;
-    if target_package.identity != current {
+    let mut declared = target_package.identity.clone();
+    if declared.codex_version.is_none() {
+        declared.codex_version.clone_from(&current.codex_version);
+    }
+    if declared != current {
         return Err(failure(
             "host_identity",
             "package and executing Host identities differ",

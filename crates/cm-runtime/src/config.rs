@@ -13,6 +13,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::loader;
+use crate::manifest::Manifest;
 
 type Resolution = (BTreeMap<String, Vec<u8>>, BTreeMap<String, Identity>);
 
@@ -21,10 +22,19 @@ fn failure(owner: &str, message: &str) -> crate::LoadError {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Contract {
     pub schema_version: u32,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BTreeMap<String, serde_json::Value>")
+    )]
     pub schema: toml::Value,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BTreeMap<String, serde_json::Value>")
+    )]
     pub defaults: toml::Value,
 }
 
@@ -394,7 +404,7 @@ impl Selection {
     pub(crate) fn resolve(
         &self,
         options: &Options,
-        manifests: &BTreeMap<String, loader::Manifest>,
+        manifests: &BTreeMap<String, Manifest>,
         retain_uninstalled: bool,
     ) -> Result<Resolution, crate::LoadError> {
         for id in self
@@ -463,10 +473,7 @@ impl Selection {
         let mut values = BTreeMap::new();
         let mut identities = BTreeMap::new();
         for (id, manifest) in manifests {
-            let contract = manifest
-                .binary_manifest
-                .as_ref()
-                .and_then(|m| m.config.as_ref());
+            let contract = manifest.config.as_ref();
             let user = self.mods.get(id);
             let selected = profile.and_then(|p| p.mods.get(id));
             let parameters = cli.remove(id);
@@ -544,6 +551,19 @@ pub(crate) fn absent(enabled: Vec<String>) -> Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn toml_selection_preserves_mod_ids(
+            ids in prop::collection::vec("[a-z][a-z0-9._-]{0,25}", 0..8)
+        ) {
+            let enabled = serde_json::to_string(&ids).unwrap();
+            let input = format!("format_version = 2\nenabled = {enabled}\n");
+            let selection = Selection::parse(input.as_bytes()).unwrap();
+            prop_assert_eq!(selection.enabled, ids);
+        }
+    }
 
     #[test]
     fn layers_merge_objects_replace_arrays_and_enforce_required_after_merge() {

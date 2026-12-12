@@ -65,6 +65,8 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test -p codex-modloader-abi --locked --test c_layout
-      - name: 验证 Windows 目录与原子发布
+      - name: 验证 Windows 运行时和安全回归
         run: |
-          cargo test -p cm-runtime --locked --features fault-injection --lib fs:: -- --test-threads=1
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          cargo test -p cm-runtime --locked --features fault-injection -- --test-threads=1

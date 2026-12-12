@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs;
 #[cfg(not(windows))]
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 #[cfg(not(windows))]
 use std::io::{Seek, SeekFrom};
 #[cfg(not(windows))]
@@ -17,8 +17,6 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
-use serde::Deserialize;
-use serde::Serialize;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -37,6 +35,9 @@ pub(crate) use crate::fs::{
 };
 #[cfg(windows)]
 mod pe;
+#[cfg(test)]
+mod security;
+use crate::manifest::{Binary, Manifest};
 #[cfg(any(windows, test))]
 pub(crate) use dl::snapshot_path;
 pub(crate) use dl::{Snapshot, sealed_named_snapshot};
@@ -56,82 +57,6 @@ pub const TARGET: &str = "aarch64-pc-windows-msvc";
 pub(crate) const CPU: &str = "x86-64";
 #[cfg(target_arch = "aarch64")]
 pub(crate) const CPU: &str = "armv8-a";
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
-    OutputLimit,
-    Lifecycle,
-    Tool,
-    ContextSection,
-    SamplingBudget,
-    ToolConcurrency,
-    ToolAround,
-    ToolReplacement,
-    ResponseStream,
-    CliCommand,
-    TuiCommand,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Dependency {
-    pub id: String,
-    pub version: String,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub optional: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Contribution {
-    pub id: String,
-    pub capability: String,
-    pub resource: String,
-    pub kind: Kind,
-    #[serde(default)]
-    pub order_before: Vec<String>,
-    #[serde(default)]
-    pub order_after: Vec<String>,
-    #[serde(default)]
-    pub priority: i32,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Resource {
-    pub path: String,
-    pub size: u64,
-    pub sha256: String,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Manifest {
-    pub format_version: u32,
-    pub id: String,
-    pub version: String,
-    pub payload: String,
-    pub payload_size: u64,
-    pub payload_sha256: String,
-    pub target: String,
-    pub abi_major: u16,
-    pub abi_minor: u16,
-    pub required_capabilities: Vec<String>,
-    pub dependencies: Vec<Dependency>,
-    #[serde(default)]
-    pub conflicts: Vec<String>,
-    #[serde(default)]
-    pub contributions: Vec<Contribution>,
-    #[serde(default)]
-    pub resources: Vec<Resource>,
-    #[serde(skip)]
-    pub binary_manifest: Option<crate::manifest::BinaryManifest>,
-}
 
 #[cfg(windows)]
 pub(crate) fn windows_system_version() -> Result<String, String> {
@@ -349,7 +274,7 @@ pub(crate) fn payload_path(package: &Path, relative: &str) -> Result<PathBuf, St
     let path = Path::new(relative);
     if relative.is_empty()
         || relative.len() > 512
-        || relative.contains(['\\', ':'])
+        || relative.contains(['\\', ':', '"', '<', '>', '|', '?', '*'])
         || relative.chars().any(char::is_control)
         || path.components().count() > 16
         || path.is_absolute()
@@ -359,10 +284,27 @@ pub(crate) fn payload_path(package: &Path, relative: &str) -> Result<PathBuf, St
     {
         return Err("input must be a bounded package-relative normal path".into());
     }
-    if relative
-        .split('/')
-        .any(|part| matches!(part, "" | "." | ".."))
-    {
+    if relative.split('/').any(|part| {
+        if part.is_empty() || part.ends_with(['.', ' ']) {
+            return true;
+        }
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or(part)
+            .trim_end()
+            .to_ascii_uppercase();
+        ["CON", "AUX", "PRN", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+            || stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|suffix| {
+                    matches!(
+                        suffix,
+                        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+    }) {
         return Err("input path must use its canonical relative spelling".into());
     }
     let native: PathBuf = path.components().map(|part| part.as_os_str()).collect();
@@ -392,21 +334,6 @@ pub(crate) fn digest(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(crate) fn check_manifest(manifest: &Manifest) -> Result<(), String> {
-    if !identifier(&manifest.id)
-        || !version(&manifest.version)
-        || manifest.target != TARGET
-        || manifest.payload_size == 0
-        || manifest.payload_size > MAX_PAYLOAD
-        || !digest(&manifest.payload_sha256)
-    {
-        return Err("unsupported manifest id/version/target/digest/size".into());
-    }
-    if manifest.format_version != 3 || manifest.binary_manifest.is_none() {
-        return Err("manifest: format 3 required".into());
-    }
-    Ok(())
-}
 pub(crate) fn read_manifest(package: &Path) -> Result<(Manifest, InputPin), crate::LoadError> {
     let (bytes, pin) = read_input(&package.join("mod.toml"), MAX_MANIFEST)
         .map_err(|e| crate::LoadError::input("manifest_parse", "", &e))?;
@@ -487,22 +414,17 @@ pub(crate) fn index_native_dependencies(
     snapshot: &InstallationSnapshot,
 ) -> Result<Vec<String>, crate::LoadError> {
     let manifest = crate::manifest::parse(&snapshot.files["mod.toml"])?;
-    manifest.binary_manifest.as_ref().ok_or_else(|| {
-        crate::LoadError::input("index_manifest", &manifest.id, "format 3 required")
-    })?;
-    let mut needed = native_dependencies(&manifest, &snapshot.files[&manifest.payload])
+    let Some(binary) = &manifest.binary else {
+        return Ok(Vec::new());
+    };
+    let mut needed = native_dependencies(binary, &snapshot.files[&binary.path])
         .map_err(|e| crate::LoadError::input("index_native", &manifest.id, &e))?;
     needed.sort();
     needed.dedup();
     Ok(needed)
 }
 
-fn native_dependencies(manifest: &Manifest, bytes: &[u8]) -> Result<Vec<String>, String> {
-    let binary = &manifest
-        .binary_manifest
-        .as_ref()
-        .ok_or("manifest: format 3 required")?
-        .binary;
+fn native_dependencies(binary: &Binary, bytes: &[u8]) -> Result<Vec<String>, String> {
     #[cfg(windows)]
     {
         #[cfg(target_arch = "aarch64")]
@@ -526,15 +448,16 @@ impl Candidate {
 
     pub(crate) fn verify(&self) -> Result<(), String> {
         let manifest = &self.manifest;
-        let payload = self
-            .files
-            .get(&manifest.payload)
-            .ok_or("package: declared payload is missing")?;
-        if payload.len() as u64 != manifest.payload_size || hash(payload) != manifest.payload_sha256
-        {
-            return Err("payload size or SHA-256 mismatch".into());
+        if let Some(binary) = &manifest.binary {
+            let payload = self
+                .files
+                .get(&binary.path)
+                .ok_or("package: declared payload is missing")?;
+            if payload.len() as u64 != binary.size || hash(payload) != binary.sha256 {
+                return Err("payload size or SHA-256 mismatch".into());
+            }
+            native_dependencies(binary, payload)?;
         }
-        native_dependencies(manifest, payload)?;
         for resource in &manifest.resources {
             let bytes = self
                 .files
@@ -549,9 +472,45 @@ impl Candidate {
                     resource.path
                 ));
             }
+            if manifest.format_version == crate::manifest::FORMAT
+                && native_resource(&resource.path, bytes)
+            {
+                return Err(format!(
+                    "resources: executable attachment {}",
+                    resource.path
+                ));
+            }
+        }
+        if manifest.format_version == crate::manifest::FORMAT
+            && self.files.len()
+                != 1 + usize::from(manifest.binary.is_some()) + manifest.resources.len()
+        {
+            return Err("package: undeclared attachments".into());
         }
         Ok(())
     }
+}
+
+fn native_resource(path: &str, bytes: &[u8]) -> bool {
+    let suffix = Path::new(path).extension().and_then(|part| part.to_str());
+    suffix.is_some_and(|suffix| {
+        ["dll", "so", "dylib", "exe"]
+            .iter()
+            .any(|reserved| suffix.eq_ignore_ascii_case(reserved))
+    }) || matches!(
+        bytes.get(..4),
+        Some(
+            b"\x7fELF"
+                | b"\xfe\xed\xfa\xce"
+                | b"\xce\xfa\xed\xfe"
+                | b"\xfe\xed\xfa\xcf"
+                | b"\xcf\xfa\xed\xfe"
+                | b"\xca\xfe\xba\xbe"
+                | b"\xbe\xba\xfe\xca"
+                | b"\xca\xfe\xba\xbf"
+                | b"\xbf\xba\xfe\xca"
+        )
+    ) || bytes.starts_with(b"MZ")
 }
 
 fn walk(
@@ -593,6 +552,7 @@ fn walk(
 pub(crate) fn directory_entries(package: &Path) -> Result<BTreeSet<String>, String> {
     let mut entries = BTreeSet::new();
     walk(&open_directory(package)?, "", 0, &mut entries)?;
+    validate_entry_paths(&entries)?;
     Ok(entries)
 }
 
@@ -602,7 +562,7 @@ pub(crate) fn candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
         return Err(invalid("package: expected a .cmod archive".into()));
     }
     let (bytes, pin) = read_input(package, MAX_PACKAGE).map_err(invalid)?;
-    let files = zip_files(&bytes).map_err(invalid)?;
+    let files = zip_files(&bytes, MAX_PACKAGE).map_err(invalid)?;
     let raw = files
         .get("mod.toml")
         .ok_or_else(|| invalid("package: mod.toml is missing".into()))?;
@@ -646,13 +606,59 @@ pub(crate) fn stored_candidate(package: &Path) -> Result<Candidate, crate::LoadE
 }
 
 fn attachment_limit(manifest: &Manifest, path: &str) -> u64 {
-    if path == manifest.payload {
+    if manifest
+        .binary
+        .as_ref()
+        .is_some_and(|binary| path == binary.path)
+    {
         MAX_PAYLOAD
     } else if path == "mod.toml" {
         MAX_MANIFEST
     } else {
         MAX_RESOURCE
     }
+}
+
+/// 使用受验证的目录快照生成可发布的 .cmod 文件名和 ZIP 字节。
+pub fn pack_cmod(source: &Path) -> Result<(String, Vec<u8>), crate::LoadError> {
+    let candidate = stored_candidate(source)?;
+    let manifest = &candidate.manifest;
+    let invalid = |message: &str| crate::LoadError::input("package_write", &manifest.id, message);
+    if manifest.format_version != crate::manifest::FORMAT {
+        return Err(invalid("format_version: .cmod writing requires format 4"));
+    }
+    candidate.verify().map_err(|error| invalid(&error))?;
+    let platform = match &manifest.binary {
+        None => "any",
+        Some(binary) => binary
+            .platform()
+            .ok_or_else(|| invalid("binary.target: unsupported package platform"))?,
+    };
+    let archive_name = format!("{}-{}-{platform}.cmod", manifest.id, manifest.version);
+    let options = zip::write::SimpleFileOptions::default();
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (path, bytes) in &candidate.files {
+        archive
+            .start_file(path, options)
+            .map_err(|error| invalid(&error.to_string()))?;
+        archive
+            .write_all(bytes)
+            .map_err(|error| invalid(&error.to_string()))?;
+    }
+    let bytes = archive
+        .finish()
+        .map_err(|error| invalid(&error.to_string()))?
+        .into_inner();
+    if bytes.len() as u64 > MAX_PACKAGE {
+        return Err(invalid("package: archive byte limit"));
+    }
+    for pin in &candidate.pins {
+        pin.revalidate().map_err(|error| invalid(&error))?;
+    }
+    if candidate.tree.as_ref() != directory_entries(source).ok().as_ref() {
+        return Err(invalid("package: changed during archive generation"));
+    }
+    Ok((archive_name, bytes))
 }
 
 fn collect_candidate(
@@ -664,7 +670,6 @@ fn collect_candidate(
 ) -> Result<Candidate, crate::LoadError> {
     let invalid =
         |message: String| crate::LoadError::input("manifest_parse", &manifest.id, &message);
-    check_manifest(&manifest).map_err(invalid)?;
     if files
         .iter()
         .any(|(path, bytes)| bytes.len() as u64 > attachment_limit(&manifest, path))
@@ -696,6 +701,9 @@ fn zip_directory(bytes: &[u8]) -> Result<usize, String> {
     let u32_at = |at: usize| -> Result<usize, String> {
         Ok(u32::from_le_bytes(bytes.get(at..at + 4).ok_or_else(bad)?.try_into().unwrap()) as usize)
     };
+    if bytes.len() as u64 > MAX_PACKAGE {
+        return Err("package: archive byte limit".into());
+    }
     let end = (bytes.len().saturating_sub(65557)..bytes.len().saturating_sub(21))
         .rev()
         .find(|&i| {
@@ -735,10 +743,15 @@ fn zip_directory(bytes: &[u8]) -> Result<usize, String> {
             .checked_add(30 + name_len + u16_at(local + 28)?)
             .and_then(|n| n.checked_add(u32_at(position + 20).ok()?))
             .ok_or_else(bad)?;
+        if !names.insert(name) {
+            return Err(format!(
+                "package: duplicate ZIP entry {:?}",
+                String::from_utf8_lossy(name)
+            ));
+        }
         if flags & (1 | 64 | 8192) != 0
             || ![0, 8].contains(&method)
             || u16_at(position + 34)? != 0
-            || !names.insert(name)
             || local >= start
             || bytes.get(local..local + 4) != Some(b"PK\x03\x04")
             || u16_at(local + 6)? != flags
@@ -768,7 +781,10 @@ fn zip_directory(bytes: &[u8]) -> Result<usize, String> {
     Ok(count)
 }
 
-fn zip_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+pub(crate) fn zip_files(
+    bytes: &[u8],
+    max_unpacked: u64,
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let count = zip_directory(bytes)?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|_| "package: invalid ZIP directory")?;
@@ -786,8 +802,9 @@ fn zip_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
             .map_err(|_| "package: non-UTF8 ZIP path")?
             .to_string();
         let path = raw.strip_suffix('/').unwrap_or(&raw);
-        payload_path(Path::new("/package"), path)?;
-        if !entries.insert(path.to_owned())
+        payload_path(Path::new("/package"), path)
+            .map_err(|error| format!("package: invalid ZIP entry {raw:?}: {error}"))?;
+        if !entries.insert(raw.clone())
             || file.encrypted()
             || ![
                 zip::CompressionMethod::Stored,
@@ -802,7 +819,9 @@ fn zip_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
             })
             || (file.is_dir() && file.size() != 0)
         {
-            return Err("package: invalid ZIP entry type/path/method".into());
+            return Err(format!(
+                "package: invalid ZIP entry type/path/method {raw:?}"
+            ));
         }
         if file.is_dir() {
             continue;
@@ -813,7 +832,7 @@ fn zip_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
         total = total
             .checked_add(file.size())
             .ok_or("package: ZIP byte overflow")?;
-        if total > MAX_PACKAGE {
+        if total > max_unpacked {
             return Err("package: ZIP total byte limit".into());
         }
         let expected = file.size();
@@ -827,30 +846,35 @@ fn zip_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
         }
         files.insert(raw, data);
     }
-    for path in entries.clone() {
-        let mut parent = Path::new(&path).parent();
-        while let Some(p) = parent {
-            if !p.as_os_str().is_empty() {
-                let p = p.to_string_lossy().to_string();
-                if files.contains_key(&p) {
-                    return Err("package: ZIP file/directory collision".into());
-                }
-                entries.insert(p);
-                if entries.len() > MAX_ENTRIES {
-                    return Err("package: ZIP logical entry limit".into());
-                }
-            }
-            parent = p.parent();
-        }
-    }
-    let mut folded = BTreeMap::new();
-    for path in &entries {
-        let key = path.to_ascii_lowercase();
-        if folded.insert(key, path).is_some_and(|old| old != path) {
-            return Err("package: ZIP case collision".into());
-        }
-    }
+    validate_entry_paths(&entries)?;
     Ok(files)
+}
+
+fn validate_entry_paths(entries: &BTreeSet<String>) -> Result<(), String> {
+    let mut folded = BTreeMap::new();
+    for path in entries {
+        let bare = path.strip_suffix('/').unwrap_or(path);
+        if bare != path && entries.contains(bare) {
+            return Err(format!("package: file/directory collision {bare:?}"));
+        }
+        let mut component = Some(bare);
+        while let Some(part) = component {
+            if part != bare && entries.contains(part) {
+                return Err(format!("package: file/directory collision {part:?}"));
+            }
+            if folded
+                .insert(part.to_uppercase(), part)
+                .is_some_and(|old| old != part)
+            {
+                return Err(format!("package: case collision {part:?}"));
+            }
+            if folded.len() > MAX_ENTRIES {
+                return Err("package: logical entry limit".into());
+            }
+            component = part.rsplit_once('/').map(|(parent, _)| parent);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn sealed_snapshot(bytes: &[u8]) -> Result<Snapshot, String> {
@@ -860,8 +884,24 @@ pub(crate) fn sealed_snapshot(bytes: &[u8]) -> Result<Snapshot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(windows))]
-    use std::io::Write;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn zip_round_trips_bounded_files(data in prop::collection::btree_map(
+            "[a-z]{1,12}/[0-9]{1,4}\\.txt", prop::collection::vec(any::<u8>(), 0..256), 1..8,
+        )) {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (path, bytes) in &data {
+                writer.start_file(path, zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated)).unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            let bytes = writer.finish().unwrap().into_inner();
+            let decoded = zip_files(&bytes, MAX_PACKAGE).unwrap();
+            prop_assert_eq!(decoded, data);
+        }
+    }
 
     #[test]
     fn paths_and_known_metadata_reject_before_native() {
@@ -884,6 +924,57 @@ mod tests {
         assert!(!identifier("MixedCase"));
         assert!(identifier("test.mod-1"));
         assert!(!version("^1.0"));
+    }
+
+    #[test]
+    fn packed_data_mod_has_one_portable_name_and_no_payload() {
+        let scratch = cm_test_support::TempHome::new().unwrap();
+        let root = scratch.path().join("source");
+        fs::create_dir(&root).unwrap();
+        let content = b"accent = 'green'\n";
+        fs::write(root.join("theme.toml"), content).unwrap();
+        fs::write(
+            root.join("mod.toml"),
+            format!(
+                r#"
+format_version = 4
+id = "test.theme"
+version = "1.2.3"
+kind = "sdk"
+cm_api = "^1.0"
+[[resources]]
+path = "theme.toml"
+size = {}
+sha256 = "{}"
+[compat]
+abi_major = 1
+abi_minor_min = 0
+abi_minor_max = 0
+host_api_min = "0.0.0"
+required_capabilities = []
+[provenance]
+repository = "https://example.com/theme"
+revision = "{}"
+license = "Apache-2.0"
+release_notes = "Portable theme fixture"
+"#,
+                content.len(),
+                hash(content),
+                "a".repeat(40)
+            ),
+        )
+        .unwrap();
+        let (name, zip) = pack_cmod(&root).unwrap();
+        assert_eq!(name, "test.theme-1.2.3-any.cmod");
+        let path = scratch.path().join(name);
+        fs::write(&path, zip).unwrap();
+        let package = installation_snapshot(&path).unwrap();
+        assert_eq!(package.files.len(), 2);
+        assert_eq!(package.files["theme.toml"], content);
+        assert!(index_native_dependencies(&package).unwrap().is_empty());
+
+        fs::write(root.join("unexpected.bin"), b"undeclared").unwrap();
+        assert!(pack_cmod(&root).unwrap_err().message.contains("undeclared"));
     }
 
     #[test]

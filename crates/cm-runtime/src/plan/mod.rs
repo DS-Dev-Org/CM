@@ -16,11 +16,9 @@ use serde::Serialize;
 
 use crate::LoadError;
 use crate::loader;
-use crate::loader::Contribution;
 use crate::loader::InputPin;
 use crate::loader::Inventory;
-use crate::loader::Kind;
-use crate::loader::Manifest;
+use crate::manifest::{Contribution, Dependency, Kind, Manifest, Resource};
 
 pub use crate::host::HostIdentity;
 
@@ -37,16 +35,16 @@ pub struct ConfigIdentity {
 pub struct PlannedMod {
     pub version: String,
     pub manifest_sha256: String,
-    pub payload_sha256: String,
+    pub payload_sha256: Option<String>,
     pub payload_size: u64,
     pub abi: String,
     pub content_tree_sha256: String,
     pub package_format: String,
     pub format_version: u32,
-    pub(crate) dependencies: Vec<loader::Dependency>,
+    pub(crate) dependencies: Vec<Dependency>,
     pub metadata: Option<serde_json::Value>,
     pub(crate) contributions: Vec<Contribution>,
-    pub(crate) resources: Vec<loader::Resource>,
+    pub(crate) resources: Vec<Resource>,
 }
 
 /// Canonical arrays/maps never contain paths, inode numbers, or discovery order.
@@ -220,16 +218,14 @@ fn resolve(
     let mut resource_count = 0;
     let mut runtime_names = BTreeMap::new();
     for (id, (manifest, manifest_sha256)) in selected {
-        loader::check_manifest(manifest).map_err(|e| failure("manifest_contract", id, None, &e))?;
-        if let Some(binary) = &manifest.binary_manifest {
-            binary
-                .compatible(&host)
-                .map_err(|e| failure("compatibility", id, None, &e))?;
-        }
+        manifest
+            .compatible(&host)
+            .map_err(|e| failure("compatibility", id, None, &e))?;
         if reserved(id) {
             return Err(failure("reserved_name", id, None, "reserved Mod namespace"));
         }
         if !manifest
+            .compat
             .required_capabilities
             .iter()
             .all(|cap| host.capabilities.contains(cap))
@@ -243,17 +239,6 @@ fn resolve(
         }
         let mut seen = BTreeSet::new();
         for dependency in &manifest.dependencies {
-            if !loader::identifier(&dependency.id)
-                || dependency.version.len() > 128
-                || semver::VersionReq::parse(&dependency.version).is_err()
-            {
-                return Err(failure(
-                    "unsupported_version",
-                    id,
-                    None,
-                    "dependencies.version: invalid version constraint",
-                ));
-            }
             if dependency.id == *id || !seen.insert(dependency.id.clone()) {
                 return Err(failure(
                     "dependency",
@@ -313,31 +298,12 @@ fn resolve(
                 ));
             }
         }
-        payload_budget += manifest.payload_size;
-        let mut paths = BTreeSet::from(["mod.toml".to_string(), manifest.payload.clone()]);
-        loader::payload_path(Path::new("/package"), &manifest.payload)
-            .map_err(|e| failure("payload_path", id, None, &e))?;
-        if manifest.payload == "mod.toml" {
-            return Err(failure(
-                "payload_path",
-                id,
-                None,
-                "payload overlaps manifest",
-            ));
-        }
+        let payload_size = manifest.binary.as_ref().map_or(0, |binary| binary.size);
+        let payload_sha256 = manifest.binary.as_ref().map(|binary| binary.sha256.clone());
+        payload_budget += payload_size;
         let mut resources = manifest.resources.clone();
         resources.sort_by(|a, b| a.path.cmp(&b.path));
         for resource in &resources {
-            loader::payload_path(Path::new("/package"), &resource.path)
-                .map_err(|e| failure("resource_path", id, None, &e))?;
-            if !paths.insert(resource.path.clone()) || resource.size > loader::MAX_RESOURCE {
-                return Err(failure(
-                    "resource",
-                    id,
-                    None,
-                    "duplicate/overlapping or oversized resource",
-                ));
-            }
             resource_count += 1;
             resource_budget = resource_budget
                 .checked_add(resource.size)
@@ -384,6 +350,7 @@ fn resolve(
             };
             if contribution.capability != capability
                 || !manifest
+                    .compat
                     .required_capabilities
                     .contains(&contribution.capability)
                 || !valid_resource
@@ -462,7 +429,7 @@ fn resolve(
             }
         }
         let content_tree_sha256 = loader::hash(
-            &serde_json::to_vec(&(manifest_sha256, &manifest.payload_sha256, &resources))
+            &serde_json::to_vec(&(manifest_sha256, &payload_sha256, &resources))
                 .expect("content tree serializes"),
         );
         mods.insert(
@@ -470,17 +437,19 @@ fn resolve(
             PlannedMod {
                 version: manifest.version.clone(),
                 manifest_sha256: manifest_sha256.clone(),
-                payload_sha256: manifest.payload_sha256.clone(),
-                payload_size: manifest.payload_size,
-                abi: format!("{}.{}", manifest.abi_major, manifest.abi_minor),
+                payload_sha256,
+                payload_size,
+                abi: manifest.cm_api.clone().unwrap_or_else(|| {
+                    format!(
+                        "{}.{}",
+                        manifest.compat.abi_major, manifest.compat.abi_minor_min
+                    )
+                }),
                 content_tree_sha256,
                 package_format: "cm.content.v1".into(),
                 format_version: manifest.format_version,
                 dependencies: manifest.dependencies.clone(),
-                metadata: manifest
-                    .binary_manifest
-                    .as_ref()
-                    .map(crate::manifest::BinaryManifest::summary),
+                metadata: Some(manifest.summary()),
                 contributions,
                 resources,
             },
@@ -851,6 +820,108 @@ fn prepare_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn metadata_fixture(id: &str, kind: Kind, capability: &str, resource: &str) -> Manifest {
+        let binary = if cfg!(windows) {
+            serde_json::json!({"path":"mod.dll", "windows_min":"10.0.26100"})
+        } else {
+            serde_json::json!({"path":"mod.so", "glibc_min":"2.17"})
+        };
+        let mut binary = binary.as_object().unwrap().clone();
+        binary.extend(
+            serde_json::json!({
+                "size":1, "sha256":"d".repeat(64), "target":loader::TARGET,
+                "cpu":loader::CPU, "entry":"cm_mod_entry",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        serde_json::from_value(serde_json::json!({
+            "format_version":4, "id":id, "kind":"sdk", "version":"1.0.0",
+            "cm_api":format!("^{}.{}", cm_abi::ABI_MAJOR, cm_abi::ABI_MINOR),
+            "binary":binary,
+            "compat":{"abi_major":1, "abi_minor_min":0, "abi_minor_max":0,
+                "host_api_min":"0.0.0", "required_capabilities":[capability]},
+            "contributions":[{"id":"fixture","capability":capability, "resource":resource, "kind":kind}],
+            "provenance":{"repository":"https://example.com/cm-fixture","revision":"f".repeat(40),
+                "license":"Apache-2.0","release_notes":"Compatibility fixture"}
+        })).unwrap()
+    }
+
+    fn resolve_fixtures(
+        manifests: &[Manifest],
+        enabled: &[&str],
+        capabilities: &[&str],
+    ) -> Result<RuntimePlan, LoadError> {
+        let candidates: BTreeMap<_, _> = manifests
+            .iter()
+            .map(|manifest| (manifest.id.clone(), loader::hash(manifest.id.as_bytes())))
+            .collect();
+        let selected = manifests
+            .iter()
+            .filter(|manifest| enabled.contains(&manifest.id.as_str()))
+            .map(|manifest| {
+                (
+                    manifest.id.clone(),
+                    (manifest.clone(), candidates[&manifest.id].clone()),
+                )
+            })
+            .collect();
+        let record = cm_test_support::FixtureIdentity::record();
+        let mut host = HostIdentity::from_record(&record, "b".repeat(64)).unwrap();
+        host.capabilities = capabilities.iter().map(|name| (*name).into()).collect();
+        resolve(
+            &selected,
+            host,
+            ConfigIdentity {
+                present: false,
+                sha256: None,
+                mods: BTreeMap::new(),
+            },
+            candidates,
+        )
+    }
+
+    #[test]
+    fn compatible_contributions_resolve_together_and_disabled_mods_stay_inert() {
+        let sampling = "core.turn_sampling_budget.v1";
+        let concurrency = "core.turn_tool_concurrency.v1";
+        let lifecycle = "runtime.lifecycle.v1";
+        let manifests = [
+            metadata_fixture("budget", Kind::SamplingBudget, sampling, sampling),
+            metadata_fixture("limits", Kind::ToolConcurrency, concurrency, concurrency),
+            metadata_fixture("audit", Kind::Lifecycle, lifecycle, "audit__event"),
+        ];
+        let capabilities = [sampling, concurrency, lifecycle];
+        let zero = resolve_fixtures(&[], &[], &[]).unwrap();
+        assert!(zero.mods.is_empty() && zero.initialization_order.is_empty());
+        let planned =
+            resolve_fixtures(&manifests, &["budget", "limits", "audit"], &capabilities).unwrap();
+        assert_eq!(planned.initialization_order, ["audit", "budget", "limits"]);
+        for (_, module) in planned.mods {
+            assert_eq!(module.metadata.unwrap()["qualification"]["verified"], false);
+        }
+        let disabled = resolve_fixtures(&manifests, &[], &capabilities).unwrap();
+        assert_eq!(disabled.candidate_manifests.len(), 3);
+        assert!(disabled.mods.is_empty() && disabled.initialization_order.is_empty());
+    }
+
+    #[test]
+    fn exclusive_conflict_names_both_claimants_before_execution() {
+        let capability = "core.turn_sampling_budget.v1";
+        let manifests = [
+            metadata_fixture("first", Kind::SamplingBudget, capability, capability),
+            metadata_fixture("second", Kind::SamplingBudget, capability, capability),
+        ];
+        let error = resolve_fixtures(&manifests, &["first", "second"], &[capability]).unwrap_err();
+        assert_eq!(error.code, "exclusive_conflict");
+        assert_eq!(
+            error.related_contributions,
+            ["first::fixture", "second::fixture"]
+        );
+        assert!(!error.already_native_executed);
+    }
 
     #[test]
     fn stable_topology_is_independent_of_edge_insertion_and_detects_cycles() {

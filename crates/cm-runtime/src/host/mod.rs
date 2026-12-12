@@ -21,6 +21,8 @@ pub struct HostIdentity {
     pub executable_sha256: String,
     pub target: String,
     pub api_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_version: Option<String>,
     pub capabilities: Vec<String>,
     pub abis: Vec<String>,
     pub patch_map_sha256: Option<String>,
@@ -43,6 +45,16 @@ impl HostIdentity {
         capabilities.sort();
         let abis: Vec<String> = serde_json::from_value(value["abis"].clone())
             .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
+        let codex_version = match value.get("codex_version") {
+            None => None,
+            Some(version) => Some(
+                version
+                    .as_str()
+                    .filter(|version| semver::Version::parse(version).is_ok())
+                    .ok_or_else(|| LoadError::input("host_identity", "", "invalid Codex version"))?
+                    .to_owned(),
+            ),
+        };
         let map = &value["patch_map"];
         let patch_map_sha256 = match (map.is_null(), value["patch_map_sha256"].as_str()) {
             (true, None) if value["patch_map_sha256"].is_null() => None,
@@ -62,6 +74,7 @@ impl HostIdentity {
             executable_sha256,
             target: loader::TARGET.into(),
             api_version: field("host_api_version")?,
+            codex_version,
             capabilities,
             abis,
             patch_map_sha256,
@@ -104,7 +117,7 @@ pub fn bind(identity: HostIdentity) -> Result<(), LoadError> {
 }
 
 /// 发布包使用现有清单校验。原始 Cargo 输出绑定到自身的可执行文件摘要。
-pub fn bind_launch(api_version: &str) -> Result<(), LoadError> {
+pub fn bind_launch(api_version: &str, codex_version: &str) -> Result<(), LoadError> {
     if HOST.get().is_some() {
         return Ok(());
     }
@@ -120,7 +133,20 @@ pub fn bind_launch(api_version: &str) -> Result<(), LoadError> {
                     let package = package::managed_identity()?;
                     let package = package::PackagePin::capture(&package)?;
                     package.revalidate()?;
-                    return bind(package.identity);
+                    let mut identity = package.identity;
+                    if identity
+                        .codex_version
+                        .as_deref()
+                        .is_some_and(|version| version != codex_version)
+                    {
+                        return Err(LoadError::input(
+                            "host_identity",
+                            "",
+                            "Codex version differs from the executing Host",
+                        ));
+                    }
+                    identity.codex_version = Some(codex_version.into());
+                    return bind(identity);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
@@ -136,6 +162,7 @@ pub fn bind_launch(api_version: &str) -> Result<(), LoadError> {
         executable_sha256: digest,
         target: loader::TARGET.into(),
         api_version: api_version.into(),
+        codex_version: Some(codex_version.into()),
         capabilities: Vec::new(),
         abis: Vec::new(),
         patch_map_sha256: None,

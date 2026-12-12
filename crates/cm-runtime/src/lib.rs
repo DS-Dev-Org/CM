@@ -31,7 +31,26 @@ mod trust;
 #[cfg(feature = "fault-injection")]
 pub use fs::fault::fail_before_rename;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing {
+    pub fn zip(bytes: &[u8]) {
+        let _ = crate::loader::zip_files(bytes, crate::loader::MAX_PACKAGE);
+    }
+
+    pub fn manifest(bytes: &[u8]) {
+        let _ = crate::manifest::parse(bytes);
+    }
+
+    pub fn toml(bytes: &[u8]) {
+        let _ = crate::config::Selection::parse(bytes);
+    }
+}
+
 pub use host::package;
+pub use loader::pack_cmod;
+#[cfg(feature = "schema")]
+pub use manifest::schema as manifest_schema;
 pub use plan as runtime_plan;
 pub use plan::lock as mod_lock;
 pub use store::{launcher, metadata, mod_install, profile, upgrade};
@@ -78,6 +97,9 @@ impl LoadError {
                 .map(|(field, _)| field)
                 .filter(|field| {
                     [
+                        "cm_api",
+                        "codex",
+                        "format_version",
                         "config",
                         "compat",
                         "binary",
