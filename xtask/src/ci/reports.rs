@@ -177,7 +177,8 @@ pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
                     if let Some(version) = &state.version {
                         passed &= build["mbx"]["version"] == version.as_str();
                         if state.trigger == "mbx-upgrade" {
-                            passed &= build["tests"] == "passed";
+                            passed &= build["tests"] == "passed"
+                                && build["steps"]["smoke"]["status"] == "passed";
                         }
                         if let Err(error) =
                             mbx_results(root, &worker.repo, job, &mut build, &reference, success)

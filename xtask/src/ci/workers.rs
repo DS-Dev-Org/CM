@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+pub(super) mod manage;
+
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -18,7 +20,8 @@ use super::{PLATFORMS, Platform, Result, capture, command, plan};
 const WORKFLOW: &str = "build.yml";
 const STATE: &str = "target/ci-dispatched.json";
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Kind {
     Standard,
     Mbx,
@@ -113,6 +116,77 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
             },
         )
         .replace("@KIND@", name)
+        .replace("@SOURCE@", source)
+        .replace("@RUNNER@", platform.runner)
+        .replace("@PLATFORM@", platform.name)
+        .replace("@HOST@", platform.host))
+}
+
+pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
+    if source != plan::candidate::REPOSITORY {
+        return Err("测试入口只能绑定 CM 主仓库".into());
+    }
+    let policy = json!({
+        "source": source,
+        "repository": kind.worker(owner(source)?, platform),
+        "platform": platform.name,
+        "pipeline": kind,
+        "environment": platform.test_environment(),
+        "generation": super::CACHE_GENERATION,
+        "paths": platform.dependency_paths(),
+        "sccache_version": (kind == Kind::Standard).then_some(super::SCCACHE_VERSION),
+        "dir": format!("cm/{}", super::SCCACHE_DIR),
+        "size": platform.sccache_size,
+    });
+    let check = include_str!("verify_plan.py")
+        .replace("@POLICY@", &policy.to_string())
+        .lines()
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("          {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (before, rest) = include_str!("test-worker.yml")
+        .split_once("@STANDARD@\n")
+        .unwrap();
+    let (standard, rest) = rest.split_once("@MBX@\n").unwrap();
+    let (mbx, after) = rest.split_once("@END@\n").unwrap();
+    let (name, cache, build) = match kind {
+        Kind::Standard => ("standard", "sccache", standard),
+        Kind::Mbx => ("mbx", "mbx", mbx),
+    };
+    let (container, python, setup) = if let Some(image) = platform.image {
+        (
+            format!("    container: {image}\n"),
+            "/opt/python/cp312-cp312/bin/python3",
+            concat!(
+                "      - name: 准备容器中的缓存压缩工具\n",
+                "        if: steps.checkout.outcome == 'success'\n",
+                "        run: rpm -q zstd || dnf install -y zstd\n"
+            ),
+        )
+    } else {
+        (
+            String::new(),
+            if platform.host.contains("windows") {
+                "python"
+            } else {
+                "python3"
+            },
+            "",
+        )
+    };
+    Ok(format!("{before}{build}{after}")
+        .replace("@GATE@", &check)
+        .replace("@PYTHON@", python)
+        .replace("@CONTAINER@", &container)
+        .replace("@CONTAINER_SETUP@", setup)
+        .replace("@KIND@", name)
+        .replace("@CACHE@", cache)
         .replace("@SOURCE@", source)
         .replace("@RUNNER@", platform.runner)
         .replace("@PLATFORM@", platform.name)
@@ -214,13 +288,13 @@ pub(super) fn api(root: &Path, endpoint: &str) -> Result<Value> {
 
 fn trigger(root: &Path, repo: &str, reference: &str, plan: &Value) -> Result<u64> {
     let endpoint = format!("repos/{repo}/actions/workflows/{WORKFLOW}/dispatches");
+    let body = dispatch_body(reference, plan)?;
     let mut child = command(root, "gh")
         .args(["api", "--method", "POST", &endpoint, "--input", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let body = dispatch_body(reference, plan)?;
     serde_json::to_writer(
         child.stdin.take().ok_or("GitHub API 标准输入不可用")?,
         &body,
@@ -239,6 +313,23 @@ fn trigger(root: &Path, repo: &str, reference: &str, plan: &Value) -> Result<u64
 }
 
 fn dispatch_body(reference: &str, plan: &Value) -> Result<Value> {
+    match (reference, plan["schema"].as_u64()) {
+        ("main", Some(1))
+            if plan.get("purpose").is_none()
+                && plan.get("source").is_none()
+                && plan.get("reuse").is_none()
+                && plan.get("worker").is_none()
+                && plan["sha"].as_str().is_some_and(plan::candidate::is_sha)
+                && matches!(
+                    plan["trigger"].as_str(),
+                    Some("push" | "tag" | "warmup" | "mbx-upgrade")
+                ) => {}
+        (plan::candidate::BRANCH, Some(2))
+            if plan["worker"]["branch"] == reference
+                && plan["cache"]["write"] == false
+                && plan.get("sha").is_none() => {}
+        _ => return Err("工作流分支与派发用途或协议不符".into()),
+    }
     Ok(json!({
         "ref": reference,
         "return_run_details": true,
@@ -482,10 +573,74 @@ mod tests {
     }
 
     #[test]
+    fn every_test_entry_executes_its_own_guard_before_checkout() {
+        use crate::ci::plan::candidate::{REPOSITORY, make, tests::example};
+        let repo = crate::ci::plan_fixture();
+        let root = repo.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let check = scratch.path().join("guard.py");
+        let input = scratch.path().join("plan.json");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        for kind in [Kind::Standard, Kind::Mbx] {
+            let request = example(root, kind);
+            for platform in PLATFORMS {
+                let yaml = render_test(REPOSITORY, platform, kind).unwrap();
+                assert!(yaml.contains("cache-mode: read"));
+                assert!(yaml.contains("actions: read"));
+                for forbidden in [
+                    "actions: write",
+                    "contents: write",
+                    "cache/save@",
+                    "cache prune",
+                    "persist-credentials: true",
+                    "@SOURCE@",
+                    "@PLATFORM@",
+                    "@POLICY@",
+                ] {
+                    assert!(!yaml.contains(forbidden), "{forbidden}");
+                }
+                let (prefix, check_and_build) = yaml.split_once("<<'CM_VERIFY'\n").unwrap();
+                let (guard, build) = check_and_build
+                    .split_once("\n          CM_VERIFY\n")
+                    .unwrap();
+                assert!(!prefix.contains("actions/checkout"));
+                assert!(!prefix.contains("actions/cache"));
+                assert!(build.contains("actions/checkout"));
+                let script = guard
+                    .lines()
+                    .map(|line| line.strip_prefix("          ").unwrap_or(line))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                fs::write(&check, script).unwrap();
+                let plan = make(root, platform, kind, request.clone()).unwrap();
+                assert!(dispatch_body("main", &plan).is_err());
+                assert!(dispatch_body("ci-test", &plan).is_ok());
+                let mut forged = plan.clone();
+                forged["schema"] = json!(1);
+                forged["trigger"] = json!("push");
+                forged["sha"] = plan["source"]["sha"].clone();
+                assert!(dispatch_body("main", &forged).is_err());
+                fs::write(&input, serde_json::to_vec(&plan).unwrap()).unwrap();
+                let mut verify = command(
+                    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+                    python,
+                );
+                verify
+                    .args(["-I", "xtask/src/ci/test_guard.py"])
+                    .arg(&check)
+                    .arg(&input);
+                capture(&mut verify).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn dispatch_sends_only_the_plan() {
-        let plan = json!({"sha": "test", "cache": {"write": false}});
-        let body = dispatch_body("validation/m0-05", &plan).unwrap();
-        assert_eq!(body["ref"], "validation/m0-05");
+        let plan =
+            json!({"schema":1, "trigger":"tag", "sha": "1".repeat(40), "cache": {"write": false}});
+        let body = dispatch_body("main", &plan).unwrap();
+        assert!(dispatch_body("ci-test", &plan).is_err());
+        assert_eq!(body["ref"], "main");
         assert_eq!(body["inputs"], json!({"plan": plan.to_string()}));
     }
 
