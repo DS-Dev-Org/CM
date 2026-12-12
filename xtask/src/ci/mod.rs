@@ -13,6 +13,7 @@ mod authority;
 mod benchmark;
 mod build;
 mod cache;
+mod fingerprint;
 mod manual;
 mod plan;
 mod reports;
@@ -183,6 +184,7 @@ fn capture(command: &mut Command) -> Result<Output> {
 pub(crate) fn run(root: &Path, args: &[String]) -> Result {
     authority::check(args)?;
     match args {
+        [cmd, target] if cmd == "fingerprints" => fingerprint::preview(root,Platform::find(target)?),
         [command, options @ ..] if command=="manual" => manual::select(root,options),
         [command, scope] if command=="schedule" && scope=="manual" => manual::queue(root),
         [command,number] if command == "preflight" => {
@@ -210,6 +212,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             println!("{}", host_required(&changed.stdout));
             Ok(())
         }
+        [action, platform] if action == "test-mods" => build::quick_mods(root, Platform::find(platform)?),
         [action, platform] if action == "prepare" => {
             build::prepare(root, Platform::find(platform)?)
         }

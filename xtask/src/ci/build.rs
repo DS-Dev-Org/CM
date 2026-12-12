@@ -409,20 +409,33 @@ fn compile(
     result
 }
 
-fn compile_binaries(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
-    let toolchain = upstream_toolchain(upstream)?;
-    run_command(workspace_tests(root, platform, mode).arg("--no-run"))?;
+pub(super) fn quick_mods(root: &Path, platform: &Platform) -> Result {
+    compile_mods(root, platform, Cache::None)
+}
+
+fn compile_mods(root: &Path, platform: &Platform, mode: Cache) -> Result {
     for fixture in fs::read_dir(root.join("tests/mods"))? {
         let directory = fixture?.path();
         if directory.join("Cargo.toml").is_file() {
-            run_command(
-                mode.cargo(root, platform, &directory)
-                    .args(["build", "--lib", "--locked"])
-                    .env_remove("CARGO_BUILD_TARGET")
-                    .env("CARGO_TARGET_DIR", root.join(TEST_MODS)),
-            )?;
+            compile_mod(root, platform, mode, &directory)?;
         }
     }
+    Ok(())
+}
+
+fn compile_mod(root: &Path, platform: &Platform, mode: Cache, directory: &Path) -> Result {
+    run_command(
+        mode.cargo(root, platform, directory)
+            .args(["build", "--lib", "--locked"])
+            .env_remove("CARGO_BUILD_TARGET")
+            .env("CARGO_TARGET_DIR", root.join(TEST_MODS)),
+    )
+}
+
+fn compile_binaries(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
+    let toolchain = upstream_toolchain(upstream)?;
+    run_command(workspace_tests(root, platform, mode).arg("--no-run"))?;
+    compile_mods(root, platform, mode)?;
 
     let mut build = mode.cargo(root, platform, upstream);
     build.env("RUSTUP_TOOLCHAIN", toolchain);
@@ -530,7 +543,7 @@ fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
     Ok(())
 }
 
-fn upstream_toolchain(upstream: &Path) -> Result<String> {
+pub(super) fn upstream_toolchain(upstream: &Path) -> Result<String> {
     let file = fs::read_to_string(upstream.join("rust-toolchain.toml"))?;
     let table = toml::from_str::<toml::Table>(&file)?;
     table
