@@ -18,7 +18,7 @@ def frames(index, key, tool=False):
             "type": "function_call", "call_id": "greeting", "name": "greet",
             "arguments": '{"name":"Sam"}'}}, done]
     item = {"type": "message", "role": "assistant", "id": f"message-{index}", "content": []}
-    text = "English answer" if index == 1 else "Next reply"
+    text = {0: '{"title":"Fixture session"}', 1: "English answer"}.get(index, "Next reply")
     return [
         start,
         {"type": "response.output_item.added", "output_index": 0, "item": item},
@@ -33,8 +33,19 @@ def frames(index, key, tool=False):
 
 @contextmanager
 def session(binary, fixtures, enabled, tool=False):
-    with tempfile.TemporaryDirectory(prefix="cm-io-") as directory, model_server(
-            lambda n, key: frames(n, key, tool)) as (url, requests):
+    requests = []
+    titles = []
+
+    def respond(request, key):
+        # TUI 通过独立的临时会话请求结构化标题。它不能消耗主对话的采样编号。
+        schema = ((request.get("text") or {}).get("format") or {}).get("schema") or {}
+        if schema.get("required") == ["title"] and "title" in schema.get("properties", {}):
+            titles.append(request)
+            return frames(0, key)
+        requests.append(request)
+        return frames(len(requests), key, tool)
+
+    with tempfile.TemporaryDirectory(prefix="cm-io-") as directory, model_server(respond) as (url, all_requests):
         root = Path(directory).resolve()
         home, cm, env, run = setup(binary, fixtures, root, url)
         for path in (cm / "model-io").glob("*.cmod"):
@@ -47,7 +58,14 @@ def session(binary, fixtures, enabled, tool=False):
                 "[modules]\nbanner=false\nupdates=false\ntelemetry=false\n", encoding="utf-8")
 
         configure(enabled)
-        yield root, home, env, requests, run, configure
+        try:
+            yield root, home, env, requests, run, configure
+        finally:
+            print(f"CM {enabled} 对话请求 {len(requests)}，自动标题 {len(titles)}", flush=True)
+        if "translator" in enabled:
+            assert "中文回复" not in str(all_requests) and "你好世界" not in str(all_requests)
+            for title in titles:
+                assert "Hello world" in str(title["input"]), "标题未使用提交译文"
 
 
 def messages(items, role):
@@ -200,7 +218,8 @@ def translation(master, pump, display, buf):
     if "English answer" in transcript_frame(buf):
         raise AssertionError("切回后仍显示英文原文")
     buf.clear()
-    os.write(master, b"\x1b")
+    # 该版本 Esc 会进入回退选择，q 直接关闭转录视图。
+    os.write(master, b"q")
     pump(0.8)
     submit(master, pump, "Follow up")
     pump(15, "Nextreply")
@@ -228,16 +247,21 @@ def check_budget(binary, fixtures):
             pump(20, "Turnbudgetexhausted")
             pump(3, "model.request·project")
             assert len(requests) == 1, "耗尽预算的采样仍然发送到了模型"
+            buf.clear()
             submit(master, pump, "New turn")
             pump(15, "Nextreply")
 
         check_tui(binary, root, env, scenario=terminal)
         assert len(requests) == 2
+        assert "Use greet" in messages(requests[0]["input"], "user")
+        assert "New turn" in messages(requests[1]["input"], "user")
         for request in requests:
             assert request["model"] == "cm-test-model", request["model"]
-            assert request["reasoning"]["effort"] == "high"
-            assert "Project instruction\n\nExtra instruction" in request["instructions"]
-            assert messages(request["input"], "developer")[-2:] == ["First segment", "Second segment"]
+            assert request["reasoning"]["effort"] == "high", request["reasoning"]
+            # 锁定版本把基础指令放在第一条 developer 消息中，后两条是追加的上下文。
+            developer = messages(request["input"], "developer")
+            assert developer[0].endswith("Project instruction\n\nExtra instruction"), developer[0][-120:]
+            assert developer[-2:] == ["First segment", "Second segment"]
         print("CM 项目模型、系统指令、推理参数、上下文和 G02A 终端预算恢复通过", flush=True)
 
 

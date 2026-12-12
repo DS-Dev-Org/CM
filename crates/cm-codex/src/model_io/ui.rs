@@ -57,6 +57,7 @@ type Key = (String, String);
 struct View {
     send: Option<Listener>,
     messages: VecDeque<Saved>,
+    title: Option<(String, String)>,
     restored: Vec<Saved>,
     waiting: BTreeMap<Key, tokio::sync::oneshot::Sender<Revision>>,
     finishing: BTreeMap<Key, JoinHandle<Result<(), String>>>,
@@ -112,6 +113,18 @@ fn show(value: Saved) {
     });
 }
 
+// 自动标题由另一个临时会话请求。它沿用提交时的译文，不能把界面保留的原文再发出去。
+pub fn title_input(thread: &str, source: &str) -> String {
+    let mut views = VIEWS.lock().unwrap();
+    if let Some(view) = views.get_mut(thread)
+        && let Some((original, submitted)) = view.title.take()
+        && original.trim() == source.trim()
+    {
+        return submitted;
+    }
+    source.to_owned()
+}
+
 pub(super) fn remember(thread: &str, mut saved: Vec<Saved>, replay: bool) {
     let mut views = VIEWS.lock().unwrap();
     let Some(view) = (if replay {
@@ -121,6 +134,25 @@ pub(super) fn remember(thread: &str, mut saved: Vec<Saved>, replay: bool) {
     }) else {
         return;
     };
+    if !replay && saved.first().is_some_and(|v| v.revision.kind == "user") {
+        view.title = saved
+            .iter()
+            .any(|v| !v.revision.changes.is_empty())
+            .then(|| {
+                (
+                    saved
+                        .iter()
+                        .map(|v| v.revision.original.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    saved
+                        .iter()
+                        .map(|v| v.revision.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            });
+    }
     // 一个上游条目可能由多个文本段组成，转录视图会把它们拼成一条消息。
     if saved.len() > 1 && saved[0].revision.kind == "assistant" {
         let rest = saved.split_off(1);

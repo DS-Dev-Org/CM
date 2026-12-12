@@ -15,7 +15,7 @@ use codex_protocol::models::{
 };
 pub use request::prepare;
 use serde::{Deserialize, Serialize};
-pub use ui::{Output, complete, edit, listen, placeholder, shortcut, toggle};
+pub use ui::{Output, complete, edit, listen, placeholder, shortcut, title_input, toggle};
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Saved {

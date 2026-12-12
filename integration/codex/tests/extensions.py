@@ -25,7 +25,8 @@ def model_server(response=None):
                 self.send_error(404)
                 return
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            requests.append(json.loads(body))
+            request = json.loads(body)
+            requests.append(request)
             key = f"cm-test-{len(requests)}"
             item = ({"type": "function_call", "call_id": "greeting", "name": "greet",
                      "arguments": '{"name":"Sam"}'} if len(requests) == 1 else
@@ -41,7 +42,7 @@ def model_server(response=None):
                     "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}}},
             ]
             if response:
-                frames = response(len(requests), key)
+                frames = response(request, key)
             data = "".join(f"data: {json.dumps(event)}\n\n" for event in frames).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

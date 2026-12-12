@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM Integration <cm-integration@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 02:07:23 +0800
+Subject: [PATCH] Use submitted text for CM automatic titles
+
+
+diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_title.rs
+index 268fb04ca7eff5294b5d0b7fdc6f4c7c2f897e7c..4977e9740a5fa2d0f5ee2add95fffa1d69dd29b2 100644
+--- a/codex-rs/tui/src/app/thread_title.rs
++++ b/codex-rs/tui/src/app/thread_title.rs
+@@ -101,7 +101,8 @@ impl App {
+                     self.chat_widget
+                         .display_thread_name(thread_id, title.clone());
+                 }
+-                (thread_title_prompt(source_text), fallback)
++                let submitted = cm_codex::model_io::title_input(&thread_id.to_string(), source_text);
++                (thread_title_prompt(&submitted), fallback)
+             }
+             ThreadTitleDestination::RenameSuggestion { .. } => {
+                 (recent_conversation_thread_title_prompt(source_text), None)
