@@ -320,7 +320,7 @@ fn verify_signature(bytes: &[u8], bundle: &[u8], signer: &Signer) -> Result<Inpu
     };
     let (helper, pin) = loader::read_input(&root.join(verifier_name), 128 * 1024 * 1024)
         .map_err(|_| failure("missing trusted verifier"))?;
-    if option_env!("CM_DISTRIBUTION_GH_SHA256") != Some(pin.sha256.as_str()) {
+    if option_env!("CM_DISTRIBUTION_GH_SHA256") != Some(pin.sha256()) {
         return Err(failure("verifier differs from the compiled Host pin"));
     }
     // Reuse sealed snapshots so exec and verifier inputs cannot reopen replaced candidate bytes.

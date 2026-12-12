@@ -470,7 +470,7 @@ fn snapshot(candidate: Candidate, path: &Path) -> Result<InstallationSnapshot, c
         candidate
             .pins
             .first()
-            .map(|pin| (pin.size, pin.sha256.clone()))
+            .map(|pin| (pin.size(), pin.sha256().to_owned()))
     } else {
         None
     };
@@ -618,7 +618,7 @@ pub(crate) fn candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
 pub(crate) fn stored_candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
     let invalid = |message: String| crate::LoadError::input("manifest_parse", "", &message);
     let (manifest, pin) = read_manifest(package)?;
-    let manifest_sha256 = pin.sha256.clone();
+    let manifest_sha256 = pin.sha256().to_owned();
     let tree = directory_entries(package).map_err(invalid)?;
     let mut files = BTreeMap::new();
     let mut pins = vec![pin];

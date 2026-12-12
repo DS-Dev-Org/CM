@@ -131,7 +131,7 @@ pub(crate) fn managed_identity() -> Result<ManagedHost, LoadError> {
         executable_sha256: loader::executable_hash(&executable)
             .map_err(|e| LoadError::input("package", "", &e))?,
         executable,
-        inventory_sha256: pin.sha256,
+        inventory_sha256: pin.sha256().to_owned(),
         target: loader::TARGET.into(),
     })
 }
@@ -337,7 +337,7 @@ impl PackagePin {
             loader::read_input(&root.join("cm-runtime-files.json"), 4 * 1024 * 1024)
                 .map_err(|_| invalid())?;
         let record: Inventory = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if inventory.sha256 != host.inventory_sha256
+        if inventory.sha256() != host.inventory_sha256
             || record.files.len() > 4096
             || record.files.iter().any(|entry| !relative(&entry.path))
         {

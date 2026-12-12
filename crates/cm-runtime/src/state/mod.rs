@@ -10,8 +10,6 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::ffi::OsStr;
 use std::fs;
-#[cfg(not(windows))]
-use std::fs::{File, Metadata};
 use std::io::{Read, Write};
 #[cfg(not(windows))]
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -25,6 +23,9 @@ use sha2::{Digest, Sha256};
 
 use crate::LoadError;
 use crate::config::Options;
+use crate::fs::{
+    Handle as File, Inode, MetadataStamp, Pin as SharedPin, PrivateMetadata as Metadata,
+};
 use crate::loader::{self, Manifest};
 use crate::package::ManagedHost;
 use crate::profile::{self, Directory, Generation, Snapshot, Transaction};
@@ -37,68 +38,16 @@ const MAX_TOTAL_ENTRIES: usize = MAX_ENTRIES * 32;
 
 type Result<T> = std::result::Result<T, LoadError>;
 
-#[cfg(windows)]
-type File = loader::Handle;
-#[cfg(not(windows))]
-type Inode = u64;
-#[cfg(windows)]
-type Inode = [u8; 16];
-
-#[cfg(windows)]
-struct Metadata {
-    information: loader::Information,
-    descriptor: String,
-}
-
-#[cfg(windows)]
-impl Metadata {
-    fn len(&self) -> u64 {
-        self.information.size
-    }
-
-    fn dev(&self) -> u64 {
-        self.information.identity.0
-    }
-
-    fn ino(&self) -> Inode {
-        self.information.identity.1
-    }
-}
+type Pin = SharedPin<MetadataStamp>;
 
 fn file_metadata(file: &File) -> Result<Metadata> {
-    #[cfg(not(windows))]
-    {
-        file.metadata().map_err(io)
-    }
-    #[cfg(windows)]
-    {
-        let before = loader::information(file).map_err(|e| failure("state_ownership", &e))?;
-        let (attributes, descriptor) = file
-            .private_metadata()
-            .map_err(|e| failure("state_ownership", &e))?;
-        let information = loader::information(file).map_err(|e| failure("state_ownership", &e))?;
-        if before != information || attributes != information.attributes {
-            return Err(failure(
-                "input_drift",
-                "state metadata changed while reading",
-            ));
+    crate::fs::private_metadata(file).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            failure("input_drift", &error.to_string())
+        } else {
+            io(error)
         }
-        Ok(Metadata {
-            information,
-            descriptor,
-        })
-    }
-}
-
-fn record_mode(metadata: &Metadata) -> u32 {
-    #[cfg(not(windows))]
-    {
-        metadata.mode() & 0o777
-    }
-    #[cfg(windows)]
-    {
-        metadata.information.attributes
-    }
+    })
 }
 
 fn failure(code: &str, message: &str) -> LoadError {
@@ -318,47 +267,12 @@ fn open_child(parent: &Directory, name: &str) -> Result<Directory> {
     Ok(child)
 }
 
-#[cfg(windows)]
 fn regular(parent: &Directory, name: &str) -> Result<File> {
     parent
         .check()
         .map_err(|_| failure("input_drift", "state directory changed"))?;
-    let file = loader::open_at(&parent.file, OsStr::new(name), false)
-        .map_err(|_| failure("state_ownership", "state file is absent or unsafe"))?;
-    file.check_private()
-        .map_err(|_| failure("state_ownership", "state file is not private"))?;
-    Ok(file)
-}
-
-#[cfg(not(windows))]
-fn regular(parent: &Directory, name: &str) -> Result<File> {
-    let name = CString::new(name).map_err(|_| failure("state_ownership", "invalid file name"))?;
-    let fd = unsafe {
-        libc::openat(
-            parent.file.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(failure(
-            "state_ownership",
-            "state file is absent or is a link",
-        ));
-    }
-    let file = unsafe { File::from_raw_fd(fd) };
-    let metadata = file.metadata().map_err(io)?;
-    if !metadata.is_file()
-        || metadata.nlink() != 1
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o7077 != 0
-    {
-        return Err(failure(
-            "state_ownership",
-            "state must be a private regular file with one link",
-        ));
-    }
-    Ok(file)
+    crate::fs::private_regular(&parent.file, OsStr::new(name))
+        .map_err(|error| failure("state_ownership", &error))
 }
 
 struct Store {
@@ -519,7 +433,7 @@ impl Store {
                 .map_err(|_| failure("input_drift", "state directory identity changed"))?;
         }
         self.identity
-            .revalidate()
+            .revalidate_metadata()
             .map_err(|_| failure("input_drift", "state home identity changed"))?;
         #[cfg(not(windows))]
         let current = regular(&self.root, ".lease")?;
@@ -545,79 +459,6 @@ impl Store {
     }
 }
 
-#[derive(PartialEq, Eq)]
-#[cfg(not(windows))]
-struct Stamp(u64, u64, u64, u32, u32, u64, i64, i64, i64, i64);
-
-#[cfg(not(windows))]
-fn stamp(metadata: &Metadata) -> Stamp {
-    Stamp(
-        metadata.dev(),
-        metadata.ino(),
-        metadata.len(),
-        metadata.mode(),
-        metadata.uid(),
-        metadata.nlink(),
-        metadata.mtime(),
-        metadata.mtime_nsec(),
-        metadata.ctime(),
-        metadata.ctime_nsec(),
-    )
-}
-
-#[cfg(windows)]
-#[derive(PartialEq, Eq)]
-struct Stamp(loader::Information, String);
-
-#[cfg(windows)]
-fn stamp(metadata: &Metadata) -> Stamp {
-    Stamp(metadata.information.clone(), metadata.descriptor.clone())
-}
-
-struct Pin {
-    path: PathBuf,
-    stamp: Stamp,
-    directory: bool,
-}
-
-impl Pin {
-    fn new(path: PathBuf, file: &File, directory: bool) -> Result<Self> {
-        Ok(Self {
-            path,
-            stamp: stamp(&file_metadata(file)?),
-            directory,
-        })
-    }
-
-    fn revalidate(&self) -> Result<()> {
-        let file = if self.directory {
-            loader::open_directory(&self.path)
-                .map_err(|_| failure("input_drift", "state directory replaced"))?
-        } else {
-            let parent = Directory::open(
-                self.path
-                    .parent()
-                    .ok_or_else(|| failure("state_ownership", "missing parent"))?,
-            )
-            .map_err(|_| failure("input_drift", "state parent replaced"))?;
-            regular(
-                &parent,
-                self.path
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .ok_or_else(|| failure("state_ownership", "invalid state file path"))?,
-            )?
-        };
-        if stamp(&file_metadata(&file)?) != self.stamp {
-            return Err(failure(
-                "input_drift",
-                "state input changed during operation",
-            ));
-        }
-        Ok(())
-    }
-}
-
 fn read_marker(parent: &Directory, name: &str, limit: u64) -> Result<(Vec<u8>, Pin)> {
     let mut file = regular(parent, name)?;
     let before = file_metadata(&file)?;
@@ -629,14 +470,10 @@ fn read_marker(parent: &Directory, name: &str, limit: u64) -> Result<(Vec<u8>, P
         .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(io)?;
-    if bytes.len() as u64 != before.len() || stamp(&before) != stamp(&file_metadata(&file)?) {
+    if bytes.len() as u64 != before.len() || before != file_metadata(&file)? {
         return Err(failure("input_drift", "state marker changed while reading"));
     }
-    let pin = Pin {
-        path: parent.path.join(name),
-        stamp: stamp(&before),
-        directory: false,
-    };
+    let pin = Pin::from_metadata(parent.path.join(name), before, false);
     Ok((bytes, pin))
 }
 
@@ -649,7 +486,8 @@ impl Guard {
     pub(crate) fn revalidate(&self) -> Result<()> {
         self.store.revalidate()?;
         for pin in &self.pins {
-            pin.revalidate()?;
+            pin.revalidate_metadata()
+                .map_err(|error| failure("input_drift", &error))?;
         }
         Ok(())
     }
@@ -907,13 +745,13 @@ fn copy_file(
             output.write_all(&buffer[..length]).map_err(io)?;
         }
     }
-    if bytes != before.len() || stamp(&before) != stamp(&file_metadata(&input)?) {
+    if bytes != before.len() || before != file_metadata(&input)? {
         return Err(failure("input_drift", "state file changed while copying"));
     }
     if let Some(output) = &output {
         #[cfg(not(windows))]
         {
-            if unsafe { libc::fchmod(output.as_raw_fd(), before.mode() & 0o777) } != 0 {
+            if unsafe { libc::fchmod(output.as_raw_fd(), before.record_mode()) } != 0 {
                 return Err(io(std::io::Error::last_os_error()));
             }
             output.sync_all().map_err(io)?;
@@ -930,18 +768,16 @@ fn copy_file(
         relative,
         Record {
             directory: false,
-            mode: record_mode(&before),
+            mode: before.record_mode(),
             #[cfg(windows)]
             descriptor: before.descriptor.clone(),
             size: bytes,
             sha256: Some(format!("{:x}", digest.finalize())),
         },
     )?;
-    capture.pins.push(Pin {
-        path: source.path.join(name),
-        stamp: stamp(&before),
-        directory: false,
-    });
+    capture
+        .pins
+        .push(Pin::from_metadata(source.path.join(name), before, false));
     Ok(())
 }
 
@@ -959,7 +795,7 @@ fn walk(
         relative,
         Record {
             directory: true,
-            mode: record_mode(&before),
+            mode: before.record_mode(),
             #[cfg(windows)]
             descriptor: before.descriptor.clone(),
             size: 0,
@@ -982,7 +818,7 @@ fn walk(
             copy_file(source, destination, name, &path, budget, capture)?;
         }
     }
-    if entries != names(source)? || stamp(&before) != stamp(&file_metadata(&source.file)?) {
+    if entries != names(source)? || before != file_metadata(&source.file)? {
         return Err(failure(
             "input_drift",
             "state directory changed while copying",
@@ -991,7 +827,7 @@ fn walk(
     if let Some(destination) = destination {
         #[cfg(not(windows))]
         {
-            if unsafe { libc::fchmod(destination.file.as_raw_fd(), before.mode() & 0o777) } != 0 {
+            if unsafe { libc::fchmod(destination.file.as_raw_fd(), before.record_mode()) } != 0 {
                 return Err(io(std::io::Error::last_os_error()));
             }
             destination.file.sync_all().map_err(io)?;
@@ -1002,11 +838,9 @@ fn walk(
             .copy_metadata(&source.file)
             .map_err(|e| profile::failure(&e))?;
     }
-    capture.pins.push(Pin {
-        path: source.path.clone(),
-        stamp: stamp(&before),
-        directory: true,
-    });
+    capture
+        .pins
+        .push(Pin::from_metadata(source.path.clone(), before, true));
     Ok(())
 }
 
@@ -1062,18 +896,16 @@ fn capture_owner(
             &relative,
             Record {
                 directory: true,
-                mode: record_mode(&metadata),
+                mode: metadata.record_mode(),
                 #[cfg(windows)]
                 descriptor: metadata.descriptor.clone(),
                 size: 0,
                 sha256: None,
             },
         )?;
-        capture.pins.push(Pin {
-            path: directory.path,
-            stamp: stamp(&metadata),
-            directory: true,
-        });
+        capture
+            .pins
+            .push(Pin::from_metadata(directory.path, metadata, true));
     }
     walk(
         &source,
@@ -1117,11 +949,14 @@ fn capture_tree(root: &Directory, owners: &BTreeMap<String, Owner>) -> Result<Ca
     for (id, owner) in owners {
         capture_owner(root, None, id, owner, &mut capture)?;
     }
-    capture
-        .pins
-        .push(Pin::new(root.path.clone(), &root.file, true)?);
+    capture.pins.push(Pin::from_metadata(
+        root.path.clone(),
+        file_metadata(&root.file)?,
+        true,
+    ));
     for pin in &capture.pins {
-        pin.revalidate()?;
+        pin.revalidate_metadata()
+            .map_err(|error| failure("input_drift", &error))?;
     }
     Ok(capture)
 }
@@ -1196,7 +1031,8 @@ pub(crate) fn preview(
         }
     }
     for pin in capture.pins {
-        pin.revalidate()?;
+        pin.revalidate_metadata()
+            .map_err(|error| failure("input_drift", &error))?;
     }
     store.revalidate()
 }
@@ -1293,7 +1129,8 @@ pub(crate) fn reconcile(
                 create_owner(&stage, id, owner)?;
             }
             for pin in &source_pins {
-                pin.revalidate()?;
+                pin.revalidate_metadata()
+                    .map_err(|error| failure("input_drift", &error))?;
             }
             held.revalidate()?;
             let id = random_id()?;
@@ -1378,7 +1215,11 @@ pub(crate) fn acquire_runtime(
             }
             let owned = owner_directory(&tree, id, owner)?;
             // Mutable payloads are deliberately not pinned across a business session.
-            held.pins.push(Pin::new(owned.path, &owned.file, true)?);
+            held.pins.push(Pin::from_metadata(
+                owned.path,
+                file_metadata(&owned.file)?,
+                true,
+            ));
         }
         held.store.revalidate()?;
     } else if !selected_state.is_empty() {
@@ -1510,7 +1351,8 @@ fn checkpoint(mut transaction: Transaction, options: &Options) -> Result<Value> 
             )
         })?;
         for pin in expected.pins.iter().chain(copied.pins.iter()) {
-            pin.revalidate()?;
+            pin.revalidate_metadata()
+                .map_err(|error| failure("input_drift", &error))?;
         }
         current.revalidate()?;
         prepared.revalidate()?;
@@ -1666,11 +1508,12 @@ fn restore(
             }
         }
         for pin in &pins {
-            pin.revalidate()?;
+            pin.revalidate_metadata()
+                .map_err(|error| failure("input_drift", &error))?;
         }
         held.revalidate()?;
         checkpoint_pin
-            .revalidate()
+            .revalidate_metadata()
             .map_err(|_| failure("input_drift", "checkpoint manifest replaced"))?;
         fault(1)?;
         let tree = random_id()?;
@@ -1782,7 +1625,8 @@ fn cleanup(tree: &Directory, id: &str, owner: &Owner) -> Result<()> {
     let mut captured = Capture::default();
     walk(&root, None, id, &mut Budget::default(), &mut captured)?;
     for pin in &captured.pins {
-        pin.revalidate()?;
+        pin.revalidate_metadata()
+            .map_err(|error| failure("input_drift", &error))?;
     }
     fault(2)?;
     drop(root);
@@ -1867,7 +1711,8 @@ fn clean(
             pins.extend(copied.pins);
         }
         for pin in &pins {
-            pin.revalidate()?;
+            pin.revalidate_metadata()
+                .map_err(|error| failure("input_drift", &error))?;
         }
         held.revalidate()?;
         let tree = random_id()?;
@@ -1950,7 +1795,7 @@ pub fn run(home: &Path, command: Command<'_>, options: &Options) -> Result<Value
         let directory = Directory::open(&root)
             .map_err(|_| failure("state_ownership", "unsafe working tree"))?;
         owner_directory(&directory, id, owner)?;
-        pin.revalidate()
+        pin.revalidate_metadata()
             .map_err(|_| failure("input_drift", "state home identity changed"))?;
         current.revalidate()?;
         return Ok(
@@ -2186,7 +2031,7 @@ mod tests {
             old.entries
         );
         for pin in old.pins.iter().chain(copied.pins.iter()) {
-            pin.revalidate().unwrap();
+            pin.revalidate_metadata().unwrap();
         }
         #[cfg(windows)]
         {
@@ -2336,13 +2181,18 @@ mod tests {
             let pinned = regular(&own, "value").unwrap();
             assert!(fs::rename(&path, home.0.join("old-value")).is_err());
             for pin in &capture.pins {
-                pin.revalidate().unwrap();
+                pin.revalidate_metadata().unwrap();
             }
             drop(pinned);
         }
         fs::rename(&path, home.0.join("old-value")).unwrap();
         own.create_file("value", b"example-tool").unwrap();
-        assert!(capture.pins.iter().any(|pin| pin.revalidate().is_err()));
+        assert!(
+            capture
+                .pins
+                .iter()
+                .any(|pin| pin.revalidate_metadata().is_err())
+        );
         assert_eq!(fs::read(home.0.join("old-value")).unwrap(), b"example-tool");
         let mut captured = Capture::default();
         let mut budget = Budget {

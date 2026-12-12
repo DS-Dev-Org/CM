@@ -10,19 +10,22 @@ mod windows;
 
 #[cfg(not(windows))]
 pub(crate) use linux::{
-    Handle, entries, entry_is_dir, information, open_at, open_directory, try_lock,
+    Handle, adopt_private_directory, check_private_directory, discard, entries, entry_is_dir,
+    information, open_at, open_directory, private_metadata, private_regular, try_lock,
 };
 #[cfg(not(windows))]
 pub(super) use linux::{discard_file, rename, write_file};
 #[cfg(windows)]
 pub(crate) use windows::{
-    Handle, entries, entry_is_dir, information, open_at, open_directory, open_lock, try_lock,
+    Handle, adopt_private_directory, check_private_directory, discard, entries, entry_is_dir,
+    information, open_at, open_directory, open_lock, private_metadata, private_regular, try_lock,
 };
 
 #[cfg(not(windows))]
-pub(crate) type Identity = (u64, u64);
+pub(crate) type Inode = u64;
 #[cfg(windows)]
-pub(crate) type Identity = (u64, [u8; 16]);
+pub(crate) type Inode = [u8; 16];
+pub(crate) type Identity = (u64, Inode);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Information {
@@ -38,4 +41,36 @@ pub(crate) struct Information {
 
 pub(crate) fn identity(file: &Handle) -> Result<Identity, String> {
     Ok(information(file)?.identity)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PrivateMetadata {
+    information: Information,
+    #[cfg(not(windows))]
+    mode: u32,
+    #[cfg(not(windows))]
+    owner: u32,
+    #[cfg(windows)]
+    pub(crate) descriptor: String,
+}
+
+impl PrivateMetadata {
+    pub(crate) fn len(&self) -> u64 {
+        self.information.size
+    }
+
+    pub(crate) fn dev(&self) -> u64 {
+        self.information.identity.0
+    }
+
+    pub(crate) fn ino(&self) -> Inode {
+        self.information.identity.1
+    }
+
+    pub(crate) fn record_mode(&self) -> u32 {
+        #[cfg(not(windows))]
+        return self.mode & 0o777;
+        #[cfg(windows)]
+        self.information.attributes
+    }
 }

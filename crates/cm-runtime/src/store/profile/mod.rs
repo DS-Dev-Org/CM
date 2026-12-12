@@ -5,14 +5,6 @@
 
 //! Immutable package generations; only cm-profile.json changes at activation.
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(not(windows))]
-use std::ffi::CString;
-#[cfg(not(windows))]
-use std::os::fd::AsRawFd;
-#[cfg(not(windows))]
-use std::os::unix::ffi::OsStrExt;
-#[cfg(not(windows))]
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -424,19 +416,6 @@ impl Transaction {
                 return Err("CM home overlaps Host package or official profile".into());
             }
             if !home.exists() {
-                #[cfg(not(windows))]
-                {
-                    let parent =
-                        loader::open_directory(home.parent().ok_or("missing home parent")?)?;
-                    let name =
-                        CString::new(home.file_name().ok_or("missing home name")?.as_bytes())
-                            .map_err(|e| e.to_string())?;
-                    if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
-                        return Err(std::io::Error::last_os_error().to_string());
-                    }
-                    parent.sync_all().map_err(|e| e.to_string())?;
-                }
-                #[cfg(windows)]
                 Directory::create_home(home)?;
             }
             let raw = loader::open_directory(home)?;
@@ -447,14 +426,7 @@ impl Transaction {
                 if crate::fs::entries(&raw)?.next().transpose()?.is_some() {
                     return Err("refusing to adopt a nonempty, unmarked profile".into());
                 }
-                #[cfg(not(windows))]
-                if raw.metadata().map_err(|e| e.to_string())?.uid() != unsafe { libc::geteuid() }
-                    || unsafe { libc::fchmod(raw.as_raw_fd(), 0o700) } != 0
-                {
-                    return Err("cannot own private CM home".into());
-                }
-                #[cfg(windows)]
-                raw.check_private()?;
+                crate::fs::adopt_private_directory(&raw)?;
                 let root = Directory {
                     file: raw,
                     path: home.into(),
@@ -527,7 +499,8 @@ impl Transaction {
                 loader::read_input(&config, loader::MAX_MANIFEST)
                     .map_err(|e| failure(&e))?
                     .1
-                    .sha256,
+                    .sha256()
+                    .to_owned(),
             )
         } else {
             None

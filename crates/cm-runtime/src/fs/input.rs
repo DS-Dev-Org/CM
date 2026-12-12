@@ -8,38 +8,53 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::sys::Identity;
-use super::sys::{Handle, Information, information, open_at, open_directory};
+use super::Directory;
+use super::sys::{
+    Handle, Identity, Information, PrivateMetadata, information, open_at, open_directory,
+    private_metadata, private_regular,
+};
 
 pub(crate) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
 #[derive(Clone)]
-pub(crate) struct Pin {
+pub(crate) struct Pin<T = Content> {
     path: PathBuf,
-    pub sha256: String,
-    pub size: u64,
+    stamp: T,
+}
+
+#[derive(Clone)]
+pub(crate) struct Content {
+    sha256: String,
     limit: u64,
     information: Information,
 }
 
 impl Pin {
     pub(crate) fn identity(&self) -> Identity {
-        self.information.identity
+        self.stamp.information.identity
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        self.stamp.information.size
+    }
+
+    pub(crate) fn sha256(&self) -> &str {
+        &self.stamp.sha256
     }
 
     pub(crate) fn revalidate(&self) -> Result<(), String> {
         let inspect = || {
-            let (file, now) = open_bounded(&self.path, self.limit)?;
-            if self.information == now {
+            let (file, now) = open_bounded(&self.path, self.stamp.limit)?;
+            if self.stamp.information == now {
                 return Ok(());
             }
-            if self.information.identity != now.identity || self.size != now.size {
+            if self.identity() != now.identity || self.size() != now.size {
                 return Err("file identity or size changed".into());
             }
-            let current = hash(&read_bounded(file, &now, self.limit)?);
-            if self.sha256 != current {
+            let current = hash(&read_bounded(file, &now, self.stamp.limit)?);
+            if self.sha256() != current {
                 return Err(format!("input bytes changed to sha256={current}"));
             }
             Ok(())
@@ -48,10 +63,41 @@ impl Pin {
             format!(
                 "locked input {} expected size={} sha256={}: {error}",
                 self.path.display(),
-                self.size,
-                self.sha256
+                self.size(),
+                self.sha256()
             )
         })
+    }
+}
+
+pub(crate) struct MetadataStamp {
+    metadata: PrivateMetadata,
+    directory: bool,
+}
+
+impl Pin<MetadataStamp> {
+    pub(crate) fn from_metadata(path: PathBuf, metadata: PrivateMetadata, directory: bool) -> Self {
+        Self {
+            path,
+            stamp: MetadataStamp {
+                metadata,
+                directory,
+            },
+        }
+    }
+
+    pub(crate) fn revalidate_metadata(&self) -> Result<(), String> {
+        let file = if self.stamp.directory {
+            open_directory(&self.path)?
+        } else {
+            let parent = Directory::open(self.path.parent().ok_or("missing parent")?)?;
+            let name = self.path.file_name().ok_or("missing file name")?;
+            private_regular(&parent.file, name)?
+        };
+        if private_metadata(&file).map_err(|error| error.to_string())? != self.stamp.metadata {
+            return Err("state input changed during operation".into());
+        }
+        Ok(())
     }
 }
 
@@ -87,10 +133,11 @@ pub(crate) fn read_input(path: &Path, limit: u64) -> Result<(Vec<u8>, Pin), Stri
     let bytes = read_bounded(file, &information, limit)?;
     let pin = Pin {
         path: path.into(),
-        sha256: hash(&bytes),
-        size: information.size,
-        limit,
-        information,
+        stamp: Content {
+            sha256: hash(&bytes),
+            limit,
+            information,
+        },
     };
     Ok((bytes, pin))
 }
@@ -115,23 +162,23 @@ mod tests {
         let (_, pin) = read_input(&file, 10).unwrap();
         pin.revalidate().unwrap();
         let mut cached = pin.clone();
-        cached.sha256 = "stored digest".into();
+        cached.stamp.sha256 = "stored digest".into();
         cached.revalidate().unwrap();
-        cached.information.modified.0 -= 1;
+        cached.stamp.information.modified.0 -= 1;
         assert!(cached.revalidate().is_err());
         let mut changed = pin.clone();
-        changed.information.identity.0 ^= 1;
+        changed.stamp.information.identity.0 ^= 1;
         assert!(changed.revalidate().is_err());
         #[cfg(not(windows))]
         {
             let mut changed = pin.clone();
-            changed.information.identity.1 ^= 1;
+            changed.stamp.information.identity.1 ^= 1;
             assert!(changed.revalidate().is_err());
         }
         #[cfg(windows)]
         for byte in 0..16 {
             let mut changed = pin.clone();
-            changed.information.identity.1[byte] ^= 1;
+            changed.stamp.information.identity.1[byte] ^= 1;
             assert!(changed.revalidate().is_err());
         }
         std::fs::remove_dir_all(path).unwrap();

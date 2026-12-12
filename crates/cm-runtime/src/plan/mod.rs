@@ -748,7 +748,7 @@ fn prepare_selection(
             .map_err(|e| failure("selection", "", None, &e))?;
         let selection = crate::config::Selection::parse(&bytes)
             .map_err(|e| failure("selection", "", None, &e))?;
-        let sha = Some(pin.sha256.clone());
+        let sha = Some(pin.sha256().to_owned());
         pins.push((String::new(), pin));
         (selection, sha)
     } else {

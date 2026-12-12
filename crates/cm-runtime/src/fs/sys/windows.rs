@@ -26,7 +26,138 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::{ERROR_INVALID_NAME, HANDLE, RtlNtStatusToDosError};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::Information;
+use super::{Information, PrivateMetadata};
+use crate::fs::Directory;
+
+pub(crate) fn check_private_directory(file: &Handle) -> Result<(), String> {
+    file.check_private()
+}
+
+pub(crate) fn adopt_private_directory(file: &Handle) -> Result<(), String> {
+    file.check_private()
+}
+
+impl Directory {
+    pub(crate) fn snapshots() -> Result<Self, String> {
+        let file = crate::fs::Handle::snapshot_root()?;
+        let path = file.path().to_owned();
+        Ok(Self { file, path })
+    }
+
+    pub(crate) fn run_snapshot_child(
+        &self,
+        name: &str,
+        command: &mut std::process::Command,
+    ) -> Result<std::process::ExitStatus, String> {
+        let stage = self.staging(name)?;
+        let expected = crate::fs::identity(&stage.file)?;
+        let path = stage.path.clone();
+        drop(stage);
+        let stage = Self::open(&path)?;
+        if crate::fs::identity(&stage.file)? != expected {
+            return Err("snapshot staging identity changed before launch".into());
+        }
+        let status = command.env("CM_WINDOWS_SNAPSHOT_ROOT", &path).status();
+        drop(stage);
+        discard(self, name, expected).map_err(|error| {
+            format!(
+                "snapshot cleanup failed; retained {}: {error}",
+                path.display()
+            )
+        })?;
+        status.map_err(|error| format!("snapshot child launch failed: {error}"))
+    }
+
+    pub(crate) fn create_home(path: &Path) -> Result<Self, String> {
+        let parent = crate::fs::open_directory(path.parent().ok_or("missing home parent")?)?;
+        let file = parent.create_home(path.file_name().ok_or("missing home name")?)?;
+        let result = Self {
+            file,
+            path: path.into(),
+        };
+        result
+            .check()
+            .map_err(|error| format!("committed: private home created; {error}"))?;
+        Ok(result)
+    }
+
+    pub(crate) fn child_mode(&self, name: &str, create_only: bool) -> Result<Self, String> {
+        self.check()?;
+        let result = Self {
+            file: self.file.create_directory(OsStr::new(name), create_only)?,
+            path: self.path.join(name),
+        };
+        result.check()?;
+        self.file.sync_private_directory()?;
+        self.check()?;
+        Ok(result)
+    }
+
+    // The caller must flush, revalidate, and discard its staging tree on failure.
+    pub(crate) fn create_output(&self, name: &str) -> Result<crate::fs::Handle, String> {
+        self.check()?;
+        self.file.create_output(OsStr::new(name))
+    }
+
+    pub(crate) fn writer_file(&self, create: bool) -> Result<crate::fs::Handle, String> {
+        self.check()?;
+        crate::fs::open_lock(&self.file, OsStr::new(".cm-write.lock"), create)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn remove(
+        &self,
+        name: &OsStr,
+        expected: crate::fs::Identity,
+        directory: bool,
+    ) -> Result<(), String> {
+        self.check()?;
+        self.file.remove(name, expected, directory)?;
+        self.file
+            .sync_private_directory()
+            .and_then(|()| self.check())
+            .map_err(|error| format!("committed: private removal completed; {error}"))
+    }
+}
+
+pub(crate) fn discard(
+    parent: &Directory,
+    name: &str,
+    expected: crate::fs::Identity,
+) -> Result<(), String> {
+    parent.check()?;
+    let file = crate::fs::open_at(&parent.file, OsStr::new(name), true)?;
+    if crate::fs::identity(&file)? != expected {
+        return Err("staging directory identity changed".into());
+    }
+    let stage = Directory {
+        file,
+        path: parent.path.join(name),
+    };
+    stage.check()?;
+    let names = crate::fs::entries(&stage.file)?.collect::<Result<Vec<_>, _>>()?;
+    for name in names {
+        if let Ok(file) = crate::fs::open_at(&stage.file, &name, true) {
+            file.check_private()?;
+            let expected = crate::fs::identity(&file)?;
+            drop(file);
+            discard(
+                &stage,
+                name.to_str().ok_or("non-UTF8 staging name")?,
+                expected,
+            )?;
+        } else {
+            let file = crate::fs::open_at(&stage.file, &name, false)?;
+            file.check_private()?;
+            let expected = crate::fs::identity(&file)?;
+            drop(file);
+            stage.remove(&name, expected, false)?;
+        }
+    }
+    stage.check()?;
+    drop(stage);
+    parent.remove(OsStr::new(name), expected, true)
+}
 
 pub(crate) fn entries(
     file: &Handle,
@@ -210,10 +341,6 @@ impl Handle {
             return Err(io::Error::last_os_error().to_string());
         }
         Ok(())
-    }
-
-    pub(crate) fn identity(&self) -> Result<super::Identity, String> {
-        Ok(information(self)?.identity)
     }
 
     pub(crate) fn create_file(&self, name: &OsStr, bytes: &[u8]) -> Result<(), String> {
@@ -456,6 +583,28 @@ pub(crate) fn information(file: &Handle) -> Result<Information, String> {
         links: u64::from(info.links),
         attributes: info.attributes,
     })
+}
+
+pub(crate) fn private_metadata(file: &Handle) -> io::Result<PrivateMetadata> {
+    let before = information(file).map_err(io::Error::other)?;
+    let (attributes, descriptor) = file.private_metadata().map_err(io::Error::other)?;
+    let information = information(file).map_err(io::Error::other)?;
+    if before != information || attributes != information.attributes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "state metadata changed while reading",
+        ));
+    }
+    Ok(PrivateMetadata {
+        information,
+        descriptor,
+    })
+}
+
+pub(crate) fn private_regular(parent: &Handle, name: &OsStr) -> Result<Handle, String> {
+    let file = open_at(parent, name, false)?;
+    file.check_private()?;
+    Ok(file)
 }
 
 #[unsafe(no_mangle)]

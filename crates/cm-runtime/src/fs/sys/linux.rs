@@ -7,11 +7,129 @@ use std::ffi::{CString, OsStr, OsString};
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::{Identity, Information};
+use super::{Identity, Information, PrivateMetadata};
+use crate::fs::Directory;
 
 pub(crate) use std::fs::File as Handle;
+
+pub(crate) fn check_private_directory(file: &Handle) -> Result<(), String> {
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+        return Err("managed directory must be owned by this user and private (0700)".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn adopt_private_directory(file: &Handle) -> Result<(), String> {
+    if file.metadata().map_err(|error| error.to_string())?.uid() != unsafe { libc::geteuid() }
+        || unsafe { libc::fchmod(file.as_raw_fd(), 0o700) } != 0
+    {
+        return Err("cannot own private CM home".into());
+    }
+    Ok(())
+}
+
+impl Directory {
+    pub(crate) fn create_home(path: &Path) -> Result<Self, String> {
+        let parent = open_directory(path.parent().ok_or("missing home parent")?)?;
+        let name = component(path.file_name().ok_or("missing home name")?)?;
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        parent.sync_all().map_err(|error| error.to_string())?;
+        Self::open(path)
+    }
+
+    pub(crate) fn child_mode(&self, name: &str, create_only: bool) -> Result<Self, String> {
+        let name_c = CString::new(name).map_err(|e| e.to_string())?;
+        if unsafe { libc::mkdirat(self.file.as_raw_fd(), name_c.as_ptr(), 0o700) } != 0
+            && (create_only
+                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists)
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let file = crate::fs::open_at(&self.file, OsStr::new(name), true)?;
+        let result = Self {
+            file,
+            path: self.path.join(name),
+        };
+        result.check()?;
+        self.file.sync_all().map_err(|e| e.to_string())?;
+        Ok(result)
+    }
+
+    pub(crate) fn writer_file(&self, create: bool) -> Result<crate::fs::Handle, String> {
+        let fd = unsafe {
+            libc::openat(
+                self.file.as_raw_fd(),
+                c".cm-write.lock".as_ptr(),
+                libc::O_RDWR
+                    | libc::O_NONBLOCK
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC
+                    | if create { libc::O_CREAT } else { 0 },
+                0o600,
+            )
+        };
+        if fd < 0 {
+            return Err("profile write lock is absent or unsafe".into());
+        }
+        let file = unsafe { Handle::from_raw_fd(fd) };
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.mode() & 0o077 != 0
+        {
+            return Err("profile write lock is busy or unsafe".into());
+        }
+        Ok(file)
+    }
+}
+
+/// Removes only this operation's private, never-published staging tree.
+pub(crate) fn discard(
+    parent: &Directory,
+    name: &str,
+    expected: crate::fs::Identity,
+) -> Result<(), String> {
+    let c_name = CString::new(name).map_err(|e| e.to_string())?;
+    let file = crate::fs::open_at(&parent.file, OsStr::new(name), true)?;
+    if crate::fs::identity(&file)? != expected {
+        return Err("staging directory identity changed".into());
+    }
+    for entry in crate::fs::entries(&file)? {
+        let entry_name = entry?;
+        let directory = crate::fs::open_at(&file, &entry_name, true);
+        let leaf = CString::new(entry_name.as_bytes()).map_err(|e| e.to_string())?;
+        if let Ok(directory) = directory {
+            let expected = crate::fs::identity(&directory)?;
+            let child = Directory {
+                file: file.try_clone().map_err(|e| e.to_string())?,
+                path: parent.path.join(name),
+            };
+            discard(
+                &child,
+                entry_name.to_str().ok_or("non-UTF8 staging name")?,
+                expected,
+            )?;
+        } else if unsafe { libc::unlinkat(file.as_raw_fd(), leaf.as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    if crate::fs::identity(&crate::fs::open_at(&parent.file, OsStr::new(name), true)?)? != expected
+    {
+        return Err("staging directory identity changed".into());
+    }
+    if unsafe { libc::unlinkat(parent.file.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR) } != 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(())
+}
 
 pub(super) fn component(name: &OsStr) -> Result<CString, String> {
     if Path::new(name).file_name() != Some(name) {
@@ -52,17 +170,42 @@ pub(crate) fn open_directory(path: &Path) -> Result<Handle, String> {
 }
 
 pub(crate) fn information(file: &Handle) -> Result<Information, String> {
-    use std::os::unix::fs::MetadataExt;
+    file.metadata()
+        .map(|metadata| stats(&metadata))
+        .map_err(|e| e.to_string())
+}
 
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    Ok(Information {
+fn stats(metadata: &std::fs::Metadata) -> Information {
+    Information {
         identity: (metadata.dev(), metadata.ino()),
         size: metadata.len(),
         modified: (metadata.mtime(), metadata.mtime_nsec()),
         changed: (metadata.ctime(), metadata.ctime_nsec()),
         regular: metadata.is_file(),
         links: metadata.nlink(),
+    }
+}
+
+pub(crate) fn private_metadata(file: &Handle) -> std::io::Result<PrivateMetadata> {
+    let metadata = file.metadata()?;
+    Ok(PrivateMetadata {
+        information: stats(&metadata),
+        owner: metadata.uid(),
+        mode: metadata.mode(),
     })
+}
+
+pub(crate) fn private_regular(parent: &Handle, name: &OsStr) -> Result<Handle, String> {
+    let file = open_at(parent, name, false)?;
+    let metadata = private_metadata(&file).map_err(|e| e.to_string())?;
+    if !metadata.information.regular
+        || metadata.information.links != 1
+        || metadata.owner != unsafe { libc::geteuid() }
+        || metadata.mode & 0o7077 != 0
+    {
+        return Err("state must be a private regular file with one link".into());
+    }
+    Ok(file)
 }
 
 pub(crate) fn try_lock(file: &Handle, exclusive: bool) -> std::io::Result<()> {

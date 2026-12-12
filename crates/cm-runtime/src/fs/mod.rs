@@ -8,11 +8,12 @@ pub(crate) mod fault;
 mod input;
 mod sys;
 
-pub(crate) use directory::{Directory, discard};
-pub(crate) use input::{Pin, hash, read_input};
+pub(crate) use directory::Directory;
+pub(crate) use input::{MetadataStamp, Pin, hash, read_input};
 pub(crate) use sys::{
-    Handle, Identity, entries, entry_is_dir, identity, information, open_at, open_directory,
-    try_lock,
+    Handle, Identity, Inode, PrivateMetadata, adopt_private_directory, discard, entries,
+    entry_is_dir, identity, information, open_at, open_directory, private_metadata,
+    private_regular, try_lock,
 };
 #[cfg(windows)]
 pub(crate) use sys::{Information, open_lock};
