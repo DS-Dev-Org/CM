@@ -9,8 +9,6 @@ use std::ffi::OsStr;
 #[cfg(not(windows))]
 use std::fs::File;
 #[cfg(not(windows))]
-use std::io::Write;
-#[cfg(not(windows))]
 use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(not(windows))]
 use std::os::unix::ffi::OsStrExt;
@@ -59,14 +57,7 @@ impl Directory {
     }
 
     pub(crate) fn sync(&self) -> Result<(), String> {
-        #[cfg(not(windows))]
-        {
-            self.file.sync_all().map_err(|error| error.to_string())
-        }
-        #[cfg(windows)]
-        {
-            self.file.sync_private_directory()
-        }
+        fs::sync_directory(&self.file)
     }
 
     #[cfg(windows)]
@@ -83,22 +74,17 @@ impl Directory {
         Ok(result)
     }
 
-    #[cfg(windows)]
-    pub(crate) fn replace_file(
-        &self,
-        temporary: &str,
-        target: &str,
-        expected: Option<fs::Identity>,
-    ) -> Result<(), String> {
-        if atomic_publish(self, temporary, target, expected)? {
-            Ok(())
-        } else {
-            Err("active descriptor appeared before publication".into())
-        }
-    }
-
     pub(crate) fn publish(&self, temporary: &str, target: &str) -> Result<bool, String> {
-        atomic_publish(self, temporary, target, None)
+        self.check()?;
+        let published = fs::atomic_publish(&self.file, temporary, target, None)?;
+        if published {
+            self.sync()
+                .and_then(|()| self.check())
+                .map_err(|error| format!("committed: namespace publication completed; {error}"))?;
+        } else {
+            self.check()?;
+        }
+        Ok(published)
     }
 
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
@@ -184,30 +170,6 @@ impl Directory {
         Ok(result)
     }
 
-    #[cfg(not(windows))]
-    pub(crate) fn create_file(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let name = CString::new(name).map_err(|e| e.to_string())?;
-        let fd = unsafe {
-            libc::openat(
-                self.file.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600,
-            )
-        };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        let mut file = unsafe { File::from_raw_fd(fd) };
-        if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-            unsafe {
-                libc::unlinkat(self.file.as_raw_fd(), name.as_ptr(), 0);
-            }
-            return Err(error.to_string());
-        }
-        Ok(())
-    }
-
     #[cfg(windows)]
     // The caller must flush, revalidate, and discard its staging tree on failure.
     pub(crate) fn create_output(&self, name: &str) -> Result<fs::Handle, String> {
@@ -215,10 +177,10 @@ impl Directory {
         self.file.create_output(OsStr::new(name))
     }
 
-    #[cfg(windows)]
     pub(crate) fn create_file(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        #[cfg(windows)]
         self.check()?;
-        self.file.create_file(OsStr::new(name), bytes)
+        fs::write_file(&self.file, OsStr::new(name), bytes)
     }
 
     #[cfg(not(windows))]
@@ -271,31 +233,6 @@ impl Directory {
             .and_then(|()| self.check())
             .map_err(|error| format!("committed: private removal completed; {error}"))
     }
-}
-
-pub(crate) fn atomic_publish(
-    directory: &Directory,
-    temporary: &str,
-    target: &str,
-    expected: Option<fs::Identity>,
-) -> Result<bool, String> {
-    directory.check()?;
-    fs::fault::before_rename()?;
-    let source = OsStr::new(temporary);
-    let target = OsStr::new(target);
-    #[cfg(not(windows))]
-    let published = fs::sys::rename(&directory.file, source, target, expected)?;
-    #[cfg(windows)]
-    let published = directory.file.rename(source, target, expected)?;
-    if published {
-        directory
-            .sync()
-            .and_then(|()| directory.check())
-            .map_err(|error| format!("committed: namespace publication completed; {error}"))?;
-    } else {
-        directory.check()?;
-    }
-    Ok(published)
 }
 
 /// Removes only this operation's private, never-published staging tree.
@@ -425,7 +362,14 @@ mod tests {
 #[test]
 fn atomic_publication_keeps_existing_targets_and_checks_replacements() {
     let scratch = cm_test_support::TempHome::new().unwrap();
+    #[cfg(not(windows))]
     let path = scratch.path().join("publication");
+    #[cfg(windows)]
+    let path = {
+        let canonical = std::fs::canonicalize(scratch.path()).unwrap();
+        let native = canonical.to_str().unwrap();
+        Path::new(native.strip_prefix(r"\\?\").unwrap_or(native)).join("publication")
+    };
     #[cfg(windows)]
     let directory = Directory::create_home(&path).unwrap();
     #[cfg(not(windows))]
@@ -458,10 +402,10 @@ fn atomic_publication_keeps_existing_targets_and_checks_replacements() {
         fs::identity(&fs::open_at(&directory.file, OsStr::new("live"), false).unwrap()).unwrap();
     let staged =
         fs::identity(&fs::open_at(&directory.file, OsStr::new("staging"), false).unwrap()).unwrap();
-    assert!(!atomic_publish(&directory, "staging", "live", None).unwrap());
-    assert!(atomic_publish(&directory, "staging", "live", Some(staged)).is_err());
+    assert!(!fs::atomic_publish(&directory.file, "staging", "live", None).unwrap());
+    assert!(fs::atomic_publish(&directory.file, "staging", "live", Some(staged)).is_err());
     assert_eq!(std::fs::read(&live).unwrap(), b"old");
-    assert!(atomic_publish(&directory, "staging", "live", Some(previous)).unwrap());
+    assert!(fs::atomic_publish(&directory.file, "staging", "live", Some(previous)).unwrap());
     assert_eq!(std::fs::read(&live).unwrap(), b"new");
     assert!(!path.join("staging").exists());
 }

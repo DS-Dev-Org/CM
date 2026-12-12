@@ -7,8 +7,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(windows))]
 use std::ffi::CString;
-#[cfg(windows)]
-use std::ffi::OsStr;
 #[cfg(not(windows))]
 use std::os::fd::AsRawFd;
 #[cfg(not(windows))]
@@ -21,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::LoadError;
+use crate::fs::StagedFile;
 use crate::fs::fault::{Checkpoint, profile_checkpoint};
 use crate::loader::Handle as File;
 use crate::loader::{self, InputPin};
@@ -354,13 +353,6 @@ pub(crate) fn temporary(kind: &str) -> String {
     )
 }
 
-#[cfg(windows)]
-fn temporary_identity(directory: &Directory, name: &str) -> Result<loader::Identity, LoadError> {
-    let file = loader::open_at(&directory.file, OsStr::new(name), false)
-        .map_err(|error| failure(&error))?;
-    identity(&file)
-}
-
 pub(crate) struct Transaction {
     pub root: Directory,
     pub objects: Directory,
@@ -573,38 +565,19 @@ impl Transaction {
         }
         let generation = loader::hash(&bytes);
         let name = temporary("generation");
-        self.generations
-            .create_file(&name, &bytes)
-            .map_err(|e| failure(&e))?;
-        #[cfg(windows)]
-        let generation_identity = temporary_identity(&self.generations, &name)?;
-        let publication = self.generations.publish(&name, &generation);
-        if publication.is_err() {
-            #[cfg(not(windows))]
-            {
-                let temporary = CString::new(name.as_str()).expect("temporary name");
-                unsafe {
-                    libc::unlinkat(self.generations.file.as_raw_fd(), temporary.as_ptr(), 0);
-                }
-            }
-            #[cfg(windows)]
-            let _ = self
-                .generations
-                .remove(OsStr::new(&name), generation_identity, false);
-        }
-        let published = publication.map_err(|e| failure(&e))?;
-        if !published {
-            #[cfg(not(windows))]
-            {
-                let c_name = CString::new(name).expect("temporary name");
-                unsafe {
-                    libc::unlinkat(self.generations.file.as_raw_fd(), c_name.as_ptr(), 0);
-                }
-            }
-            #[cfg(windows)]
+        let mut staged = StagedFile::write(&self.generations.file, &name, &bytes)
+            .map_err(|error| failure(&error))?;
+        self.generations.check().map_err(|error| failure(&error))?;
+        if staged
+            .publish(&generation, None)
+            .map_err(|error| failure(&error))?
+        {
             self.generations
-                .remove(OsStr::new(&name), generation_identity, false)
-                .map_err(|error| failure(&error))?;
+                .sync()
+                .and_then(|()| self.generations.check())
+                .map_err(|error| failure(&format!("committed: generation published; {error}")))?;
+        } else {
+            staged.discard().map_err(|error| failure(&error))?;
             let (existing, _) = loader::read_input(&self.generations.path.join(&generation), LIMIT)
                 .map_err(|e| failure(&e))?;
             if existing != bytes {
@@ -619,67 +592,29 @@ impl Transaction {
             generation,
         };
         let name = temporary("profile");
-        #[cfg(windows)]
-        let mut profile_identity = None;
-        let result = (|| -> Result<(), LoadError> {
-            self.root
-                .create_file(&name, &canonical(&active))
-                .map_err(|e| failure(&e))?;
-            #[cfg(windows)]
-            {
-                profile_identity = Some(temporary_identity(&self.root, &name)?);
-            }
-            prepared.revalidate()?;
-            self.revalidate()?;
-            profile_checkpoint(Checkpoint::BeforeDescriptorRename)
-                .map_err(|error| failure(&error))?;
-            if let Some(guard) = &self.state_guard {
-                guard.revalidate()?;
-            }
-            check(&prepared)?;
-            #[cfg(not(windows))]
-            {
-                let source = CString::new(name.as_str()).expect("temporary name");
-                if unsafe {
-                    libc::renameat(
-                        self.root.file.as_raw_fd(),
-                        source.as_ptr(),
-                        self.root.file.as_raw_fd(),
-                        c"cm-profile.json".as_ptr(),
-                    )
-                } != 0
-                {
-                    return Err(failure("active descriptor rename failed"));
-                }
-            }
-            #[cfg(windows)]
-            self.root
-                .replace_file(
-                    &name,
-                    "cm-profile.json",
-                    self.old.as_ref().map(InputPin::identity),
-                )
-                .map_err(|error| failure(&error))?;
-            profile_checkpoint(Checkpoint::DescriptorRenamed).map_err(|error| failure(&error))?;
-            self.root.sync().map_err(|_| {
+        let mut staged = StagedFile::write(&self.root.file, &name, &canonical(&active))
+            .map_err(|error| failure(&error))?;
+        prepared.revalidate()?;
+        self.revalidate()?;
+        profile_checkpoint(Checkpoint::BeforeDescriptorRename).map_err(|error| failure(&error))?;
+        if let Some(guard) = &self.state_guard {
+            guard.revalidate()?;
+        }
+        check(&prepared)?;
+        self.root.check().map_err(|error| failure(&error))?;
+        if !staged
+            .publish("cm-profile.json", self.old.as_ref().map(InputPin::identity))
+            .map_err(|error| failure(&error))?
+        {
+            return Err(failure("active descriptor appeared before publication"));
+        }
+        profile_checkpoint(Checkpoint::DescriptorRenamed).map_err(|error| failure(&error))?;
+        self.root
+            .sync()
+            .and_then(|()| self.root.check())
+            .map_err(|_| {
                 failure("committed: active descriptor renamed; directory durability is uncertain")
             })?;
-            Ok(())
-        })();
-        if result.is_err() {
-            #[cfg(not(windows))]
-            {
-                let source = CString::new(name).expect("temporary name");
-                unsafe {
-                    libc::unlinkat(self.root.file.as_raw_fd(), source.as_ptr(), 0);
-                }
-            }
-            #[cfg(windows)]
-            if let Some(expected) = profile_identity {
-                let _ = self.root.remove(OsStr::new(&name), expected, false);
-            }
-        }
-        result?;
         Ok(
             serde_json::json!({"schema_version":1, "committed":true, "generation":active.generation,
             "installed":next.installed, "enabled":next.enabled, "restart_required":true,

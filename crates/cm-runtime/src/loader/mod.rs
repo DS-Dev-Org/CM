@@ -10,9 +10,7 @@ use std::fs;
 use std::fs::File;
 use std::io::Read;
 #[cfg(not(windows))]
-use std::io::{Seek, SeekFrom, Write};
-#[cfg(not(windows))]
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::io::{Seek, SeekFrom};
 #[cfg(not(windows))]
 use std::os::unix::fs::MetadataExt;
 use std::path::Component;
@@ -24,6 +22,7 @@ use serde::Serialize;
 use sha2::Digest;
 use sha2::Sha256;
 
+mod dl;
 #[cfg(not(windows))]
 mod elf;
 #[cfg(windows)]
@@ -38,12 +37,9 @@ pub(crate) use crate::fs::{
 };
 #[cfg(windows)]
 mod pe;
-#[cfg(windows)]
-mod windows;
-#[cfg(not(windows))]
-pub(crate) type Snapshot = File;
-#[cfg(windows)]
-pub(crate) use windows::Snapshot;
+#[cfg(any(windows, test))]
+pub(crate) use dl::snapshot_path;
+pub(crate) use dl::{Snapshot, sealed_named_snapshot};
 
 pub(crate) const MAX_MANIFEST: u64 = 64 * 1024;
 pub(crate) const MAX_PAYLOAD: u64 = 64 * 1024 * 1024;
@@ -861,67 +857,11 @@ pub(crate) fn sealed_snapshot(bytes: &[u8]) -> Result<Snapshot, String> {
     sealed_named_snapshot(bytes, c"cm-mod-payload")
 }
 
-#[cfg(windows)]
-pub(crate) fn sealed_named_snapshot(
-    bytes: &[u8],
-    name: &std::ffi::CStr,
-) -> Result<Snapshot, String> {
-    Snapshot::create(bytes, name)
-}
-
-#[cfg(not(windows))]
-pub(crate) fn sealed_named_snapshot(
-    bytes: &[u8],
-    name: &std::ffi::CStr,
-) -> Result<Snapshot, String> {
-    // Seal the verified buffer, never reopen the package path for dlopen.
-    let fd =
-        unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
-    if fd < 0 {
-        return Err(format!("memfd_create: {}", std::io::Error::last_os_error()));
-    }
-    let mut writer = unsafe { File::from_raw_fd(fd) };
-    writer.write_all(bytes).map_err(|e| e.to_string())?;
-    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
-    if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } < 0
-        || unsafe { libc::fcntl(fd, libc::F_GET_SEALS) } & seals != seals
-    {
-        return Err(format!(
-            "required memfd seals unavailable: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    let mut snapshot = File::open(format!("/proc/self/fd/{fd}")).map_err(|e| e.to_string())?;
-    let mut sealed = Vec::new();
-    snapshot
-        .read_to_end(&mut sealed)
-        .map_err(|e| e.to_string())?;
-    if hash(&sealed) != hash(bytes) {
-        return Err("sealed payload identity drift".into());
-    }
-    snapshot
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| e.to_string())?;
-    drop(writer);
-    Ok(snapshot)
-}
-
-#[cfg(not(windows))]
-fn file_path(snapshot: &File) -> PathBuf {
-    format!("/proc/self/fd/{}", snapshot.as_raw_fd()).into()
-}
-
-#[cfg(any(windows, test))]
-pub(crate) fn snapshot_path(snapshot: &Snapshot) -> PathBuf {
-    #[cfg(windows)]
-    return snapshot.path().to_path_buf();
-    #[cfg(not(windows))]
-    file_path(snapshot)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
+    use std::io::Write;
 
     #[test]
     fn paths_and_known_metadata_reject_before_native() {

@@ -9,11 +9,11 @@ mod linux;
 mod windows;
 
 #[cfg(not(windows))]
-pub(super) use linux::rename;
-#[cfg(not(windows))]
 pub(crate) use linux::{
     Handle, entries, entry_is_dir, information, open_at, open_directory, try_lock,
 };
+#[cfg(not(windows))]
+pub(super) use linux::{discard_file, rename, write_file};
 #[cfg(windows)]
 pub(crate) use windows::{
     Handle, entries, entry_is_dir, information, open_at, open_directory, open_lock, try_lock,

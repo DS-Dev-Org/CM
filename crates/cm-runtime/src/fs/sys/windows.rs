@@ -266,23 +266,6 @@ impl Handle {
         Ok(())
     }
 
-    pub(crate) fn publish(&self, source: &OsStr, target: &OsStr) -> Result<bool, String> {
-        self.rename(source, target, None)
-    }
-
-    pub(crate) fn replace(
-        &self,
-        source: &OsStr,
-        target: &OsStr,
-        expected: super::Identity,
-    ) -> Result<(), String> {
-        if self.rename(source, target, Some(expected))? {
-            Ok(())
-        } else {
-            Err("expected private replacement did not commit".into())
-        }
-    }
-
     pub(crate) fn rename(
         &self,
         source: &OsStr,

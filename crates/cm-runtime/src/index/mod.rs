@@ -5,11 +5,7 @@
 
 //! Signed first-party binary discovery. Metadata and CAS writes never activate a generation.
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(not(windows))]
-use std::ffi::CString;
 use std::future::Future;
-#[cfg(not(windows))]
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,7 +13,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::profile::{Directory, Transaction};
-use crate::{LoadError, config, loader, mod_install, mod_lock, package, profile, provenance};
+use crate::{LoadError, config, fs, loader, mod_install, mod_lock, package, profile, provenance};
 
 const INDEX_LIMIT: u64 = 4 * 1024 * 1024;
 const PROOF_LIMIT: u64 = 2 * 1024 * 1024;
@@ -425,10 +421,10 @@ fn publish(
     bytes: &[u8],
     replace: bool,
 ) -> Result<(), LoadError> {
-    #[cfg(windows)]
-    let previous = if replace && present(&directory.path.join(name))? {
+    let target = directory.path.join(name);
+    let previous = if replace && present(&target)? {
         Some(
-            loader::read_input(&directory.path.join(name), INDEX_LIMIT)
+            fs::read_input(&target, INDEX_LIMIT)
                 .map_err(|_| failure("index_cache", "unsafe cache pointer"))?
                 .1,
         )
@@ -436,78 +432,40 @@ fn publish(
         None
     };
     let temporary = profile::temporary("index");
-    directory
-        .create_file(&temporary, bytes)
+    let mut staged = fs::StagedFile::write(&directory.file, &temporary, bytes)
         .map_err(|_| failure("index_cache", "cannot stage cache file"))?;
-    #[cfg(windows)]
-    let temporary_identity =
-        loader::open_at(&directory.file, std::ffi::OsStr::new(&temporary), false)
-            .and_then(|file| loader::identity(&file))
-            .map_err(|_| failure("index_cache", "cannot identify staged cache file"))?;
-    let result = (|| {
-        directory
-            .check()
-            .map_err(|_| failure("input_drift", "cache directory changed"))?;
-        if replace {
-            #[cfg(not(windows))]
-            {
-                let from = CString::new(temporary.as_str()).expect("temporary name");
-                let to =
-                    CString::new(name).map_err(|_| failure("index_cache", "invalid cache name"))?;
-                if unsafe {
-                    libc::renameat(
-                        directory.file.as_raw_fd(),
-                        from.as_ptr(),
-                        directory.file.as_raw_fd(),
-                        to.as_ptr(),
-                    )
-                } != 0
-                {
-                    return Err(failure("index_cache", "cannot publish cache pointer"));
-                }
-                directory
-                    .file
-                    .sync_all()
-                    .map_err(|_| failure("index_cache", "cache sync failed"))?;
-            }
-            #[cfg(windows)]
-            {
-                if let Some(previous) = &previous {
-                    previous
-                        .revalidate()
-                        .map_err(|_| failure("input_drift", "cache pointer changed"))?;
-                }
-                directory
-                    .replace_file(
-                        &temporary,
-                        name,
-                        previous.as_ref().map(loader::InputPin::identity),
-                    )
-                    .map_err(|error| failure("index_cache", &error))?;
-            }
-        } else if !directory
-            .publish(&temporary, name)
-            .map_err(|_| failure("index_cache", "cannot publish cache file"))?
-        {
-            let (existing, _) = loader::read_input(&directory.path.join(name), bytes.len() as u64)
-                .map_err(|_| failure("index_cache", "cannot verify existing cache file"))?;
-            if existing != bytes {
-                return Err(failure(
-                    "index_identity_conflict",
-                    "cache content/address mismatch",
-                ));
-            }
-        }
-        Ok(())
-    })();
-    #[cfg(not(windows))]
-    {
-        let temporary = CString::new(temporary).expect("temporary name");
-        unsafe { libc::unlinkat(directory.file.as_raw_fd(), temporary.as_ptr(), 0) };
+    directory
+        .check()
+        .map_err(|_| failure("input_drift", "cache directory changed"))?;
+    if let Some(previous) = &previous {
+        previous
+            .revalidate()
+            .map_err(|_| failure("input_drift", "cache pointer changed"))?;
     }
-    #[cfg(windows)]
-    let _ = directory.remove(std::ffi::OsStr::new(&temporary), temporary_identity, false);
-    result
+    if staged
+        .publish(name, previous.as_ref().map(fs::Pin::identity))
+        .map_err(|error| failure("index_cache", &error))?
+    {
+        directory
+            .sync()
+            .and_then(|()| directory.check())
+            .map_err(|error| failure("index_cache", &format!("committed: {error}")))?;
+    } else if replace {
+        return Err(failure(
+            "input_drift",
+            "cache pointer appeared before publication",
+        ));
+    } else {
+        let (existing, _) = fs::read_input(&target, bytes.len() as u64)
+            .map_err(|_| failure("index_cache", "cannot verify existing cache file"))?;
+        if existing != bytes {
+            return Err(failure(
+                "index_identity_conflict",
+                "cache content/address mismatch",
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Cache {

@@ -4,6 +4,7 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 use std::ffi::{CString, OsStr, OsString};
+use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
@@ -23,6 +24,7 @@ pub(crate) fn open_at(parent: &Handle, name: &OsStr, directory: bool) -> Result<
     let name = component(name)?;
     let flags = libc::O_RDONLY
         | libc::O_CLOEXEC
+        | libc::O_NONBLOCK
         | libc::O_NOFOLLOW
         | if directory { libc::O_DIRECTORY } else { 0 };
     let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
@@ -103,6 +105,44 @@ pub(crate) fn rename(
     } else {
         Err(error.to_string())
     }
+}
+
+pub(crate) fn write_file(directory: &Handle, name: &OsStr, bytes: &[u8]) -> Result<(), String> {
+    let name = component(name)?;
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let mut file = unsafe { Handle::from_raw_fd(fd) };
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn discard_file(
+    directory: &Handle,
+    name: &OsStr,
+    expected: Identity,
+) -> Result<(), String> {
+    let file = open_at(directory, name, false)?;
+    let information = information(&file)?;
+    if !information.regular || information.identity != expected {
+        return Err("staged file identity changed".into());
+    }
+    let name = component(name)?;
+    if unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(())
 }
 
 pub(crate) fn entries(

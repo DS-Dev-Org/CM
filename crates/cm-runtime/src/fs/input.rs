@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-#[cfg(windows)]
 use super::sys::Identity;
 use super::sys::{Handle, Information, information, open_at, open_directory};
 
@@ -26,7 +25,6 @@ pub(crate) struct Pin {
 }
 
 impl Pin {
-    #[cfg(windows)]
     pub(crate) fn identity(&self) -> Identity {
         self.information.identity
     }
