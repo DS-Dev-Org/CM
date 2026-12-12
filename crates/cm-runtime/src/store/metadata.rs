@@ -126,8 +126,37 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
         if let Some(snapshot) = &managed {
             snapshot.revalidate()?;
         }
+        let mut ext = runtime_plan::Extensions::default();
+        match runtime_plan::prepare_startup(home, options) {
+            Ok(prepared) => {
+                prepared.revalidate()?;
+                ext = prepared.plan().extensions.clone();
+                for (id, info) in &mut mods {
+                    info["enabled"] = json!(prepared.plan().mods.contains_key(id));
+                    let occupancy=ext.bindings.iter().filter(|b|b.owner==*id).map(|b|{
+                        let module=match b.point{
+                            "module.disable"=>Some(b.resource().to_owned()),
+                            "tool.schedule"=>Some("tool.schedule".into()),
+                            p if p.starts_with("tool.")=>Some(format!("tools.{}",b.resource())),
+                            p if p.starts_with("command.")=>Some(format!("commands.{}",b.resource())),
+                            _=>None,
+                        };
+                        json!({"point":b.point,"resource":b.resource(),"module":module,"owner":id,"active":b.active,"stability":b.stability})
+                    }).collect::<Vec<_>>();
+                    info["extensions"] = json!(occupancy);
+                }
+            }
+            Err(e)
+                if mods
+                    .values()
+                    .any(|m| m["qualification"]["unsupported"] == true) =>
+            {
+                ext.notices.push(e.to_string())
+            }
+            Err(e) => return Err(e),
+        }
         return Ok(crate::diagnostics::metadata(
-            json!({"schema_version":1,"command":"list","mods":mods,"already_native_executed":false}),
+            json!({"schema_version":1,"command":"list","mods":mods,"disabled":ext.disabled,"notices":ext.notices,"already_native_executed":false}),
         ));
     }
     if managed.is_some() && matches!(command, Command::Lock) {

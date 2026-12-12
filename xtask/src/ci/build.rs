@@ -394,6 +394,7 @@ fn windows_temp(root: &Path, platform: &Platform) -> Result<Option<tempfile::Tem
 fn test(root: &Path, platform: &Platform, mode: Cache) -> Result {
     let mut cmd = workspace_tests(root, platform, mode);
     cmd.env("CM_TEST_MODS_TARGET_DIR", root.join(TEST_MODS));
+    cmd.env("CM_HOST_FIXTURES_DIR", root.join("target/host-fixtures"));
     let scratch = windows_temp(root, platform)?;
     if let Some(scratch) = &scratch {
         // Snapshot tests pin directories that other fixtures open for syncing.
@@ -430,6 +431,8 @@ fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
             "--target",
             platform.reference,
         ])
+        .arg("--fixtures")
+        .arg(root.join("target/host-fixtures"))
         .arg(&staged_binary);
     if let Some(scratch) = &scratch {
         smoke.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);

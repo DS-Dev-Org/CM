@@ -116,13 +116,22 @@ pub(crate) struct State {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Kind {
+pub enum Kind {
     OutputLimit,
     Lifecycle,
     Tool,
     ContextSection,
     SamplingBudget,
-    ToolConcurrency,
+    ToolSchedule,
+    ToolDisable,
+    CommandHide,
+    CommandAlias,
+    CommandRename,
+    CommandBefore,
+    CommandAfter,
+    CommandReplace,
+    ModuleDisable,
+    Service,
     ToolAround,
     ToolReplacement,
     ResponseStream,
@@ -140,6 +149,28 @@ pub(crate) struct Dependency {
     pub optional: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+enum Dependencies {
+    Table(std::collections::BTreeMap<String, String>),
+    List(Vec<Dependency>),
+}
+
+fn dependencies<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Dependency>, D::Error> {
+    Ok(match Dependencies::deserialize(d)? {
+        Dependencies::Table(table) => table
+            .into_iter()
+            .map(|(id, version)| Dependency {
+                id,
+                version,
+                optional: false,
+            })
+            .collect(),
+        Dependencies::List(list) => list,
+    })
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -147,7 +178,7 @@ fn is_false(value: &bool) -> bool {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Contribution {
+pub struct Contribution {
     pub id: String,
     pub capability: String,
     pub resource: String,
@@ -158,6 +189,14 @@ pub(crate) struct Contribution {
     pub order_after: Vec<String>,
     #[serde(default)]
     pub priority: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -200,8 +239,8 @@ pub(crate) struct Manifest {
     pub reentrant: bool,
     pub binary: Option<Binary>,
     pub compat: Compatibility,
-    #[serde(default)]
-    #[cfg_attr(feature = "schema", schemars(length(max = 32)))]
+    #[serde(default, deserialize_with = "dependencies")]
+    #[cfg_attr(feature = "schema", schemars(with = "Dependencies"))]
     pub dependencies: Vec<Dependency>,
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(length(max = 32)))]
@@ -372,8 +411,16 @@ impl Manifest {
                 );
             }
         }
+        let mut unique = std::collections::BTreeSet::new();
+        for id in &self.conflicts {
+            if !loader::identifier(id) || *id == self.id || !unique.insert(id) {
+                return Err("conflicts: invalid, duplicate or self reference".into());
+            }
+        }
         for dependency in &self.dependencies {
             if !loader::identifier(&dependency.id)
+                || dependency.id == self.id
+                || !unique.insert(&dependency.id)
                 || version_range("dependencies.version", &dependency.version).is_err()
             {
                 return Err("dependencies.version: invalid ID or SemVer range".into());

@@ -15,14 +15,16 @@ compile_error!("CM native runtime requires x86_64 or AArch64 GNU Linux or MSVC W
 
 use serde::Serialize;
 
-pub mod commands;
+pub use ext::commands;
 pub mod config;
 mod diagnostics;
+pub mod ext;
 mod fs;
 pub mod host;
 pub mod index;
 mod loader;
 mod manifest;
+pub mod modules;
 pub mod plan;
 pub mod runtime;
 pub mod state;

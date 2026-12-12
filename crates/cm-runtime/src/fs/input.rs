@@ -32,6 +32,9 @@ pub(crate) struct Content {
 }
 
 impl Pin {
+    pub(crate) fn modified(&self) -> (i64, i64) {
+        self.stamp.information.modified
+    }
     pub(crate) fn identity(&self) -> Identity {
         self.stamp.information.identity
     }

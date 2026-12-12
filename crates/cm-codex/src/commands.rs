@@ -1,0 +1,391 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+//! Host 只持有本次启动的目录，异步回调通过 AppEvent 回到 UI 线程。
+use anyhow::{Error, Result};
+use cm_cli::runtime::{
+    commands::{Catalog, Entry, Outcome},
+    config::Options,
+    runtime::Hub,
+};
+use std::{
+    ffi::OsString,
+    path::Path,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+struct Host {
+    hub: Hub,
+    catalog: Catalog,
+    args: Vec<OsString>,
+}
+static HOST: OnceLock<Host> = OnceLock::new();
+static ARGS: OnceLock<Vec<OsString>> = OnceLock::new();
+
+pub(crate) fn hub() -> Option<&'static Hub> {
+    HOST.get().map(|h| &h.hub)
+}
+pub fn enabled(module: &str) -> bool {
+    !hub().is_some_and(|h| h.extensions().disabled.contains_key(module))
+}
+pub fn arguments() -> Vec<OsString> {
+    HOST.get()
+        .map(|h| h.args.clone())
+        .or_else(|| ARGS.get().cloned())
+        .unwrap_or_else(|| std::env::args_os().collect())
+}
+
+// 只认根命令的第一个位置参数。选项值、-- 后的提示词和嵌套子命令不能被当成命令。
+fn command_index(cli: &clap::Command, args: &[OsString]) -> Option<usize> {
+    let mut iter = args.iter().enumerate().skip(1);
+    while let Some((index, raw)) = iter.next() {
+        let s = raw.to_str()?;
+        if s == "--" {
+            return None;
+        }
+        if !s.starts_with('-') {
+            return Some(index);
+        }
+        if s.contains('=') {
+            continue;
+        }
+        if let Some(arg) = cli.get_arguments().find(|a| {
+            a.get_long()
+                .is_some_and(|l| s.strip_prefix("--") == Some(l))
+                || a.get_short().is_some_and(|c| s == format!("-{c}"))
+        }) && arg.get_action().takes_values()
+        {
+            iter.next();
+        }
+    }
+    None
+}
+
+fn print(out: Outcome) -> Result<bool> {
+    for (owner, item) in out.outputs {
+        if let Some(prompt) = item.confirm {
+            eprintln!("[{owner}] {prompt} [y/N]");
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                return Ok(false);
+            }
+        }
+        if let Some(text) = item.text {
+            println!("{text}")
+        }
+        if let Some(input) = item.input {
+            println!("{input}")
+        }
+        if let Some(notice) = item.notice {
+            eprintln!("[{owner}] {notice}")
+        }
+    }
+    Ok(!out.cancelled)
+}
+
+pub async fn run_cli(
+    home: &Path,
+    cli: clap::Command,
+    slash: Vec<&'static str>,
+    dispatch: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let mut args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == "--safe-mode") {
+        args.remove(1);
+        let _ = ARGS.set(args);
+        return dispatch.await;
+    }
+    let index = command_index(&cli, &args);
+    let raw = index.and_then(|i| args[i].to_str());
+    if !home.join("cm").is_dir() || matches!(raw, Some("mod" | "self")) {
+        return dispatch.await;
+    }
+    let home = crate::startup(home)?;
+    let hub = Hub::start(&home, &Options::default()).await?;
+    let builtin = cli
+        .get_subcommands()
+        .map(|s| s.get_name().to_owned())
+        .chain(slash.iter().map(|s| format!("/{s}")));
+    let mut catalog = Catalog::build(&hub.extensions(), builtin).map_err(Error::msg)?;
+    for sub in cli.get_subcommands() {
+        for alias in sub.get_all_aliases() {
+            let entry = catalog.0[sub.get_name()].clone();
+            anyhow::ensure!(
+                catalog.0.insert(alias.to_owned(), entry).is_none(),
+                "command alias {alias} already exists"
+            );
+        }
+    }
+    crate::tools::validate(&hub.extensions()).map_err(Error::msg)?;
+    for note in &hub.extensions().notices {
+        eprintln!("CM: {note}")
+    }
+    let entry = raw
+        .filter(|s| !s.starts_with('/'))
+        .and_then(|s| catalog.0.get(s))
+        .cloned();
+    let mut input = String::new();
+    if let (Some(i), Some(cmd)) = (index, &entry) {
+        args[i] = cmd.target.clone().into();
+        input = args[i + 1..]
+            .iter()
+            .map(|s| s.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    HOST.set(Host { hub, catalog, args })
+        .map_err(|_| Error::msg("CM host already started"))?;
+    let Some(entry) = entry else {
+        return dispatch.await;
+    };
+    let hub = hub_ref();
+    let out = hub
+        .command(&entry, &input, false)
+        .await
+        .map_err(Error::msg)?;
+    let builtin = out.builtin;
+    if !print(out)? {
+        return Ok(());
+    }
+    if builtin {
+        dispatch.await?;
+    }
+    print(
+        hub.command(&entry, &input, true)
+            .await
+            .map_err(Error::msg)?,
+    )?;
+    Ok(())
+}
+
+fn hub_ref() -> &'static Hub {
+    &HOST.get().expect("CM catalog is available").hub
+}
+
+pub(crate) fn decorate(mut cmd: clap::Command) -> clap::Command {
+    let Some(host) = HOST.get() else { return cmd };
+    for (name, entry) in &host.catalog.0 {
+        if name.starts_with('/') || entry.attribution.is_empty() && entry.hidden.is_none() {
+            continue;
+        }
+        let hidden = entry.hidden.is_some();
+        let attr = entry.attribution.join(", ");
+        if entry.builtin && *name == entry.target {
+            cmd = cmd.mut_subcommand(name.clone(), |sub| {
+                let about = format!(
+                    "{} [{attr}]",
+                    sub.get_about().map(ToString::to_string).unwrap_or_default()
+                );
+                sub.hide(hidden).about(about)
+            });
+        } else if !hidden
+            && !cmd
+                .get_subcommands()
+                .any(|s| s.get_all_aliases().any(|a| a == name))
+        {
+            cmd = cmd.subcommand(
+                clap::Command::new(name.clone()).about(format!("{} [{attr}]", entry.help)),
+            );
+        }
+    }
+    cmd
+}
+
+pub fn names<T>(commands: Vec<(&'static str, T)>) -> Vec<&'static str> {
+    commands.into_iter().map(|p| p.0).collect()
+}
+fn slash(name: &str) -> Option<(&'static str, &'static Entry)> {
+    let (key, entry) = HOST.get()?.catalog.0.get_key_value(&format!("/{name}"))?;
+    Some((&key[1..], entry))
+}
+pub fn alias_target(name: &str) -> Option<&'static str> {
+    let (_, entry) = slash(name)?;
+    entry.builtin.then(|| &entry.target[1..])
+}
+
+pub fn help(name: &str) -> &'static str {
+    slash(name)
+        .map(|(_, entry)| entry.help.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("CM command")
+}
+
+pub fn lookup(name: &str, allowed: impl FnOnce(&str) -> bool) -> Option<&'static str> {
+    let (key, entry) = slash(name)?;
+    (!entry.builtin || entry.target[1..] != *key && allowed(&entry.target[1..])).then_some(key)
+}
+pub fn popup<T>(
+    mut items: Vec<T>,
+    name: impl Fn(&T) -> &str,
+    make: impl Fn(&'static str) -> T,
+) -> Vec<T> {
+    let Some(host) = HOST.get() else { return items };
+    let additions: Vec<_> = host
+        .catalog
+        .0
+        .iter()
+        .filter_map(|(key, e)| {
+            let key = key.strip_prefix('/')?;
+            if e.hidden.is_some() {
+                return None;
+            }
+            lookup(key, |n| items.iter().any(|i| name(i) == n)).map(&make)
+        })
+        .collect();
+    let ext = host.hub.extensions();
+    items.retain(|i| {
+        !slash(name(i)).is_some_and(|(_, e)| {
+            ext.disabled.contains_key(&format!("commands.{}", e.target)) || e.renamed
+        })
+    });
+    items.extend(additions);
+    items
+}
+
+pub fn description(name: &str, default: &str) -> String {
+    let Some((_, entry)) = slash(name) else {
+        return default.into();
+    };
+    let mut attr = entry
+        .attribution
+        .iter()
+        .filter(|s| !s.starts_with("command.replace "))
+        .cloned()
+        .collect::<Vec<_>>();
+    if let Some(b) = hub_ref()
+        .extensions()
+        .at("command.replace", &entry.target)
+        .next()
+    {
+        attr.push(format!("command.replace by {}", b.owner));
+    }
+    if attr.is_empty() {
+        return default.into();
+    }
+    format!(
+        "{} [{}]",
+        if entry.help.is_empty() {
+            default
+        } else {
+            &entry.help
+        },
+        attr.join(", ")
+    )
+}
+
+pub struct Reply<W>(Box<dyn FnOnce(&mut W) + Send>);
+impl<W> std::fmt::Debug for Reply<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CM command reply")
+    }
+}
+pub fn deliver<W>(reply: Reply<W>, widget: &mut W) {
+    (reply.0)(widget)
+}
+pub enum Ui<W> {
+    Text(String),
+    Input(String),
+    Notice(String),
+    Confirm(String, Arc<Mutex<Option<Reply<W>>>>),
+}
+
+type Render<W> = fn(&mut W, Ui<W>);
+fn render<W: 'static>(w: &mut W, ui: Render<W>, mut outcome: Outcome, done: Reply<W>) {
+    let questions: Vec<_> = outcome
+        .outputs
+        .iter_mut()
+        .filter_map(|(owner, o)| o.confirm.take().map(|q| format!("[{owner}] {q}")))
+        .collect();
+    if !questions.is_empty() {
+        let resume = Reply(Box::new(move |widget: &mut W| {
+            render(widget, ui, outcome, done)
+        }));
+        ui(
+            w,
+            Ui::Confirm(questions.join("\n"), Arc::new(Mutex::new(Some(resume)))),
+        );
+        return;
+    }
+    for (owner, item) in outcome.outputs {
+        if let Some(text) = item.text {
+            ui(w, Ui::Text(text))
+        }
+        if let Some(input) = item.input {
+            ui(w, Ui::Input(input))
+        }
+        if let Some(note) = item.notice {
+            ui(w, Ui::Notice(format!("[{owner}] {note}")))
+        }
+    }
+    if !outcome.cancelled {
+        deliver(done, w)
+    }
+}
+
+/// 拦截和结果处理都在工作线程上运行，实际界面与内置命令只在事件线程执行。
+pub fn dispatch<W: 'static>(
+    widget: &mut W,
+    name: &'static str,
+    args: String,
+    send: impl Fn(Reply<W>) + Clone + Send + 'static,
+    ui: Render<W>,
+    builtin: impl FnOnce(&mut W, &str) + Send + 'static,
+) {
+    let Some((_, entry)) = slash(name).filter(|(_, entry)| {
+        !entry.attribution.is_empty()
+            || entry.hidden.is_some()
+            || hub_ref()
+                .extensions()
+                .bindings
+                .iter()
+                .any(|b| b.point == "command.replace" && b.resource() == entry.target)
+            || !enabled(&format!("commands.{}", entry.target))
+    }) else {
+        builtin(widget, name);
+        return;
+    };
+    tokio::spawn(async move {
+        let out = match hub_ref().refresh().await {
+            Ok(()) => hub_ref().command(entry, &args, false).await,
+            Err(e) => Err(e),
+        };
+        let tx = send.clone();
+        let after = move |_: &mut W| {
+            if hub_ref()
+                .extensions()
+                .at("command.after", &entry.target)
+                .next()
+                .is_none()
+            {
+                return;
+            }
+            tokio::spawn(async move {
+                let result = hub_ref().command(entry, &args, true).await;
+                tx(Reply(Box::new(move |w| match result {
+                    Ok(out) => render(w, ui, out, Reply(Box::new(|_| {}))),
+                    Err(error) => ui(w, Ui::Notice(error)),
+                })));
+            });
+        };
+        send(Reply(Box::new(move |w| match out {
+            Ok(out) => {
+                let run = out.builtin;
+                render(
+                    w,
+                    ui,
+                    out,
+                    Reply(Box::new(move |w| {
+                        if run {
+                            builtin(w, &entry.target[1..])
+                        }
+                        after(w)
+                    })),
+                )
+            }
+            Err(error) => ui(w, Ui::Notice(error)),
+        })));
+    });
+}

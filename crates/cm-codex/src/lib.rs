@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use cm_cli::LoadError;
 pub use cm_cli::ManagementCommand;
 
+pub mod commands;
 pub mod extension;
 pub mod tools;
 
@@ -22,7 +23,7 @@ pub fn configure_cli(command: clap::Command) -> clap::Command {
     static VERSION: OnceLock<String> = OnceLock::new();
     let version: &'static str =
         VERSION.get_or_init(|| format!("{}-{}", env!("CM_UPSTREAM_VERSION"), cm_cli::VERSION));
-    command
+    commands::decorate(command)
         .name(binary_name())
         .bin_name(binary_name())
         .version(version)

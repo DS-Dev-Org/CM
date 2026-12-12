@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use clap::Subcommand;
+pub use cm_runtime as runtime;
 pub use cm_runtime::LoadError;
 use cm_runtime::{config, host, metadata};
 

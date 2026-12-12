@@ -35,8 +35,11 @@ struct Job {
     terminal: oneshot::Receiver<bool>,
 }
 
+pub(super) type Services = BTreeMap<String, (Weak<Instance>, String)>;
+
 pub(super) struct Instance {
-    pub targets: BTreeSet<String>,
+    pub services: Services,
+    pub targets: BTreeMap<String, &'static crate::ext::ExtPoint>,
     pub callbacks: OnceLock<Callbacks>,
     pub registration: Mutex<Option<Result<Vec<Contribution>, String>>>,
     pub host_tasks: Mutex<BTreeSet<u64>>,
@@ -53,10 +56,15 @@ impl Instance {
         declarations: &[Contribution],
         reentrant: bool,
         state: Option<Arc<crate::state::Guard>>,
+        services: Services,
     ) -> Arc<Self> {
         let (queue, mut receiver) = mpsc::channel(MAX_REQUESTS);
         let instance = Arc::new(Self {
-            targets: declarations.iter().map(|c| c.id.clone()).collect(),
+            services,
+            targets: declarations
+                .iter()
+                .map(|c| (c.id.clone(), crate::ext::point(&c.kind)))
+                .collect(),
             callbacks: OnceLock::new(),
             registration: Mutex::new(None),
             host_tasks: Mutex::new(BTreeSet::new()),
@@ -278,6 +286,19 @@ impl Instance {
 
     /// 后台回调与定时回调和普通 dispatch 共用并发限制。
     pub fn schedule(self: &Arc<Self>, handle: u64, delay: Duration, status: Status, data: Vec<u8>) {
+        self.respond(handle, async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            (status, data)
+        })
+    }
+
+    pub fn respond(
+        self: &Arc<Self>,
+        handle: u64,
+        job: impl Future<Output = (Status, Vec<u8>)> + Send + 'static,
+    ) {
         let mut tasks = self.host_tasks.lock().unwrap();
         if self.closed.load(Ordering::Acquire)
             || tasks.len() >= MAX_REQUESTS
@@ -287,9 +308,7 @@ impl Instance {
         }
         let weak: Weak<Self> = Arc::downgrade(self);
         WORKERS.spawn(async move {
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-            }
+            let (status, data) = job.await;
             if let Some(instance) = weak.upgrade() {
                 instance.host_tasks.lock().unwrap().remove(&handle);
                 instance

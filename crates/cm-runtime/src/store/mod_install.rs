@@ -216,6 +216,18 @@ fn ingest_mode(
             .insert(snapshot.id.clone(), proof);
         transaction.pin_inputs(pins);
     }
+    if transaction.next.installation_order.is_empty() {
+        transaction
+            .next
+            .installation_order
+            .extend(transaction.next.installed.keys().cloned());
+    }
+    if !transaction.next.installed.contains_key(&snapshot.id) {
+        transaction
+            .next
+            .installation_order
+            .push(snapshot.id.clone());
+    }
     transaction
         .next
         .installed
@@ -270,6 +282,10 @@ pub fn run(home: &Path, command: Command<'_>, options: &Options) -> Result<Value
                 Command::Remove(_) => {
                     transaction.next.enabled.remove(id);
                     transaction.next.installed.remove(id);
+                    transaction
+                        .next
+                        .installation_order
+                        .retain(|item| item != id);
                     transaction.next.provenance.remove(id);
                 }
                 _ => unreachable!(),

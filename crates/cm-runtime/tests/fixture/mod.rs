@@ -84,6 +84,8 @@ id = "echo"
 kind = "tool"
 resource = "example__echo"
 capability = "runtime.tool.v1"
+description = "Echo input."
+parameters = {{type="object"}}
 [[resources]]
 path = "mode.txt"
 size = {}
