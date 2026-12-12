@@ -36,6 +36,7 @@ def verify(raw, env, registered):
     for k in ("platform", "pipeline", "environment", "sccache_version"):
         require(p[k] == fixed[k], k)
     require(env["GITHUB_REPOSITORY"] == fixed["repository"], "repository")
+    require(env["GITHUB_ACTOR_ID"] == "@APP_ID@", "dispatch actor")
     require(env["GITHUB_REF"] == "refs/heads/ci-test", "branch")
     require(sha(env["GITHUB_SHA"]) and env["GITHUB_SHA"] == env["CM_WORKFLOW_SHA"], "workflow sha")
     require(re.fullmatch("[0-9a-f]{64}", p["worker"]["sha256"]), "worker.sha256")
@@ -109,8 +110,15 @@ def registered(commit):
         return set(response.read().decode("utf-8").splitlines()) - {""}
 
 
+# @RESTORE@
+
 if __name__ == "__main__":
     plan = verify(os.environ["CM_PLAN"], os.environ, registered)
-    if plan["purpose"] == "protocol":
-        row = {**plan, "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
-        Path("route.json").write_text(json.dumps(row), encoding="utf-8")
+    row = {"plan": plan, "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+    Path("route.json").write_text(json.dumps(row), encoding="utf-8")
+    if plan["purpose"] != "protocol":
+        policy = cache_policy(plan, query)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            for key, value in policy.items():
+                print(f"{key}={value}", file=output)
+        restore(plan)

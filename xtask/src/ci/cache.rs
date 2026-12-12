@@ -256,7 +256,7 @@ pub(super) fn record_worker(root: &Path, plan: Option<&Value>, report: &mut Valu
         size(&deps, true),
         &deps,
     );
-    if plan["pipeline"] == "sccache" {
+    if plan["pipeline"] == "sccache" || plan["pipeline"] == "standard" {
         let key = run_key(plan)?;
         let matched = env::var("CM_SCCACHE_MATCHED").unwrap_or_default();
         let restored_size = size(&matched, false).or_else(|| {

@@ -132,6 +132,48 @@ fn mbx_results(
     Ok(())
 }
 
+pub(super) fn test_stages_complete(plan: &Value, report: &Value) -> bool {
+    let Some(stages) = plan["stages"].as_array() else {
+        return false;
+    };
+    plan["schema"] == 2
+        && plan["worker"]["branch"] == "ci-test"
+        && matches!(
+            plan["purpose"].as_str(),
+            Some("pr" | "manual" | "compare" | "mbx-upgrade")
+        )
+        && plan["source"]["sha"] == report["sha"]
+        && plan["platform"] == report["platform"]
+        && plan["worker"] == report["worker"]
+        && plan["dispatch"] == report["dispatch"]
+        && report["manifest_sha256"]
+            .as_str()
+            .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        && report["programs"].as_object().is_some_and(|m| {
+            m.contains_key("host")
+                && m.values()
+                    .all(|v| v["sha256"].is_string() && v["fingerprint"].is_string())
+        })
+        && stages.iter().any(|s| s == "compile")
+        && (!stages.iter().any(|s| s == "test") || report["tests"] == "passed")
+        && stages.iter().all(|s| {
+            s.as_str()
+                .is_some_and(|name| name == "report" || report["steps"][name]["status"] == "passed")
+        })
+}
+
+fn has_package(items: &Value, platform: &str, run: u64) -> bool {
+    let Some([artifact]) = items["artifacts"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    items["total_count"] == 1
+        && artifact["name"] == format!("cm-{platform}")
+        && artifact["workflow_run"]["id"] == run
+        && artifact["expired"] == false
+        && artifact["id"].as_u64().is_some_and(|n| n > 0)
+        && artifact["size_in_bytes"].as_u64().is_some_and(|n| n > 0)
+}
+
 pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
     let reference = format!("refs/heads/{}", state.reference);
     let mut passed = true;
@@ -190,7 +232,9 @@ pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
                             "repos/{}/actions/runs/{id}/artifacts?name=cm-{}",
                             worker.repo, worker.platform
                         );
-                        if !api(root, &artifact).is_ok_and(|value| value["total_count"] == 1) {
+                        if !api(root, &artifact)
+                            .is_ok_and(|value| has_package(&value, &worker.platform, id))
+                        {
                             eprintln!("{} 缺少对应的 CM 产物", worker.repo);
                             passed = false;
                         }
@@ -507,6 +551,30 @@ mod tests {
         assert_eq!(row["mbx_max_cache_bytes"], 2100);
         assert_eq!(row["tests_matched"], 1);
         assert_eq!(row["tests_paired"], 2);
+    }
+
+    #[test]
+    fn optional_test_binaries_and_required_release_packages_have_different_outcomes() {
+        let plan = json!({"schema":2,"purpose":"pr","source":{"sha":"a".repeat(40)},"platform":"linux-x64",
+            "worker":{"branch":"ci-test"},"dispatch":{"run_id":1},"stages":["setup","compile","test","smoke","report"]});
+        let mut report = json!({"sha":"a".repeat(40),"platform":"linux-x64","worker":plan["worker"],"dispatch":plan["dispatch"],"tests":"passed",
+            "manifest_sha256":"b".repeat(64),"programs":{"host":{"fingerprint":"c".repeat(64),"sha256":"d".repeat(64)}},
+            "steps":{"setup":{"status":"passed"},"compile":{"status":"passed"},"test":{"status":"passed"},"smoke":{"status":"passed"}},
+            "artifact":{"status":"failure","id":null,"reusable":false}});
+        assert!(super::test_stages_complete(&plan, &report));
+        report.as_object_mut().unwrap().remove("artifact");
+        assert!(super::test_stages_complete(&plan, &report));
+        report["steps"]["smoke"]["status"] = json!("failed");
+        assert!(!super::test_stages_complete(&plan, &report));
+        assert!(!super::has_package(
+            &json!({"total_count":0,"artifacts":[]}),
+            "linux-x64",
+            5
+        ));
+        let mut uploaded = json!({"total_count":1,"artifacts":[{"name":"cm-linux-x64","workflow_run":{"id":5},"id":102,"size_in_bytes":512,"expired":false}]});
+        assert!(super::has_package(&uploaded, "linux-x64", 5));
+        uploaded["artifacts"][0]["expired"] = json!(true);
+        assert!(!super::has_package(&uploaded, "linux-x64", 5));
     }
 
     #[test]

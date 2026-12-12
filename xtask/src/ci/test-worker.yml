@@ -1,5 +1,5 @@
 name: CM test @PLATFORM@ @KIND@
-run-name: CM test @PLATFORM@ ${{ fromJSON(inputs.plan).dispatch.run_id }}-${{ fromJSON(inputs.plan).dispatch.attempt }} ${{ fromJSON(inputs.plan).source.sha }}
+run-name: CM test @PLATFORM@ ${{ fromJSON(inputs.plan).dispatch.run_id }}-${{ fromJSON(inputs.plan).dispatch.attempt }} ${{ fromJSON(inputs.plan).source.sha }} PR${{ fromJSON(inputs.plan).source.pr }}
 
 on:
   workflow_dispatch:
@@ -21,22 +21,24 @@ jobs:
         working-directory: cm
     env:
       CM_PLAN: ${{ inputs.plan }}
+      CM_TEST_COLD: ${{ fromJSON(inputs.plan).reuse == 'cold' }}
       CARGO_BUILD_JOBS: "4"
       CM_CI_DOCKER_MEMORY: 16g
     steps:
       - name: 核对第二版计划和固定入口
+        id: guard
         working-directory: .
         env:
+          CM_READ_TOKEN: ${{ github.token }}
           CM_WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           @PYTHON@ -I - <<'CM_VERIFY'
 @GATE@
           CM_VERIFY
       - name: 上传协议检查结果
-        if: fromJSON(inputs.plan).purpose == 'protocol'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: cm-route
+          name: cm-route-${{ github.run_id }}-${{ github.run_attempt }}
           path: route.json
           retention-days: 7
           if-no-files-found: error
@@ -57,8 +59,7 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$CM_EXPECTED_SHA" ]]
 @CONTAINER_SETUP@      - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7
         id: restore-deps
-        if: steps.checkout.outcome == 'success' && fromJSON(inputs.plan).reuse != 'cold'
-        continue-on-error: true
+        if: steps.checkout.outcome == 'success' && steps.guard.outputs.deps == 'true'
         with:
           path: ${{ fromJSON(inputs.plan).cache.deps.paths }}
           key: ${{ fromJSON(inputs.plan).cache.deps.key }}
@@ -67,8 +68,7 @@ jobs:
       - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         name: 恢复 sccache 快照
         id: restore-sccache
-        if: steps.checkout.outcome == 'success' && (fromJSON(inputs.plan).reuse == 'auto' || fromJSON(inputs.plan).reuse == 'rebuild')
-        continue-on-error: true
+        if: steps.checkout.outcome == 'success' && steps.guard.outputs.compiler == 'true'
         with:
           path: ${{ fromJSON(inputs.plan).cache.sccache.dir }}
           key: ${{ fromJSON(inputs.plan).cache.sccache.key_prefix }}${{ github.run_id }}-${{ github.run_attempt }}
@@ -87,7 +87,8 @@ jobs:
         id: mbx
         if: steps.checkout.outcome == 'success'
         with:
-          backend: github
+          backend: ${{ steps.guard.outputs.compiler == 'true' && 'github' || 'local' }}
+          empty-volume-fallback: false
           version: ${{ fromJSON(inputs.plan).mbx.version }}
           cache-generation: ${{ fromJSON(inputs.plan).mbx.generation }}
           toolchain: ${{ fromJSON(inputs.plan).mbx.toolchain }}
@@ -130,6 +131,9 @@ jobs:
       - name: 汇总测试证据
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
+          CM_CACHE_DECISION: ${{ steps.guard.outputs.reason }}
+          CM_DEPS_OUTCOME: ${{ steps.restore-deps.outcome }}
+          CM_COMPILER_OUTCOME: ${{ steps.restore-sccache.outcome || steps.mbx.outcome }}
           CM_UNITS_ID: ${{ steps.units.outputs.artifact-id }}
           CM_UNITS_DIGEST: ${{ steps.units.outputs.artifact-digest }}
           CM_UNITS_OUTCOME: ${{ steps.units.outcome }}

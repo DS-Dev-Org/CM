@@ -5,10 +5,11 @@ from pathlib import Path
 import runpy
 import sys
 
-verify = runpy.run_path(sys.argv[1])["verify"]
+gate = runpy.run_path(sys.argv[1])
+verify = gate["verify"]
 original = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
 worker = original["worker"]
-env = dict(GITHUB_REPOSITORY=worker["repository"], GITHUB_REF="refs/heads/ci-test",
+env = dict(GITHUB_ACTOR_ID="367684286", GITHUB_REPOSITORY=worker["repository"], GITHUB_REF="refs/heads/ci-test",
            GITHUB_SHA=worker["sha"], CM_WORKFLOW_SHA=worker["sha"])
 
 
@@ -53,3 +54,109 @@ for key in env:
     except ValueError:
         continue
     raise AssertionError(key)
+
+def reject(call):
+    try:
+        call()
+    except ValueError:
+        return
+    raise AssertionError("accepted untrusted evidence")
+
+
+def exercise_metadata():
+    from datetime import datetime, timezone
+    import hashlib
+    import tempfile
+    import zipfile
+
+    current = deepcopy(original)
+    current["reuse"] = "auto"
+    repo = {"full_name": worker["repository"]}
+    run = dict(repository=repo, head_repository=repo, event="workflow_dispatch",
+               status="completed", actor={"id":367684286}, id=77, run_attempt=2,
+               head_branch="ci-test", head_sha=worker["sha"], path=worker["path"])
+    item = dict(id=66, name="cm-units-77-2", digest="sha256:" + "1"*64,
+                workflow_run=dict(id=77, head_branch="ci-test", head_sha=worker["sha"]),
+                created_at="2026-12-01T01:00:00Z", expires_at="2026-12-08T01:00:00Z", expired=False)
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+
+    def eligible(source, entry):
+        return gate["eligible"](current, source, entry, "units", now)
+
+    assert eligible(run, item)
+    assert not eligible(run, {**item, "expired": True})
+    assert not eligible(run, {**item, "expires_at":"2026-12-01T02:00:00Z"})
+    for key, value in [("head_branch", "main"), ("head_sha", "a"*40),
+                       ("actor", {"id":0}), ("run_attempt", 1), ("path", "wrong.yml")]:
+        reject(lambda: eligible({**run, key:value},item))
+    reject(lambda: eligible(run, {**item, "id":0}))
+    reject(lambda: eligible(run, {**item, "digest":"invalid"}))
+    check_scope = gate["scope"]
+    check_scope(current, original)
+    for key, value in [("pr", 200), ("base_ref","other"), ("repository","other/CM")]:
+        bad = deepcopy(original)
+        bad["source"][key] = value
+        reject(lambda: check_scope(current,bad))
+    for key, value in [("pipeline","different"), ("platform","other"), ("purpose","tag")]:
+        reject(lambda: check_scope(current,{**original,key:value}))
+    reject(lambda: check_scope({**current,"purpose":"push"},original))
+    # 上次只重编了 mod，找齐剩余单元后停止下载。
+    key = "host"
+    runtimes = [dict(run, display_title="CM test PR12", id=i) for i in (80,79,78,77)]
+    available = {80: None, 79: (79, ["mod-a"], [key,"mod-a"]),
+                 78: (78,[key,"mod-a"],[key,"mod-a"])}
+    origins = []
+    gate["gather"](current, runtimes, lambda r:available[r["id"]], origins)
+    assert origins == [79,78]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        path = base / "archive.zip"
+        data = b"fixture bytes, never executed"
+        index = dict(version=1, plan=original, run_id=77, attempt=2, required=["host"], programs={
+            "host":{"restored":None, "size":len(data), "sha256":hashlib.sha256(data).hexdigest()}})
+        for mode in ("digest","extra","missing","valid"):
+            out = base / mode
+            out.mkdir()
+            with zipfile.ZipFile(path,"w") as z:
+                z.writestr("programs.json",json.dumps(index))
+                if mode!="missing":
+                    z.writestr("host.bin",data if mode!="digest" else bytes(len(data)))
+                if mode=="extra":
+                    z.writestr("../other",b"extra")
+            def unpack():
+                gate["unpack"](path,out,original,run)
+            if mode=="valid":
+                unpack()
+                assert (out/"host.bin").read_bytes()==data
+            else:
+                reject(unpack)
+        assert not (base/"other").exists()
+
+
+exercise_metadata()
+
+def exercise_fallbacks():
+    import urllib.error
+    import ssl
+
+    policy = gate["cache_policy"]
+    for mode, dependencies, compiler in [
+        ("auto","true","true"),("rebuild","true","true"),
+        ("clean","true","false"),("cold","false","false")
+    ]:
+        calls = []
+        result = policy({"reuse":mode},calls.append)
+        assert result["deps"] == dependencies and result["compiler"] == compiler
+        assert bool(calls) == (dependencies == "true")
+    def failed(path):
+        raise TimeoutError()
+    assert policy({"reuse":"auto"},failed)["deps"] == "false"
+    for status in (404, 503, 401, 403):
+        exc = urllib.error.HTTPError("fixture",status,"error",{},None)
+        assert gate["unavailable"](exc) == (status in (404,503))
+    assert not gate["unavailable"](urllib.error.URLError(ssl.SSLError("TLS")))
+    assert not gate["unavailable"](ValueError("integrity"))
+
+
+exercise_fallbacks()

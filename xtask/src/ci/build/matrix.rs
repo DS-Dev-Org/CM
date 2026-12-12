@@ -127,6 +127,71 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
         }
         available = programs::load(root)?;
     }
+    let plan = json!({"schema":2,"purpose":"pr","reuse":"auto","cache":{"write":false},
+        "source":{"pr":13,"repository":"DS-Dev-Org/CM","base_ref":"fixture","sha":"b".repeat(40)},
+        "pipeline":"standard","platform":platform.name,"environment":platform.test_environment(),
+        "worker":{"branch":"ci-test","sha":"a".repeat(40)}});
+    let mut index = super::artifacts::Index {
+        version: 1,
+        run_id: 15,
+        attempt: 1,
+        plan: plan.clone(),
+        programs: programs::Programs::new(),
+        required: available.keys().cloned().collect(),
+    };
+    for program in available.values() {
+        index.stage(root, program)?;
+    }
+    let staged = root.join("target/verified");
+    fs::create_dir_all(&staged)?;
+    fs::rename(root.join("target/ci-upload/15-1"), staged.join("15"))?;
+    fs::write(
+        staged.join("sources.json"),
+        serde_json::to_vec(&json!({"reason":"verified",
+            "sources":[{"id":31,"run":15,"attempt":1,"sha":"b".repeat(40),"digest":format!("sha256:{}","d".repeat(64))}]
+        }))?,
+    )?;
+    let units = fingerprint::inventory(root, platform, "none", Some(&upstream))?;
+    for item in available.values() {
+        fs::remove_file(item.path(root)?)?;
+    }
+    let mut report = json!({});
+    let mut next = plan.clone();
+    next["purpose"] = json!("push");
+    if !super::artifacts::verified(root, &units, &mut report, &next, &staged)?.is_empty() {
+        return Err("正式任务消费了 PR 产物".into());
+    }
+    next = plan.clone();
+    next["source"]["pr"] = json!(66);
+    if super::artifacts::verified(root, &units, &mut report, &next, &staged).is_ok() {
+        return Err("跨 PR 恢复".into());
+    }
+    next = plan;
+    next["source"]["sha"] = json!("c".repeat(40));
+    let restored = super::artifacts::verified(root, &units, &mut report, &next, &staged)?;
+    if restored.len() != units.len() {
+        return Err("未完整恢复".into());
+    }
+    programs::assemble(
+        root,
+        &upstream,
+        platform,
+        Cache::None,
+        &mut report,
+        &units,
+        restored,
+    )?;
+    if report["compile_counts"]
+        .as_object()
+        .is_none_or(|items| items.values().any(|count| count != 0))
+    {
+        return Err("恢复后错误重编".into());
+    }
+    save_report(root, &report)?;
+    println!(
+        "verified artifact restore: {} units, zero builds",
+        units.len()
+    );
     programs::run(root, platform)?;
     let program = available.get("mod-b").ok_or("缺少测试 mod")?.path(root)?;
     fs::write(&program, b"changed")?;

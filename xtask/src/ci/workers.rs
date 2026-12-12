@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use super::{PLATFORMS, Platform, Result, capture, command, plan};
 
 const WORKFLOW: &str = "build.yml";
+// 组织派发 App 的公开机器人账号 ID。工作流不接受个人账号直接提交的计划。
+const DISPATCH_ACTOR: u64 = 367684286;
 const STATE: &str = "target/ci-dispatched.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +141,8 @@ pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Resu
         "size": platform.sccache_size,
     });
     let check = include_str!("verify_plan.py")
+        .replace("# @RESTORE@", include_str!("restore.py"))
+        .replace("@APP_ID@", &DISPATCH_ACTOR.to_string())
         .replace("@POLICY@", &policy.to_string())
         .lines()
         .map(|line| {
@@ -586,6 +590,12 @@ mod tests {
             for platform in PLATFORMS {
                 let yaml = render_test(REPOSITORY, platform, kind).unwrap();
                 assert!(yaml.contains("cache-mode: read"));
+                assert!(yaml.contains("steps.guard.outputs.deps == 'true'"));
+                assert!(yaml.contains("steps.guard.outputs.compiler == 'true'"));
+                if kind == Kind::Mbx {
+                    assert!(yaml.contains("empty-volume-fallback: false"));
+                    assert!(yaml.contains("save-on-workflow-dispatch: false"));
+                }
                 let index = |needle: &str| yaml.find(needle).unwrap();
                 assert!(index("id: compile") < index("id: units"));
                 assert!(index("id: units") < index("id: test"));

@@ -23,6 +23,7 @@ pub(super) struct Index {
     pub attempt: u32,
     pub plan: Value,
     pub programs: Programs,
+    pub required: Vec<String>,
 }
 
 impl Index {
@@ -47,6 +48,7 @@ impl Index {
             attempt: env::var("GITHUB_RUN_ATTEMPT")?.parse()?,
             plan,
             programs: Programs::new(),
+            required: vec![],
         }))
     }
 
@@ -94,6 +96,12 @@ pub(super) fn annotate(report: &mut Value, plan: &Value) -> Result {
         && digest.bytes().all(|b| b.is_ascii_hexdigit());
     let run = env::var("GITHUB_RUN_ID")?.parse::<u64>()?;
     let attempt = env::var("GITHUB_RUN_ATTEMPT")?.parse::<u32>()?;
+    report["cache_policy"] = json!({
+        "reason":env::var("CM_CACHE_DECISION").unwrap_or_default(),
+        "dependencies":env::var("CM_DEPS_OUTCOME").unwrap_or_default(),
+        "compiler":env::var("CM_COMPILER_OUTCOME").unwrap_or_default(),
+        "write":false
+    });
     report["source"] = plan["source"].clone();
     report["worker"] = plan["worker"].clone();
     report["dispatch"] = plan["dispatch"].clone();
@@ -102,7 +110,114 @@ pub(super) fn annotate(report: &mut Value, plan: &Value) -> Result {
     report["attempt"] = json!(attempt);
     report["artifact"] = json!({"name":format!("cm-units-{run}-{attempt}"),"status":outcome,"id":id,
         "sha256":digest,"reusable":uploaded,"retention_days":7});
+    report["required_stages_passed"] =
+        json!(crate::ci::reports::test_stages_complete(plan, report));
     Ok(())
+}
+
+fn compatible(plan: &Value, old: &Value) -> bool {
+    plan["schema"] == 2
+        && plan["purpose"] == "pr"
+        && plan["reuse"] == "auto"
+        && plan["worker"]["branch"] == "ci-test"
+        && plan["cache"]["write"] == false
+        && plan["source"]["pr"].as_u64().is_some_and(|n| n > 0)
+        && [
+            "schema",
+            "purpose",
+            "worker",
+            "platform",
+            "pipeline",
+            "environment",
+        ]
+        .iter()
+        .all(|key| plan[*key] == old[*key])
+        && ["pr", "repository", "base_ref"]
+            .iter()
+            .all(|key| plan["source"][*key] == old["source"][*key])
+}
+
+// 只有固定入口在检出候选前用只读权限取得的目录可作为输入。
+pub(super) fn recover(
+    root: &Path,
+    units: &[crate::ci::fingerprint::Fingerprint],
+    report: &mut Value,
+) -> Result<Programs> {
+    let Some(current) = Index::from_env()? else {
+        return Ok(Programs::new());
+    };
+    let staging = root.parent().ok_or("测试根目录缺失")?.join("cm-verified");
+    verified(root, units, report, &current.plan, &staging)
+}
+
+pub(super) fn verified(
+    root: &Path,
+    units: &[crate::ci::fingerprint::Fingerprint],
+    report: &mut Value,
+    plan: &Value,
+    staging: &Path,
+) -> Result<Programs> {
+    let mut available = Programs::new();
+    if plan["schema"] != 2 || plan["purpose"] != "pr" || plan["reuse"] != "auto" {
+        report["binary_restore"] = json!({"reason":"binary reuse disabled","sources":[]});
+        return Ok(available);
+    }
+    let catalog: Value = serde_json::from_slice(&fs::read(staging.join("sources.json"))?)?;
+    for origin in catalog["sources"].as_array().ok_or("缺少测试产物索引")? {
+        let id = origin["run"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or("工件运行身份无效")?;
+        let dir = staging.join(id.to_string());
+        let index: Index = serde_json::from_slice(&fs::read(dir.join("programs.json"))?)?;
+        if !compatible(plan, &index.plan)
+            || index.version != 1
+            || index.run_id != id
+            || origin["attempt"] != index.attempt
+            || index.plan["source"]["sha"] != origin["sha"]
+            || !origin["id"].is_u64()
+        {
+            return Err("不能使用此来源的测试程序".into());
+        }
+        for fp in units {
+            let key = fp.unit.key();
+            if available.contains_key(&key) || !fp.unknown.is_empty() {
+                continue;
+            }
+            let Some(program) = index.programs.get(&key) else {
+                continue;
+            };
+            if program.fingerprint != *fp {
+                continue;
+            }
+            let source = dir.join(format!("{key}.bin"));
+            if !source.symlink_metadata()?.is_file()
+                || crate::ci::fingerprint::hash_file(&source)? != program.sha256
+            {
+                return Err(format!("恢复文件校验失败 {key}").into());
+            }
+            let target = program.path(root)?;
+            let parent = target.parent().ok_or("程序目录无效")?;
+            fs::create_dir_all(parent)?;
+            if !parent.canonicalize()?.starts_with(root.canonicalize()?) {
+                return Err("程序目录不在当前工作区".into());
+            }
+            let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+            std::io::copy(&mut fs::File::open(&source)?, &mut tmp)?;
+            if env::consts::OS != "windows" {
+                crate::ci::run_command(
+                    crate::ci::command(root, "chmod").arg("700").arg(tmp.path()),
+                )?;
+            }
+            tmp.persist(&target)?;
+            let mut ready = program.clone();
+            ready.restored = Some(origin.clone());
+            ready.verify(root)?;
+            available.insert(key, ready);
+        }
+    }
+    report["binary_restore"] = catalog;
+    Ok(available)
 }
 
 #[cfg(test)]
@@ -140,6 +255,7 @@ mod tests {
             attempt: 2,
             plan: json!({"source":{"sha":"b".repeat(40)},"worker":{"branch":"ci-test"},"platform":"windows-x64","pipeline":"standard"}),
             programs: Programs::new(),
+            required: vec![],
         };
         index.stage(root, &program).unwrap();
         program.restored = Some(json!({"run":122}));

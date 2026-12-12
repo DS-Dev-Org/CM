@@ -192,15 +192,8 @@ pub(super) fn prepare(
     report: &mut Value,
 ) -> Result {
     let units = fingerprint::inventory(root, platform, mode.name(), Some(upstream))?;
-    assemble(
-        root,
-        upstream,
-        platform,
-        mode,
-        report,
-        &units,
-        Programs::new(),
-    )
+    let available = super::artifacts::recover(root, &units, report)?;
+    assemble(root, upstream, platform, mode, report, &units, available)
 }
 
 pub(super) fn assemble(
@@ -235,6 +228,9 @@ pub(super) fn assemble(
         .filter(|u| matches!(u.unit, Unit::Test { .. }))
         .collect();
     let mut upload = super::artifacts::Index::from_env()?;
+    if let Some(index) = &mut upload {
+        index.required = units.iter().map(|fp| fp.unit.key()).collect();
+    }
     let mut sorted = needed;
     sorted.sort_by_key(|u| matches!(u.unit, Unit::Host));
     record(root, &programs)?;
