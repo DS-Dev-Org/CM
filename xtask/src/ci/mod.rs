@@ -184,6 +184,7 @@ fn capture(command: &mut Command) -> Result<Output> {
 pub(crate) fn run(root: &Path, args: &[String]) -> Result {
     authority::check(args)?;
     match args {
+        [cmd, target] if cmd == "verify-preparation" => build::verify_matrix(Platform::find(target)?),
         [cmd, target] if cmd == "fingerprints" => fingerprint::preview(root,Platform::find(target)?),
         [command, options @ ..] if command=="manual" => manual::select(root,options),
         [command, scope] if command=="schedule" && scope=="manual" => manual::queue(root),

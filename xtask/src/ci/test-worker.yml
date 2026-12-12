@@ -104,6 +104,17 @@ jobs:
           CM_MBX_CACHE_KEY: ${{ steps.mbx.outputs.cache-primary-key }}
         run: cargo xtask ci @PLATFORM@ --stage compile --cache mbx
 @END@
+      - name: 保存本次编译成功的测试程序
+        id: units
+        if: ${{ !cancelled() && steps.compile.outputs.cm_units == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        continue-on-error: true
+        with:
+          name: cm-units-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cm/target/ci-upload/${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
       - name: 工作区测试
         if: steps.compile.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'test')
         id: test
@@ -119,6 +130,9 @@ jobs:
       - name: 汇总测试证据
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
+          CM_UNITS_ID: ${{ steps.units.outputs.artifact-id }}
+          CM_UNITS_DIGEST: ${{ steps.units.outputs.artifact-digest }}
+          CM_UNITS_OUTCOME: ${{ steps.units.outcome }}
           CM_DEPS_KEY: ${{ fromJSON(inputs.plan).cache.deps.key }}
           CM_DEPS_MATCHED: ${{ steps.restore-deps.outputs.cache-matched-key }}
           CM_SCCACHE_MATCHED: ${{ steps.restore-sccache.outputs.cache-matched-key }}
@@ -126,7 +140,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         with:
-          name: cm-test-report
+          name: cm-test-report-${{ github.run_id }}-${{ github.run_attempt }}
           path: cm/target/cache-report.json
           if-no-files-found: error
           retention-days: 7

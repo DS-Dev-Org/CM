@@ -3,6 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+mod artifacts;
+mod matrix;
+mod programs;
+pub(super) use matrix::verify_matrix;
+
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -293,11 +298,13 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                     Err("需要先成功执行 compile 阶段".into())
                 }
                 Stage::Test => {
-                    let result = test(root, platform, mode).and_then(|()| {
-                        if dispatch
-                            .as_ref()
-                            .is_some_and(|p| p["inject_failure"] == "test")
-                        {
+                    let result = programs::run(root, platform).and_then(|()| {
+                        if dispatch.as_ref().is_some_and(|p| {
+                            p["inject_failure"] == "test"
+                                || (p["schema"] == 2
+                                    && p["purpose"] == "manual"
+                                    && p["suites"] == json!(["artifact-probe"]))
+                        }) {
                             return Err("派发计划要求在 test 阶段注入失败".into());
                         }
                         Ok(())
@@ -313,7 +320,14 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                     Err("打包前必须取得本次 smoke 通过的证据".into())
                 }
                 Stage::Package => package(root, &upstream, platform),
-                Stage::Report => super::cache::record_worker(root, dispatch.as_ref(), &mut report),
+                Stage::Report => (|| -> Result {
+                    if let Some(plan) = dispatch.as_ref()
+                        && plan["schema"] == 2
+                    {
+                        artifacts::annotate(&mut report, plan)?;
+                    }
+                    super::cache::record_worker(root, dispatch.as_ref(), &mut report)
+                })(),
             };
             report["steps"][stage.name()] = json!({
                 "status": if result.is_ok() { "passed" } else { "failed" },
@@ -349,6 +363,9 @@ fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
     if stage == Stage::Compile
         && let Some(report) = report.as_object_mut()
     {
+        report.remove("compile_counts");
+        report.remove("programs");
+        report.remove("manifest_sha256");
         report.remove("sccache");
         report.remove("mbx");
     }
@@ -365,13 +382,6 @@ pub(super) fn save_report(root: &Path, report: &Value) -> Result {
     Ok(())
 }
 
-fn workspace_tests(root: &Path, platform: &Platform, mode: Cache) -> Command {
-    let mut cmd = mode.cargo(root, platform, root);
-    cmd.args(["test", "--workspace", "--locked"])
-        .env("CARGO_TARGET_DIR", root.join("target/ci-workspace"));
-    cmd
-}
-
 fn compile(
     root: &Path,
     upstream: &Path,
@@ -382,7 +392,7 @@ fn compile(
     let mbx_before = (mode == Cache::Mbx)
         .then(|| super::workers::mbx_compilations(upstream))
         .transpose()?;
-    let result = compile_binaries(root, upstream, platform, mode);
+    let result = programs::prepare(root, upstream, platform, mode, report);
     let stats = if let Some(before) = mbx_before {
         super::workers::mbx_run_stats(upstream, before).map(|stats| report["mbx"] = stats)
     } else if mode == Cache::Sccache {
@@ -432,11 +442,8 @@ fn compile_mod(root: &Path, platform: &Platform, mode: Cache, directory: &Path) 
     )
 }
 
-fn compile_binaries(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
+fn compile_host(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
     let toolchain = upstream_toolchain(upstream)?;
-    run_command(workspace_tests(root, platform, mode).arg("--no-run"))?;
-    compile_mods(root, platform, mode)?;
-
     let mut build = mode.cargo(root, platform, upstream);
     build.env("RUSTUP_TOOLCHAIN", toolchain);
     build.args([
@@ -467,19 +474,6 @@ fn windows_temp(root: &Path, platform: &Platform) -> Result<Option<tempfile::Tem
     Ok(Some(tempfile::tempdir_in(path)?))
 }
 
-fn test(root: &Path, platform: &Platform, mode: Cache) -> Result {
-    let mut cmd = workspace_tests(root, platform, mode);
-    cmd.env("CM_TEST_MODS_TARGET_DIR", root.join(TEST_MODS));
-    cmd.env("CM_HOST_FIXTURES_DIR", root.join("target/host-fixtures"));
-    let scratch = windows_temp(root, platform)?;
-    if let Some(scratch) = &scratch {
-        // Snapshot tests pin directories that other fixtures open for syncing.
-        cmd.env("RUST_TEST_THREADS", "1");
-        cmd.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
-    }
-    run_command(&mut cmd)
-}
-
 fn host_binary(upstream: &Path, platform: &Platform) -> PathBuf {
     let target_dir = upstream.join("target");
     match platform.target() {
@@ -497,7 +491,10 @@ fn host_binary(upstream: &Path, platform: &Platform) -> PathBuf {
 fn smoke(root: &Path, upstream: &Path, platform: &Platform) -> Result {
     let windows = platform.host.contains("windows");
     let scratch = windows_temp(root, platform)?;
-    let binary = host_binary(upstream, platform);
+    let binary = programs::load(root)?["host"].path(root)?;
+    if binary != host_binary(upstream, platform) {
+        return Err("Host 清单与目标架构不一致".into());
+    }
     if platform.image.is_some() {
         verify_glibc(root, &binary)?;
     }
@@ -519,7 +516,10 @@ fn smoke(root: &Path, upstream: &Path, platform: &Platform) -> Result {
 }
 
 fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
-    let binary = host_binary(upstream, platform);
+    let binary = programs::load(root)?["host"].path(root)?;
+    if binary != host_binary(upstream, platform) {
+        return Err("打包的 Host 路径不符".into());
+    }
     let output = root.join(OUTPUT);
     fs::create_dir_all(&output)?;
     let staging = tempfile::tempdir_in(&output)?;

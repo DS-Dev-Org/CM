@@ -148,6 +148,13 @@ impl Request {
         if self.purpose == Purpose::Pr && selected.len() < 4 {
             return Err("PR 的 Host 计划必须含 smoke".into());
         }
+        if self.suites.iter().any(|s| s == "artifact-probe")
+            && (self.purpose != Purpose::Manual
+                || self.suites.len() != 1
+                || self.reuse != Reuse::Rebuild)
+        {
+            return Err("产物失败演练只允许手动重编并单独执行".into());
+        }
         for (pos, suite) in self.suites.iter().enumerate() {
             if !registered(suite) || self.suites[..pos].contains(suite) {
                 return Err(format!("未登记或重复的测试套件 {suite}").into());

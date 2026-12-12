@@ -96,6 +96,8 @@ def verify(raw, env, registered):
         require(p["mbx"] is None and cache["sccache"] == {
             "dir": fixed["dir"], "size": fixed["size"], "key_prefix": key, "restore_keys": restore,
         }, "cache.sccache")
+    if "artifact-probe" in suites:
+        require(purpose == "manual" and suites == ["artifact-probe"] and mode == "rebuild", "artifact-probe")
     if suites:
         require(set(suites) <= registered(ctl["sha"]), "unregistered suites")
     return p

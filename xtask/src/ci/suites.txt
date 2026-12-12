@@ -5,3 +5,4 @@ translation
 budget
 resume
 tools
+artifact-probe

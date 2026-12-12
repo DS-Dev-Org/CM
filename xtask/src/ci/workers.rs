@@ -586,6 +586,12 @@ mod tests {
             for platform in PLATFORMS {
                 let yaml = render_test(REPOSITORY, platform, kind).unwrap();
                 assert!(yaml.contains("cache-mode: read"));
+                let index = |needle: &str| yaml.find(needle).unwrap();
+                assert!(index("id: compile") < index("id: units"));
+                assert!(index("id: units") < index("id: test"));
+                assert!(yaml.contains("steps.units.outputs.artifact-id"));
+                assert!(yaml.contains("steps.units.outputs.artifact-digest"));
+                assert!(!yaml.contains("ci-output/*.tar.gz"));
                 assert!(yaml.contains("actions: read"));
                 for forbidden in [
                     "actions: write",
