@@ -42,7 +42,11 @@ jobs:
           echo "host=$required" >> "$GITHUB_OUTPUT"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: 在用例计时前准备原生测试 mod
+        run: cargo xtask ci test-mods linux-x64
       - run: cargo test --workspace --locked
+        env:
+          CM_TEST_MODS_TARGET_DIR: ${{ github.workspace }}/target/cm-test-mods
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
@@ -73,7 +77,11 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test -p codex-modloader-abi --locked --test c_layout
+      - name: 在用例计时前准备原生测试 mod
+        run: cargo xtask ci test-mods windows-x64
       - name: 验证 Windows 运行时和安全回归
+        env:
+          CM_TEST_MODS_TARGET_DIR: ${{ github.workspace }}/target/cm-test-mods
         run: |
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP

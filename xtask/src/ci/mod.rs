@@ -8,11 +8,16 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Output};
 
+mod approval;
+mod authority;
 mod benchmark;
 mod build;
 mod cache;
+mod fingerprint;
+mod manual;
 mod plan;
 mod reports;
+mod route;
 mod tools;
 mod workers;
 
@@ -120,6 +125,15 @@ impl Platform {
             .then_some(self.reference)
     }
 
+    fn test_environment(&self) -> serde_json::Value {
+        serde_json::json!({
+            "runner": self.runner,
+            "container": self.image,
+            "host": self.host,
+            "target": self.target().unwrap_or(self.host),
+        })
+    }
+
     fn sccache_filename(&self) -> String {
         let extension = if self.host.ends_with("-windows-msvc") {
             "zip"
@@ -168,9 +182,24 @@ fn capture(command: &mut Command) -> Result<Output> {
 }
 
 pub(crate) fn run(root: &Path, args: &[String]) -> Result {
+    authority::check(args)?;
     match args {
+        [cmd, target] if cmd == "verify-preparation" => build::verify_matrix(Platform::find(target)?),
+        [cmd, target] if cmd == "fingerprints" => fingerprint::preview(root,Platform::find(target)?),
+        [command, options @ ..] if command=="manual" => manual::select(root,options),
+        [command, scope] if command=="schedule" && scope=="manual" => manual::queue(root),
+        [command,number] if command == "preflight" => {
+            let candidate = approval::inspect(root,number.parse()?)?;
+            println!("{}",serde_json::to_string(&candidate)?);
+            Ok(())
+        }
+        [name, action, options @ ..] if name == "workers" => workers::manage::run(root,action,options),
         [action] if action == "fuzz" => fuzz(root),
         [action] if action == "runtime-bench" => benchmark::run(root),
+        [action, base, merge] if action=="host-plan" => {
+            println!("{}",serde_json::to_string(&route::diff(root,base,merge)?)?);
+            Ok(())
+        }
         [action, base] if action == "host-required" => {
             let changed = capture(command(root, "git").args([
                 "diff",
@@ -184,8 +213,13 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             println!("{}", host_required(&changed.stdout));
             Ok(())
         }
+        [action, platform] if action == "test-mods" => build::quick_mods(root, Platform::find(platform)?),
         [action, platform] if action == "prepare" => {
             build::prepare(root, Platform::find(platform)?)
+        }
+        [action, repository, platform, kind, flag] if action == "render-shell" && flag == "--test" => {
+            print!("{}", workers::render_test(repository, Platform::find(platform)?, kind.parse()?)?);
+            Ok(())
         }
         [action, repository, platform, kind] if action == "render-shell" => {
             let yaml = workers::render(repository, Platform::find(platform)?, kind.parse()?)?;
@@ -211,10 +245,10 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             build::run(root, Platform::find(platform)?, options)
         }
         _ => Err(concat!(
-            "用法 cargo xtask ci <平台> [--stage setup,compile,test,package,report] ",
+            "用法 cargo xtask ci <平台> [--stage setup,compile,test,smoke,package,report] ",
             "[--cache sccache|mbx|none]、ci prepare <平台>、ci fuzz、",
-            "ci host-required <base>、ci render-shell <组织/CM> <平台> <standard|mbx>、",
-            "ci check-shells <组织/CM>、ci dispatch[-plan] <平台> <sccache|mbx>、",
+            "ci host-required <base>、ci render-shell <组织/CM> <平台> <standard|mbx> [--test]、",
+            "ci workers status|check|diff|sync、ci check-shells <组织/CM>、ci dispatch[-plan] <平台> <standard|mbx>、ci dispatch-plan <平台> <standard|mbx> --test <请求.json>、",
             "ci cache <list|usage|prune|compare>",
         )
         .into()),
@@ -271,6 +305,37 @@ fn fuzz(root: &Path) -> Result {
         return Err(format!("Fuzz 失败 {}", failed.join(", ")).into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn plan_fixture() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    std::fs::write(
+        root.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.95.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=CM",
+            "-c",
+            "user.email=ci@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+        vec!["tag", "v1.0.0", "--no-sign"],
+    ] {
+        capture(command(root, "git").args(args)).unwrap();
+    }
+    repo
 }
 
 #[cfg(test)]

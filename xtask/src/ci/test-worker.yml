@@ -1,0 +1,150 @@
+name: CM test @PLATFORM@ @KIND@
+run-name: CM test @PLATFORM@ ${{ fromJSON(inputs.plan).dispatch.run_id }}-${{ fromJSON(inputs.plan).dispatch.attempt }} ${{ fromJSON(inputs.plan).source.sha }} PR${{ fromJSON(inputs.plan).source.pr }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan: {required: true, type: string}
+
+permissions:
+  contents: read
+  actions: read
+cache-mode: read
+
+jobs:
+  verify:
+    runs-on: @RUNNER@
+@CONTAINER@    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+        working-directory: cm
+    env:
+      CM_PLAN: ${{ inputs.plan }}
+      CM_TEST_COLD: ${{ fromJSON(inputs.plan).reuse == 'cold' }}
+      CARGO_BUILD_JOBS: "4"
+      CM_CI_DOCKER_MEMORY: 16g
+    steps:
+      - name: 核对第二版计划和固定入口
+        id: guard
+        working-directory: .
+        env:
+          CM_READ_TOKEN: ${{ github.token }}
+          CM_WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          @PYTHON@ -I - <<'CM_VERIFY'
+@GATE@
+          CM_VERIFY
+      - name: 上传协议检查结果
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-route-${{ github.run_id }}-${{ github.run_attempt }}
+          path: route.json
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        if: fromJSON(inputs.plan).purpose != 'protocol'
+        id: checkout
+        with:
+          repository: @SOURCE@
+          ref: ${{ fromJSON(inputs.plan).source.sha }}
+          persist-credentials: false
+          path: cm
+      - name: 核对源码提交
+        if: steps.checkout.outcome == 'success'
+        env:
+          CM_EXPECTED_SHA: ${{ fromJSON(inputs.plan).source.sha }}
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          [[ "$(git rev-parse HEAD)" == "$CM_EXPECTED_SHA" ]]
+@CONTAINER_SETUP@      - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7
+        id: restore-deps
+        if: steps.checkout.outcome == 'success' && steps.guard.outputs.deps == 'true'
+        with:
+          path: ${{ fromJSON(inputs.plan).cache.deps.paths }}
+          key: ${{ fromJSON(inputs.plan).cache.deps.key }}
+          restore-keys: ${{ fromJSON(inputs.plan).cache.deps.restore_keys }}
+@STANDARD@
+      - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        name: 恢复 sccache 快照
+        id: restore-sccache
+        if: steps.checkout.outcome == 'success' && steps.guard.outputs.compiler == 'true'
+        with:
+          path: ${{ fromJSON(inputs.plan).cache.sccache.dir }}
+          key: ${{ fromJSON(inputs.plan).cache.sccache.key_prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ fromJSON(inputs.plan).cache.sccache.restore_keys }}
+      - name: 准备并编译
+        id: compile
+        if: steps.checkout.outcome == 'success'
+        env:
+          SCCACHE_CACHE_SIZE: ${{ fromJSON(inputs.plan).cache.sccache.size }}
+        run: bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci @PLATFORM@ --stage setup,compile --cache sccache
+@MBX@
+      - name: 准备工具链和上游
+        if: steps.checkout.outcome == 'success'
+        run: bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci @PLATFORM@ --stage setup --cache mbx
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+        id: mbx
+        if: steps.checkout.outcome == 'success'
+        with:
+          backend: ${{ steps.guard.outputs.compiler == 'true' && 'github' || 'local' }}
+          empty-volume-fallback: false
+          version: ${{ fromJSON(inputs.plan).mbx.version }}
+          cache-generation: ${{ fromJSON(inputs.plan).mbx.generation }}
+          toolchain: ${{ fromJSON(inputs.plan).mbx.toolchain }}
+          working-directory: cm/target/upstream/codex/codex-rs
+          save-on-workflow-dispatch: false
+      - name: 编译
+        id: compile
+        if: steps.checkout.outcome == 'success'
+        env:
+          CM_CI_MBX_VERSION: ${{ steps.mbx.outputs.mbx-version }}
+          CM_MBX_CACHE_HIT: ${{ steps.mbx.outputs.cache-hit }}
+          CM_MBX_CACHE_SAVE_ELIGIBLE: ${{ steps.mbx.outputs.cache-save-eligible }}
+          CM_MBX_CACHE_SAVE_REASON: ${{ steps.mbx.outputs.cache-save-reason }}
+          CM_MBX_CACHE_KEY: ${{ steps.mbx.outputs.cache-primary-key }}
+        run: cargo xtask ci @PLATFORM@ --stage compile --cache mbx
+@END@
+      - name: 保存本次编译成功的测试程序
+        id: units
+        if: ${{ !cancelled() && steps.compile.outputs.cm_units == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        continue-on-error: true
+        with:
+          name: cm-units-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cm/target/ci-upload/${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+      - name: 工作区测试
+        if: steps.compile.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'test')
+        id: test
+        run: cargo xtask ci @PLATFORM@ --stage test --cache @CACHE@
+      - name: 验证 Host 套件
+        if: steps.test.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'smoke')
+        id: smoke
+        run: cargo xtask ci @PLATFORM@ --stage smoke --cache @CACHE@
+      - name: 验证测试包
+        if: steps.smoke.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'package')
+        id: package
+        run: cargo xtask ci @PLATFORM@ --stage package --cache @CACHE@
+      - name: 汇总测试证据
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          CM_CACHE_DECISION: ${{ steps.guard.outputs.reason }}
+          CM_DEPS_OUTCOME: ${{ steps.restore-deps.outcome }}
+          CM_COMPILER_OUTCOME: ${{ steps.restore-sccache.outcome || steps.mbx.outcome }}
+          CM_UNITS_ID: ${{ steps.units.outputs.artifact-id }}
+          CM_UNITS_DIGEST: ${{ steps.units.outputs.artifact-digest }}
+          CM_UNITS_OUTCOME: ${{ steps.units.outcome }}
+          CM_DEPS_KEY: ${{ fromJSON(inputs.plan).cache.deps.key }}
+          CM_DEPS_MATCHED: ${{ steps.restore-deps.outputs.cache-matched-key }}
+          CM_SCCACHE_MATCHED: ${{ steps.restore-sccache.outputs.cache-matched-key }}
+        run: bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci @PLATFORM@ --stage report --cache @CACHE@
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        with:
+          name: cm-test-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cm/target/cache-report.json
+          if-no-files-found: error
+          retention-days: 7
