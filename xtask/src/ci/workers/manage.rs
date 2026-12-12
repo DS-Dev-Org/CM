@@ -119,10 +119,13 @@ impl Entry {
     }
 }
 
-fn snapshot(root: &Path) -> Result<Vec<Entry>> {
+fn snapshot(root: &Path, only: Option<Kind>) -> Result<Vec<Entry>> {
     let mut query = String::from("query {");
     let mut targets = Vec::new();
     for kind in [Kind::Standard, Kind::Mbx] {
+        if only.is_some_and(|selected| selected != kind) {
+            continue;
+        }
         for platform in PLATFORMS {
             let org = owner(REPOSITORY)?;
             let repo = kind.worker(org, platform);
@@ -205,6 +208,29 @@ fn snapshot(root: &Path) -> Result<Vec<Entry>> {
         }
     }
     Ok(rows)
+}
+
+pub(in crate::ci) fn test_heads(
+    root: &Path,
+    kind: Kind,
+    targets: &[String],
+) -> Result<Vec<String>> {
+    let rows = snapshot(root, Some(kind))?;
+    let org = owner(REPOSITORY)?;
+    targets
+        .iter()
+        .map(|target| {
+            let repo = kind.worker(org, Platform::find(target)?);
+            let row = rows
+                .iter()
+                .find(|r| r.repo == repo && r.branch == Branch::Test)
+                .ok_or("没有目标构建库")?;
+            if !row.current() {
+                return Err(row.summary().into());
+            }
+            row.sha.clone().ok_or("未找到测试入口提交".into())
+        })
+        .collect()
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -309,7 +335,7 @@ fn maintenance(action: &str, args: &[String], event: Option<&str>) -> Result<Opt
 pub(in crate::ci) fn run(root: &Path, action: &str, args: &[String]) -> Result {
     let event = env::var("GITHUB_EVENT_NAME").ok();
     let selected = maintenance(action, args, event.as_deref())?;
-    let rows = snapshot(root)?;
+    let rows = snapshot(root, None)?;
     let mut drift = 0;
     for row in &rows {
         if selected.is_some_and(|branch| branch != row.branch) {
@@ -343,7 +369,7 @@ pub(in crate::ci) fn run(root: &Path, action: &str, args: &[String]) -> Result {
     if let Some(branch) = selected
         && drift != 0
     {
-        let after = snapshot(root)?;
+        let after = snapshot(root, None)?;
         for (old, new) in rows.iter().zip(after) {
             if old.repo != new.repo
                 || old.branch != new.branch

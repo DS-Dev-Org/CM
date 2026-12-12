@@ -38,7 +38,8 @@ def verify(raw, env, registered):
     require(env["GITHUB_REPOSITORY"] == fixed["repository"], "repository")
     require(env["GITHUB_REF"] == "refs/heads/ci-test", "branch")
     require(sha(env["GITHUB_SHA"]) and env["GITHUB_SHA"] == env["CM_WORKFLOW_SHA"], "workflow sha")
-    require(p["worker"] == {"branch": "ci-test", "repository": fixed["repository"],
+    require(re.fullmatch("[0-9a-f]{64}", p["worker"]["sha256"]), "worker.sha256")
+    require(p["worker"] == {"sha256": p["worker"]["sha256"], "branch": "ci-test", "repository": fixed["repository"],
             "path": ".github/workflows/build.yml", "sha": env["GITHUB_SHA"]}, "worker")
     src, ctl = p["source"], p["dispatch"]
     fields(src, "repository sha pr base_ref base_sha head_sha", "source")

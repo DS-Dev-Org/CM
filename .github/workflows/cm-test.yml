@@ -1,0 +1,87 @@
+name: CM 手动 Host 测试
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: CM 分支、完整标签引用或 SHA
+        type: string
+        required: true
+      platforms:
+        description: 以逗号分隔的平台
+        type: string
+        default: linux-x64
+      pipeline:
+        type: choice
+        options: [standard, mbx]
+      stages:
+        description: 执行到哪个阶段
+        type: choice
+        options: [smoke, compile, test, package]
+      suites:
+        description: 逗号分隔的套件，留空使用阶段默认值
+        type: string
+      reuse:
+        description: mbx 对照选择实际编译模式
+        type: choice
+        options: [auto, rebuild, clean, cold]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  resolve:
+    if: github.repository == 'DS-Dev-Org/CM' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    outputs:
+      selection: ${{ steps.resolve.outputs.selection }}
+      repositories: ${{ steps.resolve.outputs.repositories }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: 锁定 CM 提交及测试选择
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source }}
+          PLATFORMS: ${{ inputs.platforms }}
+          PIPELINE: ${{ inputs.pipeline }}
+          STAGES: ${{ inputs.stages }}
+          SUITES: ${{ inputs.suites }}
+          REUSE: ${{ inputs.reuse }}
+        run: |
+          selection="$(cargo xtask ci manual --ref "$SOURCE" --platforms "$PLATFORMS" --pipeline "$PIPELINE" --stages "$STAGES" --suites "$SUITES" --reuse "$REUSE")"
+          echo "selection=$selection" >> "$GITHUB_OUTPUT"
+          echo "repositories=$(cargo xtask ci worker-names "$PIPELINE")" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
+  schedule:
+    needs: resolve
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: CM,${{ needs.resolve.outputs.repositories }}
+          permission-actions: write
+          permission-contents: read
+      - name: 只派发已锁定的测试计划
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CM_TEST_SELECTION: ${{ needs.resolve.outputs.selection }}
+        run: cargo xtask ci schedule manual
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: cm-test-runs
+          path: target/ci-test-runs.json
+          retention-days: 7
+          if-no-files-found: error

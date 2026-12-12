@@ -8,11 +8,15 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Output};
 
+mod approval;
+mod authority;
 mod benchmark;
 mod build;
 mod cache;
+mod manual;
 mod plan;
 mod reports;
+mod route;
 mod tools;
 mod workers;
 
@@ -177,10 +181,22 @@ fn capture(command: &mut Command) -> Result<Output> {
 }
 
 pub(crate) fn run(root: &Path, args: &[String]) -> Result {
+    authority::check(args)?;
     match args {
+        [command, options @ ..] if command=="manual" => manual::select(root,options),
+        [command, scope] if command=="schedule" && scope=="manual" => manual::queue(root),
+        [command,number] if command == "preflight" => {
+            let candidate = approval::inspect(root,number.parse()?)?;
+            println!("{}",serde_json::to_string(&candidate)?);
+            Ok(())
+        }
         [name, action, options @ ..] if name == "workers" => workers::manage::run(root,action,options),
         [action] if action == "fuzz" => fuzz(root),
         [action] if action == "runtime-bench" => benchmark::run(root),
+        [action, base, merge] if action=="host-plan" => {
+            println!("{}",serde_json::to_string(&route::diff(root,base,merge)?)?);
+            Ok(())
+        }
         [action, base] if action == "host-required" => {
             let changed = capture(command(root, "git").args([
                 "diff",

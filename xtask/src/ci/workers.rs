@@ -286,7 +286,7 @@ pub(super) fn api(root: &Path, endpoint: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&response.stdout)?)
 }
 
-fn trigger(root: &Path, repo: &str, reference: &str, plan: &Value) -> Result<u64> {
+pub(super) fn trigger(root: &Path, repo: &str, reference: &str, plan: &Value) -> Result<u64> {
     let endpoint = format!("repos/{repo}/actions/workflows/{WORKFLOW}/dispatches");
     let body = dispatch_body(reference, plan)?;
     let mut child = command(root, "gh")

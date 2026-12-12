@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest;
 
 use super::{Kind, Platform, Result, cache_inputs};
 use crate::ci::SCCACHE_VERSION;
@@ -81,7 +82,7 @@ fn registered(name: &str) -> bool {
 }
 
 impl Request {
-    fn check(&self, kind: Kind) -> Result {
+    pub(in crate::ci) fn check(&self, kind: Kind) -> Result {
         let source = &self.source;
         if source.repository != REPOSITORY {
             return Err("source.repository 必须是 CM 主仓库".into());
@@ -180,12 +181,14 @@ pub(in crate::ci) fn make(
     let line = request.line();
     let (toolchain, cache, mbx) = cache_inputs(root, &request.source.sha, platform, kind, line)?;
     let work = kind.worker(REPOSITORY.split_once('/').unwrap().0, platform);
+    let template = crate::ci::workers::render_test(REPOSITORY, platform, kind)?;
+    let template_sha = format!("{:x}", sha2::Sha256::digest(template));
     Ok(json!({
         "schema": 2,
         "purpose": request.purpose,
         "source": request.source,
         "dispatch": request.dispatch,
-        "worker": { "repository": work, "branch": BRANCH, "path": WORKFLOW, "sha": request.worker_sha },
+        "worker": { "repository": work, "branch": BRANCH, "path": WORKFLOW, "sha": request.worker_sha, "sha256": template_sha },
         "platform": platform.name,
         "pipeline": kind,
         "environment": platform.test_environment(),

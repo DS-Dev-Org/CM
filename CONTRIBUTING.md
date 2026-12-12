@@ -52,6 +52,23 @@ cargo xtask ci linux-x64 --stage package,report --cache sccache
 
 用 `cargo xtask ci dispatch-plan linux-x64 standard --test request.json` 生成测试计划。请求包含用途 `purpose`、源码 `source`、调度来源 `dispatch`、预期入口提交 `worker_sha`、有序阶段 `stages`、套件列表 `suites` 和复用模式 `reuse`。源码提交指向 CM 的完整 SHA，PR 使用实际目标分支与来源生成的模拟合并提交。调度提交负责决定范围。入口提交指向构建库的 `ci-test`，与前两个提交分别核对。缓存路径、平台和目标库由 xtask 填充，测试请求不能覆盖它们或传入命令。测试计划不能投递给正式入口。
 
+### 审批、路由与专项测试
+
+用 `cargo xtask ci preflight <PR 号>` 查询实际目标、来源身份及模拟合并 SHA。调度器只在可信 checkout 中运行，要求合并提交的两个父提交依次匹配最新目标和来源。目标分支可以是另一条 PR 分支。发生冲突时先解决冲突。目标前移时重新计算差异和合并提交。
+
+同仓库中有写权限的作者可自动派发。对于 Fork 或其他需审批的来源，维护者核对差异后提交 GitHub 的批准审阅，正文单独写一行 `/cm approve <实际目标分支> <40 位来源 SHA>`，审阅本身也要指向这个来源提交。调度器记录审阅 ID、批准者、来源 SHA 和目标分支。来源提交或目标分支名变化后重新批准。只移动同一目标分支的头部可以沿用批准。标签、普通评论和已撤销的审阅均不能授权。
+
+在本地已有目标和模拟合并对象时，用 `cargo xtask ci host-plan <目标 SHA> <合并 SHA>` 预览必需项。文档及普通运行时改动只跑快速检查。补丁、Host、界面与通用集成测试默认追加 Linux x64。仅改模型输入输出断言时选择 `model-io`。平台专用路径选择对应架构，跨平台或不明确的依赖覆盖全部目标。删除和重命名同时考虑移出的路径。macOS 实机验收尚待运行时支持。
+
+以下命令只预览测试选择。将 `main` 换成要验证的分支名、`refs/tags/...` 或已取得的完整 SHA。
+
+```sh
+cargo xtask ci manual --ref main --platforms linux-x64 --pipeline standard --stages smoke --suites model-io --reuse auto
+cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard --stages smoke --suites cli,extensions --reuse rebuild
+```
+
+部署后由维护者在默认分支运行 **CM 手动 Host 测试**，选择相同参数。多个平台用逗号分隔。先查看解析出的提交，再按固定提交派发。阶段选择会补齐之前的步骤，默认执行到 smoke。显式选择 package 只验证测试包。对照流水线使用 `mbx` 并选择重编模式。专项选择只产生手动测试结果，不能传入 PR 身份、修改自动路由、写缓存或发布。完整 PR 检查仍须覆盖全部必需项。
+
 ### 检查和维护模板
 
 在已登录且能读取组织仓库的环境运行以下只读命令。两种渲染命令只输出 YAML，`workers` 的三条命令使用同一套模板检查全部 24 个入口。
