@@ -476,7 +476,7 @@ impl Proof {
 
     fn verify(&self, snapshot: &InstallationSnapshot) -> Result<InputPin, LoadError> {
         let parsed = receipt(self.receipt.as_bytes())?;
-        let manifest = crate::manifest::parse(&snapshot.files["mod.toml"])?;
+        let manifest = &snapshot.manifest;
         let binary = manifest
             .binary
             .as_ref()

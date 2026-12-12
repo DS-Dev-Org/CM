@@ -10,6 +10,22 @@ use zip::write::SimpleFileOptions;
 #[test]
 fn verified_bytes_survive_replacement_and_source_is_unlocked() {
     let scratch = cm_test_support::TempHome::new().unwrap();
+    #[cfg(windows)]
+    if std::env::var_os("CM_TEST_DLL_REPLACEMENT").is_none() {
+        // Windows 在进程退出前保留映射，父进程负责删除测试目录。
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("CM_TEST_DLL_REPLACEMENT", "1")
+            .env("TEMP", scratch.path())
+            .env("TMP", scratch.path())
+            .args([
+                "--exact",
+                "loader::security::verified_bytes_survive_replacement_and_source_is_unlocked",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let canonical = std::fs::canonicalize(scratch.path()).unwrap();
     let raw = canonical.to_str().unwrap();
     let root = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(raw));
@@ -205,6 +221,7 @@ fn zip_rejects_unsafe_entry_paths_and_aliases() {
         "/abs.txt",
         "C:/path.txt",
         "CON.txt",
+        "aux/0.txt",
         "folder./file.txt",
     ] {
         let error = zip_files(&archive([path]), MAX_PACKAGE).unwrap_err();

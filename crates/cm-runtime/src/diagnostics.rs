@@ -48,7 +48,16 @@ impl LoadRule {
         match code {
             "manifest_parse" => Self::Manifest,
             "abi" | "compatibility" | "unknown_capability" => Self::Compatibility,
-            "installation" | "package_write" | "package_input" => Self::Package,
+            "installation" | "package_write" | "package_input" | "package" => Self::Package,
+            "missing_dependency"
+            | "dependency_version"
+            | "dependency"
+            | "reserved_name"
+            | "runtime_name_collision"
+            | "duplicate_contribution"
+            | "contribution_contract"
+            | "exclusive_conflict"
+            | "declared_conflict" => Self::Compatibility,
             "native_load" | "on_load" => Self::Native,
             "registration" => Self::Registration,
             "private_directory" => Self::PrivateDirectory,
@@ -72,11 +81,15 @@ fn public_message(error: &LoadError) -> String {
         "authorization",
         "://",
         ":\\",
-        "/home/",
-        "/users/",
+        " /",
+        "\"/",
+        "'/",
+        "=/",
     ]
     .iter()
     .any(|name| lower.contains(name))
+        || message.starts_with('/')
+        || message.contains('\\')
     {
         return format!(
             "{}: <redacted>",
@@ -123,7 +136,7 @@ fn compatibility_dimension(error: &LoadError) -> &'static str {
         "host_api"
     } else if field == "binary.target" || field == "binary.cpu" || error.code == "target" {
         "target_cpu"
-    } else if field == "binary.glibc_min" {
+    } else if matches!(field, "binary.glibc_min" | "binary.windows_min") {
         "system"
     } else if field == "binary.native" || error.code == "installation" {
         "native_package"
@@ -287,6 +300,14 @@ mod tests {
         failure.message = "settings: api_key=fixture-private".into();
         assert!(!failure.json().to_string().contains("fixture-private"));
         assert!(!failure.to_string().contains("fixture-private"));
+        for message in [
+            "load /tmp/private/input",
+            "load \\server\\private",
+            "load \"/opt/private\"",
+        ] {
+            failure.message = message.into();
+            assert!(!failure.json().to_string().contains("private"));
+        }
     }
 
     #[test]

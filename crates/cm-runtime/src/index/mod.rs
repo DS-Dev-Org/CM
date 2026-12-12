@@ -835,14 +835,14 @@ async fn stage(
             )?);
             // The trusted archive digest and signature precede ZIP parsing and any object write.
             let snapshot = loader::installation_snapshot(&archive_path)?;
-            if loader::index_native_dependencies(&snapshot)? != record.native_dependencies {
+            if snapshot.native_dependencies != record.native_dependencies {
                 return Err(reject(
                     record,
                     "index_native",
                     "native dependency declaration differs from ELF",
                 ));
             }
-            let manifest = crate::manifest::parse(&snapshot.files["mod.toml"])?;
+            let manifest = &snapshot.manifest;
             let summary = manifest.summary();
             let expected = profile::canonical(&record.declarations);
             let actual =

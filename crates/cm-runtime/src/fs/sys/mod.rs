@@ -5,6 +5,8 @@
 
 #[cfg(not(windows))]
 mod linux;
+mod process;
+pub(crate) use process::{current_executable, executable_hash, random_bytes};
 #[cfg(windows)]
 mod windows;
 
@@ -26,6 +28,40 @@ pub(crate) type Inode = u64;
 #[cfg(windows)]
 pub(crate) type Inode = [u8; 16];
 pub(crate) type Identity = (u64, Inode);
+
+#[cfg(not(windows))]
+pub(crate) fn sync_directory(directory: &Handle) -> Result<(), String> {
+    directory.sync_all().map_err(|error| error.to_string())
+}
+#[cfg(windows)]
+pub(crate) fn sync_directory(directory: &Handle) -> Result<(), String> {
+    directory.sync_private_directory()
+}
+#[cfg(windows)]
+pub(super) fn write_file(
+    directory: &Handle,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+) -> Result<(), String> {
+    directory.create_file(name, bytes)
+}
+#[cfg(windows)]
+pub(super) fn rename(
+    directory: &Handle,
+    source: &std::ffi::OsStr,
+    target: &std::ffi::OsStr,
+    expected: Option<Identity>,
+) -> Result<bool, String> {
+    directory.rename(source, target, expected)
+}
+#[cfg(windows)]
+pub(super) fn discard_file(
+    directory: &Handle,
+    name: &std::ffi::OsStr,
+    expected: Identity,
+) -> Result<(), String> {
+    directory.remove(name, expected, false)
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Information {

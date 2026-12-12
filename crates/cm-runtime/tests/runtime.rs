@@ -15,10 +15,7 @@ fn child(test: &str) -> bool {
     if std::env::var_os("CM_TEST_NATIVE_CHILD").is_some() {
         return true;
     }
-    let status = fixture::clean_child()
-        .args(["--exact", test, "--nocapture"])
-        .status()
-        .unwrap();
+    let status = fixture::clean_child(&["--exact", test, "--nocapture"]);
     assert!(status.success(), "native fixture failed: {test}");
     false
 }
@@ -51,6 +48,14 @@ fn native_dispatch_and_first_completion() {
         let thread = hub.thread();
         let turn = thread.turn();
         assert_eq!(echo(&turn, b"hello").await.unwrap(), b"hello");
+        assert_eq!(
+            echo(&turn, b"bad-view").await,
+            Err(DispatchError::InvalidReply)
+        );
+        assert_eq!(
+            echo(&turn, b"mod-cancelled").await,
+            Err(DispatchError::Mod(cm_abi::Status::Cancelled))
+        );
         assert_eq!(echo(&turn, b"duplicate").await.unwrap(), b"first");
         assert_eq!(
             echo(&turn, b"unknown").await,
@@ -65,6 +70,51 @@ fn native_dispatch_and_first_completion() {
             echo(&turn, b"background").await.unwrap(),
             1_u64.to_le_bytes()
         );
+    });
+}
+
+#[test]
+fn late_completion_and_cancelled_queue_entries_do_not_affect_the_next_turn() {
+    if !child("late_completion_and_cancelled_queue_entries_do_not_affect_the_next_turn") {
+        return;
+    }
+    run(async {
+        let package = fixture("normal", false);
+        let hub = load(&package).await.unwrap();
+        let thread = hub.thread();
+        let turn = thread.turn();
+        let slow = turn
+            .dispatch(
+                "example",
+                "echo",
+                b"slow".to_vec(),
+                Duration::from_millis(150),
+            )
+            .unwrap();
+        let queued = turn
+            .dispatch("example", "echo", b"hold".to_vec(), WAIT)
+            .unwrap();
+        queued.cancel();
+        assert_eq!(queued.await, Err(DispatchError::Cancelled));
+        assert_eq!(slow.await, Err(DispatchError::Timeout));
+        let fresh = thread.turn();
+        assert_eq!(echo(&fresh, b"live").await.unwrap(), b"live");
+        assert_eq!(
+            echo(&fresh, b"cancelled").await.unwrap(),
+            1_u64.to_le_bytes()
+        );
+        let held = turn
+            .dispatch("example", "echo", b"hold".to_vec(), WAIT)
+            .unwrap();
+        drop(turn);
+        assert_eq!(held.await, Err(DispatchError::Cancelled));
+        assert_eq!(echo(&fresh, b"after-drop").await.unwrap(), b"after-drop");
+        let pending = fresh
+            .dispatch("example", "echo", b"hold".to_vec(), WAIT)
+            .unwrap();
+        drop(hub);
+        assert_eq!(pending.await, Err(DispatchError::Cancelled));
+        assert_eq!(echo(&fresh, b"closed").await, Err(DispatchError::Cancelled));
     });
 }
 

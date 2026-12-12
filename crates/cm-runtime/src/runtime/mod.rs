@@ -186,22 +186,22 @@ impl Hub {
         crate::init_logging()?;
         let home = home.to_path_buf();
         let options = options.clone();
-        let mut prepared = WORKERS
+        let (mut prepared, state) = WORKERS
             .spawn_blocking(move || {
                 profile::validate_environment(&home)?;
                 let prepared = plan::prepare_options(&home, &options)?;
                 validate_load(&prepared)?;
-                Ok::<_, LoadError>(prepared)
+                let state = state::acquire_runtime(
+                    &prepared.home,
+                    prepared.managed.as_ref(),
+                    prepared.state_contracts(),
+                    &prepared.plan().initialization_order,
+                )?
+                .map(Arc::new);
+                Ok::<_, LoadError>((prepared, state))
             })
             .await
             .map_err(worker_error)??;
-        let state = state::acquire_runtime(
-            &prepared.home,
-            prepared.managed.as_ref(),
-            prepared.state_contracts(),
-            &prepared.plan().initialization_order,
-        )?
-        .map(Arc::new);
         let mut hub = Hub {
             instances: Arc::new(BTreeMap::new()),
         };
@@ -241,7 +241,9 @@ impl Hub {
                 })?;
             if instance.has_load() {
                 instance.lifecycle(Event::Load).await.map_err(|error| {
-                    LoadError::new("on_load", true, &format!("on_load: {error:?}")).owner(&id, None)
+                    LoadError::new("on_load", true, &format!("on_load: {error:?}"))
+                        .owner(&id, None)
+                        .at(&prepared.home, &package)
                 })?;
             }
             Arc::get_mut(&mut hub.instances)
@@ -284,7 +286,8 @@ fn validate_load(prepared: &plan::PreparedPlan) -> Result<(), LoadError> {
                     "abi",
                     id,
                     "mod.toml: native loading requires format 4 and cm_api",
-                ));
+                )
+                .at(&prepared.home, &module.path));
             }
         }
     }

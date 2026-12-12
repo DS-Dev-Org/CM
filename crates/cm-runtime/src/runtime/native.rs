@@ -132,7 +132,6 @@ unsafe extern "C" fn request(context: *mut c_void, raw: *const Request) {
     }
     let request = unsafe { raw.read() };
     let target = unsafe { copy(request.target, 256) };
-    let data = unsafe { copy(request.data, loader::MAX_RESOURCE as usize) };
     if instance.callbacks.get().is_none() {
         let mut registration = instance.registration.lock().unwrap();
         if registration.is_some()
@@ -145,12 +144,13 @@ unsafe extern "C" fn request(context: *mut c_void, raw: *const Request) {
             return;
         }
         *registration = Some(
-            data.filter(|data| data.len() <= loader::MAX_MANIFEST as usize)
+            unsafe { copy(request.data, loader::MAX_MANIFEST as usize) }
                 .and_then(|data| serde_json::from_slice(&data).ok())
                 .ok_or_else(|| "registration: invalid or oversized contribution list".into()),
         );
         return;
     }
+    let data = unsafe { copy(request.data, loader::MAX_RESOURCE as usize) };
     let (delay, status, result) = match (Event::try_from(request.event), target.as_deref(), data) {
         (Ok(Event::Service), Some(b"cm/background"), Some(bytes)) => {
             (Duration::ZERO, Status::Ok, bytes)

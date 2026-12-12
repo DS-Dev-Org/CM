@@ -12,6 +12,95 @@ mod pe;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(not(windows), target_arch = "x86_64"))]
+pub const TARGET: &str = "x86_64-unknown-linux-gnu";
+#[cfg(all(not(windows), target_arch = "aarch64"))]
+pub const TARGET: &str = "aarch64-unknown-linux-gnu";
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub const TARGET: &str = "x86_64-pc-windows-msvc";
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub const TARGET: &str = "aarch64-pc-windows-msvc";
+#[cfg(target_arch = "x86_64")]
+pub(crate) const CPU: &str = "x86-64";
+#[cfg(target_arch = "aarch64")]
+pub(crate) const CPU: &str = "armv8-a";
+
+#[cfg(windows)]
+pub(crate) fn windows_system_version() -> Result<String, String> {
+    #[repr(C)]
+    struct Version {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        _service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        #[link_name = "RtlGetVersion"]
+        fn native_version(version: *mut Version) -> i32;
+    }
+    let mut version = Version {
+        size: std::mem::size_of::<Version>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        _service_pack: [0; 128],
+    };
+    if unsafe { native_version(&mut version) } != 0
+        || version.platform != 2
+        || version.major == 0
+        || version.build == 0
+    {
+        return Err("cannot identify native Windows version".into());
+    }
+    Ok(format!(
+        "{}.{}.{}",
+        version.major, version.minor, version.build
+    ))
+}
+
+pub(crate) fn check_minimum(binary: &crate::manifest::Binary) -> Result<(), String> {
+    #[cfg(not(windows))]
+    use crate::manifest::system_version;
+    #[cfg(windows)]
+    use crate::manifest::windows_version;
+    #[cfg(not(windows))]
+    {
+        let actual = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
+            .to_str()
+            .map_err(|_| "glibc identity")?;
+        if system_version(actual) < system_version(&binary.glibc_min) {
+            return Err(format!(
+                "binary.glibc_min: mod requires {}, host provides {actual}",
+                binary.glibc_min
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let actual = windows_system_version()?;
+        let actual = windows_version(&actual).ok_or("native Windows identity")?;
+        let minimum = binary
+            .windows_min
+            .as_deref()
+            .and_then(windows_version)
+            .ok_or("binary.windows_min: invalid system declaration")?;
+        if actual < minimum {
+            return Err(format!(
+                "binary.windows_min: mod requires {}, host provides {}.{}.{}",
+                binary.windows_min.as_deref().unwrap_or(""),
+                actual.0,
+                actual.1,
+                actual.2
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(windows))]
 pub(crate) use linux::{encode_path, load_entry};
 #[cfg(windows)]

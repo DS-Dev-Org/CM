@@ -11,7 +11,7 @@ use std::time::Instant;
 
 fn main() {
     if std::env::var_os("CM_TEST_NATIVE_CHILD").is_none() {
-        let child = fixture::clean_child().status().unwrap();
+        let child = fixture::clean_child(&[]);
         assert!(child.success());
         return;
     }

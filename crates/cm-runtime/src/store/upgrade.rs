@@ -263,7 +263,7 @@ pub fn run(
             ));
         };
         let previous = loader::read_manifest(&object_path(home, old))?.0;
-        let next = crate::manifest::parse(&snapshot.files["mod.toml"])?;
+        let next = &snapshot.manifest;
         if previous.version != next.version || replacements.contains_key(&snapshot.id) {
             return Err(LoadError::input(
                 "upgrade_variant",

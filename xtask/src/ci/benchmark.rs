@@ -24,6 +24,11 @@ fn compare(current: &Value, baseline: &Value) -> Result<Value> {
 }
 
 pub(super) fn run(root: &Path) -> Result {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("此基线仅适用于 Linux x64，其他平台请直接使用 cargo bench".into());
+    }
+    let baseline: Value =
+        serde_json::from_slice(&fs::read(root.join("benchmarks/runtime-linux-x64.json"))?)?;
     let bench = capture(command(root, "cargo").args([
         "bench",
         "--locked",
@@ -35,13 +40,10 @@ pub(super) fn run(root: &Path) -> Result {
     let mut current: Value = serde_json::from_slice(&bench.stdout)?;
     let sha = capture(command(root, "git").args(["rev-parse", "HEAD"]))?;
     current["commit"] = std::str::from_utf8(&sha.stdout)?.trim().into();
-    let path = root.join("benchmarks/runtime-linux-x64.json");
-    let mut report = json!({"current":current});
-    if path.exists() {
-        let baseline: Value = serde_json::from_slice(&fs::read(path)?)?;
-        report["change_percent"] = compare(&report["current"], &baseline)?;
-        report["baseline"] = baseline;
-    }
+    let report = json!({
+        "change_percent": compare(&current, &baseline)?,
+        "current": current, "baseline": baseline,
+    });
     let bytes = serde_json::to_vec_pretty(&report)?;
     fs::write(root.join("target/runtime-benchmark.json"), &bytes)?;
     println!("{}", std::str::from_utf8(&bytes)?);

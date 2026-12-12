@@ -20,19 +20,8 @@ pub(crate) use sys::{Information, open_lock};
 
 use std::ffi::OsStr;
 
-pub(crate) fn sync_directory(directory: &Handle) -> Result<(), String> {
-    #[cfg(not(windows))]
-    return directory.sync_all().map_err(|error| error.to_string());
-    #[cfg(windows)]
-    directory.sync_private_directory()
-}
-
-fn write_file(directory: &Handle, name: &OsStr, bytes: &[u8]) -> Result<(), String> {
-    #[cfg(not(windows))]
-    return sys::write_file(directory, name, bytes);
-    #[cfg(windows)]
-    directory.create_file(name, bytes)
-}
+use sys::write_file;
+pub(crate) use sys::{current_executable, executable_hash, random_bytes, sync_directory};
 
 fn atomic_publish(
     directory: &Handle,
@@ -43,10 +32,7 @@ fn atomic_publish(
     fault::before_rename()?;
     let source = OsStr::new(temporary);
     let target = OsStr::new(target);
-    #[cfg(not(windows))]
-    return sys::rename(directory, source, target, expected);
-    #[cfg(windows)]
-    directory.rename(source, target, expected)
+    sys::rename(directory, source, target, expected)
 }
 
 pub(crate) struct StagedFile<'a> {
@@ -101,10 +87,7 @@ impl<'a> StagedFile<'a> {
 
     fn remove(&self) -> Result<(), String> {
         let name = OsStr::new(self.name);
-        #[cfg(not(windows))]
-        return sys::discard_file(self.directory, name, self.identity);
-        #[cfg(windows)]
-        self.directory.remove(name, self.identity, false)
+        sys::discard_file(self.directory, name, self.identity)
     }
 }
 

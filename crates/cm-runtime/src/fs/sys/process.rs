@@ -1,0 +1,150 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+#[cfg(windows)]
+use super::{Information, information, open_at, open_directory};
+use sha2::{Digest, Sha256};
+#[cfg(not(windows))]
+use std::fs::{self, File};
+use std::io::Read;
+#[cfg(not(windows))]
+use std::io::{Seek, SeekFrom};
+#[cfg(not(windows))]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
+
+pub(crate) fn random_bytes(bytes: &mut [u8]) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        File::open("/dev/urandom")?.read_exact(bytes)
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            #[link_name = "BCryptGenRandom"]
+            fn random(
+                algorithm: *mut std::ffi::c_void,
+                bytes: *mut u8,
+                length: u32,
+                flags: u32,
+            ) -> i32;
+        }
+        let length = u32::try_from(bytes.len()).map_err(std::io::Error::other)?;
+        if unsafe { random(std::ptr::null_mut(), bytes.as_mut_ptr(), length, 2) } < 0 {
+            return Err(std::io::Error::other("system random generator failed"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn current_executable() -> std::io::Result<PathBuf> {
+    #[cfg(not(windows))]
+    {
+        fs::canonicalize("/proc/self/exe")
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let path = std::env::current_exe()?;
+        match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(_) => Ok(path),
+                Prefix::VerbatimDisk(drive) => {
+                    let mut normal = PathBuf::from(format!("{}:\\", char::from(drive)));
+                    for component in path.components().skip(2) {
+                        normal.push(component.as_os_str());
+                    }
+                    Ok(normal)
+                }
+                _ => Err(std::io::Error::other(
+                    "Host executable must be on a local drive",
+                )),
+            },
+            _ => Err(std::io::Error::other(
+                "Host executable path is not absolute",
+            )),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn executable_hash(path: &Path) -> Result<String, String> {
+    let parent = open_directory(path.parent().ok_or("missing executable parent")?)?;
+    let mut file = open_at(
+        &parent,
+        path.file_name().ok_or("missing executable name")?,
+        false,
+    )?;
+    let before: Information = information(&file)?;
+    if !before.regular {
+        return Err("Host executable must be a regular file".into());
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let length = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if length == 0 {
+            break;
+        }
+        digest.update(&buffer[..length]);
+    }
+    if before != information(&file)? {
+        return Err("Host executable changed while hashing".into());
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn executable_hash(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err("Host executable must be a regular file".into());
+    }
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut previous = None;
+    for _ in 0..2 {
+        let mut digest = Sha256::new();
+        loop {
+            let length = file.read(&mut buffer).map_err(|e| e.to_string())?;
+            if length == 0 {
+                break;
+            }
+            digest.update(&buffer[..length]);
+        }
+        let current = file.metadata().map_err(|e| e.to_string())?;
+        if metadata.dev() != current.dev()
+            || metadata.ino() != current.ino()
+            || metadata.len() != current.len()
+            || metadata.mtime() != current.mtime()
+            || metadata.mtime_nsec() != current.mtime_nsec()
+        {
+            return Err("Host executable changed while hashing".into());
+        }
+        let digest = format!("{:x}", digest.finalize());
+        if file_stamp(&metadata) == file_stamp(&current) || previous.as_ref() == Some(&digest) {
+            return Ok(digest);
+        }
+        // Linking a shared executable changes ctime; confirm its bytes with a second full read.
+        previous = Some(digest);
+        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    }
+    Err("Host executable changed while hashing".into())
+}
+
+#[cfg(not(windows))]
+fn file_stamp(metadata: &fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
+}

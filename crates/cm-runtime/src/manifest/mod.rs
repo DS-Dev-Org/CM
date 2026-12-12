@@ -243,6 +243,14 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, crate::LoadError> {
     if !matches!(format, Some(LEGACY_FORMAT | FORMAT)) {
         return Err(invalid(&owner, "format_version: expected 3 or 4"));
     }
+    for field in ["cm_api", "codex"] {
+        if value.get(field).is_some_and(|range| !range.is_str()) {
+            return Err(invalid(
+                &owner,
+                &format!("{field}: expected a SemVer range string"),
+            ));
+        }
+    }
     let manifest: Manifest = value
         .try_into()
         .map_err(|_| invalid(&owner, "manifest: invalid fields"))?;
@@ -284,6 +292,9 @@ impl Manifest {
             return Err("identity: invalid format/id/SemVer".into());
         }
         match &self.cm_api {
+            Some(_) if self.format_version == LEGACY_FORMAT => {
+                return Err("cm_api: requires format 4".into());
+            }
             Some(range) => {
                 version_range("cm_api", range)?;
             }
@@ -322,7 +333,7 @@ impl Manifest {
                 return Err("binary.cpu: unsupported CPU baseline".into());
             }
             if !binary.valid_platform() {
-                return Err(if cfg!(windows) {
+                return Err(if binary.target.ends_with("-pc-windows-msvc") {
                     "binary.windows_min: invalid or mixed system declaration"
                 } else {
                     "binary.glibc_min: invalid system declaration"
@@ -457,6 +468,14 @@ impl Manifest {
                     "cm_api: mod requires {range}, host provides {actual}"
                 ));
             }
+            if u32::from(self.compat.abi_major) != cm_abi::ABI_MAJOR
+                || !(u32::from(self.compat.abi_minor_min)..=u32::from(self.compat.abi_minor_max))
+                    .contains(&cm_abi::ABI_MINOR)
+            {
+                return Err(format!(
+                    "compat.abi: declared ABI interval excludes {actual}"
+                ));
+            }
         } else if !host.abis.iter().any(|value| {
             value.split_once('.').is_some_and(|(major, minor)| {
                 major.parse::<u16>() == Ok(self.compat.abi_major)
@@ -482,38 +501,7 @@ impl Manifest {
         let Some(binary) = &self.binary else {
             return Ok(());
         };
-        #[cfg(not(windows))]
-        {
-            let actual = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
-                .to_str()
-                .map_err(|_| "glibc identity")?;
-            if system_version(actual) < system_version(&binary.glibc_min) {
-                return Err(format!(
-                    "binary.glibc_min: mod requires {}, host provides {actual}",
-                    binary.glibc_min
-                ));
-            }
-        }
-        #[cfg(windows)]
-        {
-            let actual = loader::windows_system_version()?;
-            let actual = windows_version(&actual).ok_or("native Windows identity")?;
-            let minimum = binary
-                .windows_min
-                .as_deref()
-                .and_then(windows_version)
-                .ok_or("binary.windows_min: invalid system declaration")?;
-            if actual < minimum {
-                return Err(format!(
-                    "binary.windows_min: mod requires {}, host provides {}.{}.{}",
-                    binary.windows_min.as_deref().unwrap_or(""),
-                    actual.0,
-                    actual.1,
-                    actual.2
-                ));
-            }
-        }
-        Ok(())
+        loader::dl::check_minimum(binary)
     }
 
     pub(crate) fn summary(&self) -> serde_json::Value {
@@ -691,6 +679,12 @@ mod tests {
         manifest.validate().unwrap();
         manifest.compatible(&host).unwrap();
 
+        manifest.cm_api = Some("^1.0".into());
+        assert_eq!(
+            manifest.validate().unwrap_err(),
+            "cm_api: requires format 4"
+        );
+        manifest.cm_api = None;
         manifest.format_version = FORMAT;
         manifest.binary.as_mut().unwrap().entry = "cm_mod_entry".into();
         assert_eq!(
@@ -707,6 +701,13 @@ mod tests {
         let error = manifest.compatible(&host).unwrap_err();
         assert!(error.contains("^2.0") && error.contains("1.0.0"), "{error}");
         manifest.cm_api = Some(format!("^{}.{}", cm_abi::ABI_MAJOR, cm_abi::ABI_MINOR));
+        assert!(
+            manifest
+                .compatible(&host)
+                .unwrap_err()
+                .contains("compat.abi")
+        );
+        manifest.compat.abi_major = cm_abi::ABI_MAJOR.try_into().unwrap();
         manifest.codex = Some("~0.174".into());
         let error = manifest.compatible(&host).unwrap_err();
         assert!(

@@ -120,7 +120,9 @@ pub async fn load(package: &Package) -> Result<Hub, cm_runtime::LoadError> {
 
 pub const WAIT: Duration = Duration::from_secs(4);
 
-pub fn clean_child() -> std::process::Command {
+pub fn clean_child(args: &[&str]) -> std::process::ExitStatus {
+    // DLL 映射在子进程结束后才释放，由父进程回收临时副本。
+    let root = TempHome::new().unwrap();
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     for name in [
         "LD_LIBRARY_PATH",
@@ -131,6 +133,11 @@ pub fn clean_child() -> std::process::Command {
     ] {
         cmd.env_remove(name);
     }
-    cmd.env("CM_TEST_NATIVE_CHILD", "1");
-    cmd
+    cmd.env("CM_TEST_NATIVE_CHILD", "1")
+        .env("TEMP", root.path())
+        .env("TMP", root.path())
+        .env("TMPDIR", root.path())
+        .args(args)
+        .status()
+        .unwrap()
 }

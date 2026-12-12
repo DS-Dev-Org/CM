@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 from urllib.request import Request, urlopen
+from zipfile import ZipFile
 
 
 def invoke(binary, codex_directory, *args):
@@ -42,6 +43,36 @@ def seed_codex_directory(root):
     (directory / "sessions").mkdir()
     (directory / "sessions" / "existing.jsonl").write_bytes(b"{}\n")
     return directory
+
+
+def verify_diagnostics(cm, codex_directory):
+    home = codex_directory / "cm"
+    home.mkdir(mode=0o700, exist_ok=True)
+    mods = home / "mods"
+    mods.mkdir(mode=0o700, exist_ok=True)
+    archive = mods / "broken-1.0.0-any.cmod"
+    secret = "private-fixture-value"
+    with ZipFile(archive, "x") as package:
+        package.writestr("mod.toml", f"format_version = 4\nid = 'broken'\ncm_api = 1\n# {secret}\n")
+    env = {**os.environ, "CODEX_HOME": os.fspath(codex_directory), "NO_COLOR": "1", "CM_LOG": "debug"}
+    try:
+        for flags in [[], ["--json"]]:
+            result = subprocess.run(
+                [cm, "mod", "list", *flags], env=env, cwd=codex_directory.parent,
+                text=True, encoding="utf-8", capture_output=True, timeout=30, check=False,
+            )
+            if not result.returncode or secret in result.stdout + result.stderr:
+                raise AssertionError("invalid manifest was accepted or private input was disclosed")
+            relative = archive.relative_to(home).as_posix()
+            if flags:
+                error = json.loads(result.stdout)
+                if (error.get("code") != "manifest_parse" or error.get("file") != relative
+                        or error.get("field") != "cm_api" or os.fspath(home) in result.stdout):
+                    raise AssertionError("incorrect public manifest diagnostic")
+            elif relative not in result.stderr or "cm_api" not in result.stderr:
+                raise AssertionError("missing manifest file or rule in CLI diagnostics")
+    finally:
+        archive.unlink()
 
 
 def verify_cli(cm, official, cm_version, upstream_version):
@@ -75,6 +106,7 @@ def verify_cli(cm, official, cm_version, upstream_version):
         listing = json.loads(invoke(cm, codex_directory, "mod", "list"))
         if listing.get("command") != "list" or listing.get("mods") != {}:
             raise AssertionError("empty CODEX_HOME has unexpected mods")
+        verify_diagnostics(cm, codex_directory)
 
         upstream_writes = set(files_under(reference_root)) - set(initial_reference)
         actual = files_under(cm_root)
@@ -86,7 +118,7 @@ def verify_cli(cm, official, cm_version, upstream_version):
         }
         if unexpected:
             raise AssertionError(f"CM created files outside .codex/cm: {sorted(unexpected)}")
-    print(f"{actual_version}: upstream exec help, management help and home verified")
+    print(f"{actual_version}: upstream exec help, management help, diagnostics and home verified")
 
 
 def main():

@@ -42,7 +42,8 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
     let ok = |data: &[u8]| finish(request.handle, Status::Ok as u32, data);
     if request.event == Event::Cancel as u32 {
         state.cancelled.fetch_add(1, Ordering::Relaxed);
-        finish(request.handle, Status::Cancelled as u32, b"");
+        // 故意迟到的成功结果，不能使已取消的请求恢复。
+        finish(request.handle, Status::Ok as u32, b"late");
         return;
     }
     if request.event == Event::Complete as u32 {
@@ -61,6 +62,10 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
     let bytes = unsafe { std::slice::from_raw_parts(request.data.data, request.data.len) };
     match bytes {
         b"hold" => {}
+        b"slow" => {
+            std::thread::sleep(Duration::from_millis(350));
+            ok(b"late");
+        }
         b"sleep" => {
             std::thread::sleep(Duration::from_secs(10));
             ok(bytes);
@@ -71,6 +76,18 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
             ok(b"second");
         }
         b"failed" => finish(request.handle, Status::Failed as u32, b""),
+        b"mod-cancelled" => finish(request.handle, Status::Cancelled as u32, b""),
+        b"bad-view" => unsafe {
+            host.complete.unwrap()(
+                host.context,
+                request.handle,
+                Status::Ok as u32,
+                Bytes {
+                    data: std::ptr::null(),
+                    len: 1,
+                },
+            )
+        },
         b"unknown" => finish(request.handle, u32::MAX, b""),
         b"timer" | b"background" => {
             state.ticks.store(0, Ordering::Relaxed);
@@ -130,10 +147,10 @@ pub unsafe extern "C" fn cm_mod_entry(
         } else {
             ABI_MINOR
         },
-        struct_size: if mode == b"short" {
-            12
-        } else {
-            size_of::<ModApi>() as u32
+        struct_size: match mode {
+            b"short" => 12,
+            b"short-tail" => std::mem::offset_of!(ModApi, on_load) as u32 - 1,
+            _ => size_of::<ModApi>() as u32,
         },
         context: Box::into_raw(state).cast(),
         dispatch: if mode == b"null-dispatch" {
@@ -148,6 +165,7 @@ pub unsafe extern "C" fn cm_mod_entry(
         },
         on_unload: None,
     };
+    let many;
     let registration = match mode {
         b"missing" => b"[]".as_slice(),
         b"duplicate-id" => br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"},{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"}]"#,
@@ -155,9 +173,33 @@ pub unsafe extern "C" fn cm_mod_entry(
         b"reserved" => br#"[{"id":"cm","kind":"tool","resource":"cm__echo","capability":"runtime.tool.v1"}]"#,
         b"extra" => br#"[{"id":"other","kind":"tool","resource":"example__other","capability":"runtime.tool.v1"}]"#,
         b"invalid" => b"\xff",
+        b"duplicate-name" => br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"},{"id":"other","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"}]"#,
+        b"too-many" => {
+            let entry = std::str::from_utf8(&REGISTRATION[1..REGISTRATION.len()-1]).unwrap();
+            many = format!("[{}]", vec![entry; 129].join(","));
+            many.as_bytes()
+        }
         _ => REGISTRATION,
     };
-    send(unsafe { &*host }, 1, b"cm/register", registration);
+    let host = unsafe { &*host };
+    if matches!(mode, b"null-view" | b"huge-view") {
+        let request = Request {
+            handle: 1,
+            event: Event::Service as u32,
+            status: Status::Ok as u32,
+            target: view(b"cm/register"),
+            data: Bytes {
+                data: std::ptr::null(),
+                len: if mode == b"huge-view" { usize::MAX } else { 1 },
+            },
+        };
+        unsafe { host.request.unwrap()(host.context, &request) }
+    } else {
+        send(host, 1, b"cm/register", registration);
+        if mode == b"double-registration" {
+            send(host, 2, b"cm/register", registration);
+        }
+    }
     unsafe { *output = Box::into_raw(Box::new(api)) };
     Status::Ok as u32
 }

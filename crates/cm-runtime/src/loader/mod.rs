@@ -6,19 +6,10 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
-#[cfg(not(windows))]
-use std::fs::File;
 use std::io::{Read, Write};
-#[cfg(not(windows))]
-use std::io::{Seek, SeekFrom};
-#[cfg(not(windows))]
-use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
-
-use sha2::Digest;
-use sha2::Sha256;
 
 pub(crate) mod dl;
 #[cfg(windows)]
@@ -41,188 +32,9 @@ pub(crate) use dl::{Snapshot, sealed_named_snapshot};
 
 pub(crate) const MAX_MANIFEST: u64 = 64 * 1024;
 pub(crate) const MAX_PAYLOAD: u64 = 64 * 1024 * 1024;
+pub(crate) use crate::fs::{current_executable, executable_hash, random_bytes};
 pub(crate) use cm_abi::MAX_RESOURCE_BYTES as MAX_RESOURCE;
-#[cfg(all(not(windows), target_arch = "x86_64"))]
-pub const TARGET: &str = "x86_64-unknown-linux-gnu";
-#[cfg(all(not(windows), target_arch = "aarch64"))]
-pub const TARGET: &str = "aarch64-unknown-linux-gnu";
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub const TARGET: &str = "x86_64-pc-windows-msvc";
-#[cfg(all(windows, target_arch = "aarch64"))]
-pub const TARGET: &str = "aarch64-pc-windows-msvc";
-#[cfg(target_arch = "x86_64")]
-pub(crate) const CPU: &str = "x86-64";
-#[cfg(target_arch = "aarch64")]
-pub(crate) const CPU: &str = "armv8-a";
-
-#[cfg(windows)]
-pub(crate) fn windows_system_version() -> Result<String, String> {
-    #[repr(C)]
-    struct Version {
-        size: u32,
-        major: u32,
-        minor: u32,
-        build: u32,
-        platform: u32,
-        _service_pack: [u16; 128],
-    }
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        #[link_name = "RtlGetVersion"]
-        fn native_version(version: *mut Version) -> i32;
-    }
-    let mut version = Version {
-        size: std::mem::size_of::<Version>() as u32,
-        major: 0,
-        minor: 0,
-        build: 0,
-        platform: 0,
-        _service_pack: [0; 128],
-    };
-    if unsafe { native_version(&mut version) } != 0
-        || version.platform != 2
-        || version.major == 0
-        || version.build == 0
-    {
-        return Err("cannot identify native Windows version".into());
-    }
-    Ok(format!(
-        "{}.{}.{}",
-        version.major, version.minor, version.build
-    ))
-}
-
-pub(crate) fn random_bytes(bytes: &mut [u8]) -> std::io::Result<()> {
-    #[cfg(not(windows))]
-    {
-        File::open("/dev/urandom")?.read_exact(bytes)
-    }
-    #[cfg(windows)]
-    {
-        unsafe extern "system" {
-            #[link_name = "BCryptGenRandom"]
-            fn random(
-                algorithm: *mut std::ffi::c_void,
-                bytes: *mut u8,
-                length: u32,
-                flags: u32,
-            ) -> i32;
-        }
-        let length = u32::try_from(bytes.len()).map_err(std::io::Error::other)?;
-        if unsafe { random(std::ptr::null_mut(), bytes.as_mut_ptr(), length, 2) } < 0 {
-            return Err(std::io::Error::other("system random generator failed"));
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn current_executable() -> std::io::Result<PathBuf> {
-    #[cfg(not(windows))]
-    {
-        fs::canonicalize("/proc/self/exe")
-    }
-    #[cfg(windows)]
-    {
-        use std::path::Prefix;
-        let path = std::env::current_exe()?;
-        match path.components().next() {
-            Some(Component::Prefix(prefix)) => match prefix.kind() {
-                Prefix::Disk(_) => Ok(path),
-                Prefix::VerbatimDisk(drive) => {
-                    let mut normal = PathBuf::from(format!("{}:\\", char::from(drive)));
-                    for component in path.components().skip(2) {
-                        normal.push(component.as_os_str());
-                    }
-                    Ok(normal)
-                }
-                _ => Err(std::io::Error::other(
-                    "Host executable must be on a local drive",
-                )),
-            },
-            _ => Err(std::io::Error::other(
-                "Host executable path is not absolute",
-            )),
-        }
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn executable_hash(path: &Path) -> Result<String, String> {
-    let parent = open_directory(path.parent().ok_or("missing executable parent")?)?;
-    let mut file = open_at(
-        &parent,
-        path.file_name().ok_or("missing executable name")?,
-        false,
-    )?;
-    let before: Information = information(&file)?;
-    if !before.regular {
-        return Err("Host executable must be a regular file".into());
-    }
-    let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let length = file.read(&mut buffer).map_err(|e| e.to_string())?;
-        if length == 0 {
-            break;
-        }
-        digest.update(&buffer[..length]);
-    }
-    if before != information(&file)? {
-        return Err("Host executable changed while hashing".into());
-    }
-    Ok(format!("{:x}", digest.finalize()))
-}
-
-#[cfg(not(windows))]
-pub(crate) fn executable_hash(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| e.to_string())?;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_file() {
-        return Err("Host executable must be a regular file".into());
-    }
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut previous = None;
-    for _ in 0..2 {
-        let mut digest = Sha256::new();
-        loop {
-            let length = file.read(&mut buffer).map_err(|e| e.to_string())?;
-            if length == 0 {
-                break;
-            }
-            digest.update(&buffer[..length]);
-        }
-        let current = file.metadata().map_err(|e| e.to_string())?;
-        if metadata.dev() != current.dev()
-            || metadata.ino() != current.ino()
-            || metadata.len() != current.len()
-            || metadata.mtime() != current.mtime()
-            || metadata.mtime_nsec() != current.mtime_nsec()
-        {
-            return Err("Host executable changed while hashing".into());
-        }
-        let digest = format!("{:x}", digest.finalize());
-        if file_stamp(&metadata) == file_stamp(&current) || previous.as_ref() == Some(&digest) {
-            return Ok(digest);
-        }
-        // Linking a shared executable changes ctime; confirm its bytes with a second full read.
-        previous = Some(digest);
-        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    }
-    Err("Host executable changed while hashing".into())
-}
-
-#[cfg(not(windows))]
-fn file_stamp(metadata: &fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
-    (
-        metadata.dev(),
-        metadata.ino(),
-        metadata.len(),
-        metadata.mtime(),
-        metadata.mtime_nsec(),
-        metadata.ctime(),
-        metadata.ctime_nsec(),
-    )
-}
+pub(crate) use dl::{CPU, TARGET};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Inventory {
@@ -349,10 +161,13 @@ pub(crate) struct Candidate {
     pub pins: Vec<InputPin>,
     pub tree: Option<BTreeSet<String>>,
     pub(crate) files: BTreeMap<String, Vec<u8>>,
+    native: std::sync::OnceLock<Result<Vec<String>, String>>,
 }
 
 pub(crate) struct InstallationSnapshot {
     pub id: String,
+    pub manifest: Manifest,
+    pub native_dependencies: Vec<String>,
     pub sha256: String,
     pub files: BTreeMap<String, Vec<u8>>,
     pub archive: Option<(u64, String)>,
@@ -373,9 +188,12 @@ pub(crate) fn stored_snapshot(path: &Path) -> Result<InstallationSnapshot, crate
 
 fn snapshot(candidate: Candidate, path: &Path) -> Result<InstallationSnapshot, crate::LoadError> {
     let id = &candidate.manifest.id;
-    candidate
+    let mut native_dependencies = candidate
         .verify()
-        .map_err(|e| crate::LoadError::input("installation", id, &e))?;
+        .map_err(|e| crate::LoadError::input("installation", id, &e))?
+        .to_vec();
+    native_dependencies.sort();
+    native_dependencies.dedup();
     for pin in &candidate.pins {
         pin.revalidate()
             .map_err(|e| crate::LoadError::input("input_drift", id, &e))?;
@@ -400,26 +218,15 @@ fn snapshot(candidate: Candidate, path: &Path) -> Result<InstallationSnapshot, c
         None
     };
     Ok(InstallationSnapshot {
-        id: candidate.manifest.id,
+        id: candidate.manifest.id.clone(),
+        manifest: candidate.manifest,
+        native_dependencies,
         sha256: candidate.content_sha256,
         files: candidate.files,
         archive,
         pins: candidate.pins,
         tree: candidate.tree,
     })
-}
-pub(crate) fn index_native_dependencies(
-    snapshot: &InstallationSnapshot,
-) -> Result<Vec<String>, crate::LoadError> {
-    let manifest = crate::manifest::parse(&snapshot.files["mod.toml"])?;
-    let Some(binary) = &manifest.binary else {
-        return Ok(Vec::new());
-    };
-    let mut needed = native_dependencies(binary, &snapshot.files[&binary.path])
-        .map_err(|e| crate::LoadError::input("index_native", &manifest.id, &e))?;
-    needed.sort();
-    needed.dedup();
-    Ok(needed)
 }
 
 impl Candidate {
@@ -433,17 +240,22 @@ impl Candidate {
             return Err("mod.toml: native loading requires format 4 and cm_api".into());
         }
         let bytes = &self.files[&binary.path];
-        let dependencies = native_dependencies(binary, bytes)?;
-        dl::load_entry(home, bytes, &dependencies)
+        let dependencies = self
+            .native
+            .get()
+            .ok_or("missing native preflight")?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        dl::load_entry(home, bytes, dependencies)
     }
 
     pub(crate) fn snapshot_size(&self) -> usize {
         self.files.values().map(Vec::len).sum()
     }
 
-    pub(crate) fn verify(&self) -> Result<(), String> {
+    pub(crate) fn verify(&self) -> Result<&[String], String> {
         let manifest = &self.manifest;
-        if let Some(binary) = &manifest.binary {
+        let dependencies = if let Some(binary) = &manifest.binary {
             let payload = self
                 .files
                 .get(&binary.path)
@@ -451,9 +263,13 @@ impl Candidate {
             if payload.len() as u64 != binary.size || hash(payload) != binary.sha256 {
                 return Err("payload size or SHA-256 mismatch".into());
             }
-            native_dependencies(binary, payload)
-                .map_err(|error| format!("{}: {error}", binary.path))?;
-        }
+            self.native
+                .get_or_init(|| native_dependencies(binary, payload))
+                .as_deref()
+                .map_err(|error| format!("{}: {error}", binary.path))?
+        } else {
+            &[]
+        };
         for resource in &manifest.resources {
             let bytes = self
                 .files
@@ -483,7 +299,7 @@ impl Candidate {
         {
             return Err("package: undeclared attachments".into());
         }
-        Ok(())
+        Ok(dependencies)
     }
 }
 
@@ -681,6 +497,7 @@ fn collect_candidate(
         hash(&serde_json::to_vec(&identities).expect("content identities serialize"));
     Ok(Candidate {
         path: package.to_owned(),
+        native: Default::default(),
         manifest,
         manifest_sha256,
         content_sha256,
@@ -887,7 +704,7 @@ mod tests {
     proptest! {
         #[test]
         fn zip_round_trips_bounded_files(data in prop::collection::btree_map(
-            "[a-z]{1,12}/[0-9]{1,4}\\.txt", prop::collection::vec(any::<u8>(), 0..256), 1..8,
+            "dir-[a-z]{1,12}/[0-9]{1,4}\\.txt", prop::collection::vec(any::<u8>(), 0..256), 1..8,
         )) {
             let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
             for (path, bytes) in &data {
@@ -931,37 +748,15 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let content = b"accent = 'green'\n";
         fs::write(root.join("theme.toml"), content).unwrap();
-        fs::write(
-            root.join("mod.toml"),
-            format!(
-                r#"
-format_version = 4
-id = "test.theme"
-version = "1.2.3"
-kind = "sdk"
-cm_api = "^1.0"
-[[resources]]
-path = "theme.toml"
-size = {}
-sha256 = "{}"
-[compat]
-abi_major = 1
-abi_minor_min = 0
-abi_minor_max = 0
-host_api_min = "0.0.0"
-required_capabilities = []
-[provenance]
-repository = "https://example.com/theme"
-revision = "{}"
-license = "Apache-2.0"
-release_notes = "Portable theme fixture"
-"#,
-                content.len(),
-                hash(content),
-                "a".repeat(40)
-            ),
-        )
-        .unwrap();
+        let manifest = include_str!("../../../../docs/manifest.md")
+            .split_once("```toml")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0
+            .trim();
+        fs::write(root.join("mod.toml"), manifest).unwrap();
         let (name, zip) = pack_cmod(&root).unwrap();
         assert_eq!(name, "test.theme-1.2.3-any.cmod");
         let path = scratch.path().join(name);
@@ -969,7 +764,7 @@ release_notes = "Portable theme fixture"
         let package = installation_snapshot(&path).unwrap();
         assert_eq!(package.files.len(), 2);
         assert_eq!(package.files["theme.toml"], content);
-        assert!(index_native_dependencies(&package).unwrap().is_empty());
+        assert!(package.native_dependencies.is_empty());
 
         fs::write(root.join("unexpected.bin"), b"undeclared").unwrap();
         assert!(pack_cmod(&root).unwrap_err().message.contains("undeclared"));
@@ -1030,7 +825,7 @@ release_notes = "Portable theme fixture"
         assert_ne!(first, [0; 32]);
         assert_ne!(first, second);
         #[cfg(windows)]
-        assert!(crate::manifest::windows_version(&windows_system_version().unwrap()).is_some());
+        assert!(crate::manifest::windows_version(&dl::windows_system_version().unwrap()).is_some());
     }
 
     #[test]

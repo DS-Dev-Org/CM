@@ -1,0 +1,10 @@
+{
+  "archive_bytes": 1173839,
+  "commit": "87b01d557c985e0fc39dc4cf52feaf49835d7695",
+  "load_ns": 25012820,
+  "round_trip_ns": 14578,
+  "round_trips_per_sample": 200,
+  "samples": 7,
+  "run": "https://github.com/DS-Dev-Org/CM/actions/runs/48947395167",
+  "head": "6f5a3301f9fc9db9c22396f53369d2121558cc07"
+}
