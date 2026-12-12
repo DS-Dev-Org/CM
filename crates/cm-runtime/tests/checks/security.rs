@@ -10,28 +10,30 @@ fn registration_and_abi_failures_never_enable_a_mod() {
     if !child("security::registration_and_abi_failures_never_enable_a_mod") {
         return;
     }
-    run(async {
-        for (mode, rule) in [
-            ("wrong-abi", "^99.0"),
-            ("init-fail", "status"),
-            ("future-minor", "unsupported ABI"),
-            ("short", "struct_size"),
-            ("short-tail", "struct_size"),
-            ("null-table", "null or misaligned"),
-            ("duplicate-id", "duplicate"),
-            ("foreign", "unexpected"),
-            ("reserved", "unexpected"),
-            ("load-error", "on_load"),
-            ("null-dispatch", "missing dispatch"),
-            ("missing", "missing"),
-            ("extra", "example__other"),
-            ("invalid", "invalid"),
-            ("duplicate-name", "unexpected"),
-            ("too-many", "too many"),
-            ("null-view", "invalid"),
-            ("huge-view", "invalid"),
-            ("double-registration", "expected one"),
-        ] {
+    // 每个独立场景都要构造归档并重新核对宿主，分开计时以定位超时。
+    for (mode, rule) in [
+        ("wrong-abi", "^99.0"),
+        ("init-fail", "status"),
+        ("future-minor", "unsupported ABI"),
+        ("short", "struct_size"),
+        ("short-tail", "struct_size"),
+        ("null-table", "null or misaligned"),
+        ("duplicate-id", "duplicate"),
+        ("foreign", "unexpected"),
+        ("reserved", "unexpected"),
+        ("load-error", "on_load"),
+        ("null-dispatch", "missing dispatch"),
+        ("missing", "missing"),
+        ("extra", "example__other"),
+        ("invalid", "invalid"),
+        ("duplicate-name", "unexpected"),
+        ("too-many", "too many"),
+        ("null-view", "invalid"),
+        ("huge-view", "invalid"),
+        ("double-registration", "expected one"),
+    ] {
+        eprintln!("checking registration rejection {mode}");
+        run(async {
             let package = fixture(mode, false);
             let error = load(&package)
                 .await
@@ -49,8 +51,8 @@ fn registration_and_abi_failures_never_enable_a_mod() {
                         .contains(package.home.to_str().unwrap())
                 );
             }
-        }
-    });
+        });
+    }
 }
 
 #[test]
