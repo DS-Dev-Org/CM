@@ -203,7 +203,10 @@ supports_standalone_web_search = true
 """, encoding="utf-8")
         env = {**os.environ, "CODEX_HOME": str(home), "NO_COLOR": "1",
                "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED": "1"}
-        for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"):
+        # cargo run 为 xtask 设置了动态库搜索路径。和原生夹具一样，让被测 CM 从干净的环境启动。
+        for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
+                    "LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT",
+                    "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH"):
             env.pop(key, None)
 
         def run(*args):
