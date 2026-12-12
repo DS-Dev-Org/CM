@@ -40,13 +40,14 @@ mod 可在任意 worker 调用 `HostApi.complete`。宿主仅接收同一请求�
 原生 mod 在 `cm_mod_entry` 返回前用 `HostApi.request` 发送一次 `Event_Service`，目标为 `cm/register`。数据是 UTF-8 JSON 数组，最多 64 KiB、128 项。每项对应清单中的一个贡献，包含 ID、类型、资源、能力以及声明的排序约束。宿主在入口返回后比对整个列表，拒绝遗漏、重复、额外或字段不匹配的贡献。初始化注册不产生异步回调。
 
 ```json
-[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"}]
+[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1","description":"Echo input.","parameters":{"type":"object"}}]
 ```
 
 实例启用后可以继续用 `Event_Service` 请求宿主任务。每次使用新句柄，宿主通过 `ModApi.dispatch` 送回同一请求句柄的 `Event_Complete`。
 
 | 目标 | 请求数据 | 完成事件 |
 | --- | --- | --- |
+| `<mod>/<服务名>` | 双方约定的字节 | 提供方必须是已声明的依赖。服务缺失时立即以 `Status_Unavailable` 完成 |
 | `cm/background` | 最多 8 MiB 的字节 | worker 回送这些字节，mod 在回调中执行后台工作 |
 | `cm/timer` | 8 字节小端无符号毫秒数，范围 1 到 86400000 | 到期后在 worker 上回调，数据为空 |
 

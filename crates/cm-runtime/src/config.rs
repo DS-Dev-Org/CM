@@ -56,6 +56,12 @@ struct Profile {
 pub(crate) struct Selection {
     pub format_version: u32,
     pub enabled: Vec<String>,
+    #[serde(default)]
+    pub exclusive: BTreeMap<String, String>,
+    #[serde(default)]
+    pub order: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub modules: BTreeMap<String, bool>,
     pub profile: Option<String>,
     #[serde(default)]
     mods: BTreeMap<String, toml::Value>,
@@ -542,6 +548,9 @@ pub(crate) fn absent(enabled: Vec<String>) -> Selection {
     Selection {
         format_version: 2,
         enabled,
+        exclusive: BTreeMap::new(),
+        order: BTreeMap::new(),
+        modules: BTreeMap::new(),
         profile: None,
         mods: BTreeMap::new(),
         profiles: BTreeMap::new(),

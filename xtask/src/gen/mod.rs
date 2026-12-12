@@ -43,6 +43,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             "schema",
             "--bin",
             "cm-manifest-schema",
+            "--",
+            "--bundle",
         ])
         .output()?;
     if !schema.status.success() {
@@ -52,10 +54,14 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
+    let (schema, tables): (serde_json::Value, String) = serde_json::from_slice(&schema.stdout)?;
+    let mut manifest = serde_json::to_vec_pretty(&schema)?;
+    manifest.push(b'\n');
     for (path, expected) in [
         (abi.join("include/cm_mod.h"), header),
         (root.join(snapshot::PATH), json),
-        (root.join("schemas/mod.schema.json"), schema.stdout),
+        (root.join("schemas/mod.schema.json"), manifest),
+        (root.join("docs/extensions.md"), tables.into_bytes()),
     ] {
         if check {
             let actual = fs::read_to_string(&path).unwrap_or_default();

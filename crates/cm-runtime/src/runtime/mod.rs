@@ -12,7 +12,7 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, LazyLock, RwLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -89,6 +89,8 @@ pub fn create_home(home: &Path) -> Result<(), LoadError> {
 }
 
 pub struct Hub {
+    choices: Option<Arc<plan::Choices>>,
+    extensions: RwLock<Arc<plan::Extensions>>,
     instances: Arc<Instances>,
 }
 
@@ -105,11 +107,13 @@ impl Scope {
 }
 
 pub struct Thread {
+    extensions: Arc<plan::Extensions>,
     instances: Weak<Instances>,
     closed: Arc<AtomicBool>,
 }
 
 pub struct Turn {
+    extensions: Arc<plan::Extensions>,
     instances: Weak<Instances>,
     scope: Scope,
 }
@@ -127,6 +131,7 @@ fn cancel_scope(instances: &Weak<Instances>, closed: &AtomicBool) {
 impl Thread {
     pub fn turn(&self) -> Turn {
         Turn {
+            extensions: self.extensions.clone(),
             instances: self.instances.clone(),
             scope: Scope {
                 thread: self.closed.clone(),
@@ -147,6 +152,25 @@ impl Drop for Thread {
 }
 
 impl Turn {
+    pub async fn invoke<T: serde::de::DeserializeOwned>(
+        &self,
+        b: &plan::Binding,
+        data: serde_json::Value,
+    ) -> Result<T, String> {
+        let map = |e: DispatchError| format!("{}: {} failed: {e:?}", b.owner, b.point);
+        let reply = self
+            .dispatch(
+                &b.owner,
+                &b.contribution.id,
+                data.to_string().into_bytes(),
+                Duration::from_secs(30),
+            )
+            .map_err(map)?
+            .await
+            .map_err(map)?;
+        serde_json::from_slice(&reply)
+            .map_err(|_| format!("{}: invalid {} response", b.owner, b.point))
+    }
     /// 将请求送到已声明的贡献。调用方可以继续处理输入，在需要结果时再 await。
     pub fn dispatch(
         &self,
@@ -155,14 +179,18 @@ impl Turn {
         data: Vec<u8>,
         timeout: Duration,
     ) -> Result<Request, DispatchError> {
-        let instances = self.instances.upgrade().ok_or(DispatchError::Cancelled)?;
-        let instance = instances.get(owner).ok_or(DispatchError::UnknownTarget)?;
-        if !instance.targets.contains(contribution) {
+        if !self.extensions.active(owner, contribution) {
             return Err(DispatchError::UnknownTarget);
         }
+        let instances = self.instances.upgrade().ok_or(DispatchError::Cancelled)?;
+        let instance = instances.get(owner).ok_or(DispatchError::UnknownTarget)?;
+        let point = instance
+            .targets
+            .get(contribution)
+            .ok_or(DispatchError::UnknownTarget)?;
         instance.submit(
             Some(self.scope.clone()),
-            Event::Service,
+            point.event,
             format!("{owner}/{contribution}"),
             data,
             timeout,
@@ -183,13 +211,28 @@ impl Drop for Turn {
 impl Hub {
     /// 先完成整组静态检查，然后在 worker 上装载实例。
     pub async fn load(home: &Path, options: &config::Options) -> Result<Self, LoadError> {
+        Self::initialize(home, options, false).await
+    }
+
+    pub async fn start(home: &Path, options: &config::Options) -> Result<Self, LoadError> {
+        Self::initialize(home, options, true).await
+    }
+    async fn initialize(
+        home: &Path,
+        options: &config::Options,
+        startup: bool,
+    ) -> Result<Self, LoadError> {
         crate::init_logging()?;
         let home = home.to_path_buf();
         let options = options.clone();
         let (mut prepared, state) = WORKERS
             .spawn_blocking(move || {
                 profile::validate_environment(&home)?;
-                let prepared = plan::prepare_options(&home, &options)?;
+                let prepared = if startup {
+                    plan::prepare_startup(&home, &options)?
+                } else {
+                    plan::prepare_options(&home, &options)?
+                };
                 validate_load(&prepared)?;
                 let state = state::acquire_runtime(
                     &prepared.home,
@@ -203,6 +246,8 @@ impl Hub {
             .await
             .map_err(worker_error)??;
         let mut hub = Hub {
+            choices: plan::Choices::new(&prepared)?.map(Arc::new),
+            extensions: RwLock::new(Arc::new(prepared.plan().extensions.clone())),
             instances: Arc::new(BTreeMap::new()),
         };
         for id in prepared.plan().initialization_order.clone() {
@@ -228,9 +273,40 @@ impl Hub {
             let config = prepared.config_bytes.remove(&id).unwrap_or_default();
             let home = prepared.home.clone();
             let lease = state.clone();
+            let extensions = hub.extensions();
+            let services = extensions
+                .bindings
+                .iter()
+                .filter(|b| {
+                    b.active
+                        && b.point == "service"
+                        && candidate
+                            .manifest
+                            .dependencies
+                            .iter()
+                            .any(|dep| dep.id == b.owner)
+                })
+                .filter_map(|b| {
+                    let provider = hub.instances.get(&b.owner)?;
+                    Some((
+                        b.resource().to_owned(),
+                        (
+                            Arc::downgrade(provider),
+                            format!("{}/{}", b.owner, b.contribution.id),
+                        ),
+                    ))
+                })
+                .collect();
             let instance = WORKERS
                 .spawn_blocking(move || {
-                    native::initialize(&home, candidate, &config, state_dir.as_deref(), lease)
+                    native::initialize(
+                        &home,
+                        candidate,
+                        &config,
+                        state_dir.as_deref(),
+                        lease,
+                        services,
+                    )
                 })
                 .await
                 .map_err(worker_error)?
@@ -253,8 +329,24 @@ impl Hub {
         Ok(hub)
     }
 
+    pub fn extensions(&self) -> Arc<plan::Extensions> {
+        self.extensions.read().unwrap().clone()
+    }
+    /// 只在命令和采样步骤边界更新。旧 Turn 仍使用开始时的快照。
+    pub async fn refresh(&self) -> Result<(), String> {
+        let Some(choices) = self.choices.clone() else {
+            return Ok(());
+        };
+        let next = WORKERS
+            .spawn_blocking(move || choices.read())
+            .await
+            .map_err(|e| e.to_string())??;
+        *self.extensions.write().unwrap() = Arc::new(next);
+        Ok(())
+    }
     pub fn thread(&self) -> Thread {
         Thread {
+            extensions: self.extensions(),
             instances: Arc::downgrade(&self.instances),
             closed: Arc::new(AtomicBool::new(false)),
         }

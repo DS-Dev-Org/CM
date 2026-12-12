@@ -340,6 +340,7 @@ pub fn run(
     // Retained state may refer to an older object with the same installed ID.
     for (path, snapshot) in &retained {
         transaction.next.installed.clear();
+        transaction.next.installation_order.clear();
         transaction.next.enabled.clear();
         mod_install::ingest(&mut transaction, path, None)?;
         if transaction.next.installed.get(&snapshot.id) != Some(&snapshot.sha256) {
@@ -350,6 +351,7 @@ pub fn run(
         }
     }
     transaction.next.installed.clear();
+    transaction.next.installation_order.clear();
     transaction.next.enabled.clear();
     for (_, path, _) in source.snapshot.packages() {
         mod_install::ingest(&mut transaction, &path, None)?;
@@ -358,6 +360,7 @@ pub fn run(
         let old = &source.snapshot.generation.installed[id];
         mod_install::ingest(&mut transaction, path, Some((id, old)))?;
     }
+    transaction.next.installation_order = source.snapshot.generation.installation_order.clone();
     transaction.next.enabled = source.snapshot.generation.enabled.clone();
     transaction.next.consumed = source.snapshot.generation.consumed.clone();
     transaction

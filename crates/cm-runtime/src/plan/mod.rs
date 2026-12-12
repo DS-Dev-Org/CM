@@ -5,6 +5,8 @@
 
 //! Data-only planning and owned input snapshots. No native entry runs here.
 pub mod lock;
+mod order;
+pub use order::{Binding, Extensions};
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -18,7 +20,7 @@ use crate::LoadError;
 use crate::loader;
 use crate::loader::InputPin;
 use crate::loader::Inventory;
-use crate::manifest::{Contribution, Dependency, Kind, Manifest, Resource};
+use crate::manifest::{Contribution, Dependency, Manifest, Resource};
 
 pub use crate::host::HostIdentity;
 
@@ -60,6 +62,7 @@ pub struct RuntimePlan {
     pub dependency_edges: Vec<(String, String)>,
     pub initialization_order: Vec<String>,
     pub hook_edges: Vec<(String, String)>,
+    pub extensions: Extensions,
     pub phases: BTreeMap<String, Vec<String>>,
 }
 
@@ -79,6 +82,7 @@ pub struct PreparedPlan {
     pub(crate) managed: Option<crate::profile::Snapshot>,
     pins: Vec<(String, InputPin)>,
     config_present: bool,
+    installation_order: Vec<String>,
     trees: Vec<(PathBuf, BTreeSet<String>)>,
     plan: RuntimePlan,
     state_contracts: BTreeMap<String, crate::state::Owner>,
@@ -142,6 +146,65 @@ fn exists(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// 只为已载入的贡献重新选择顺序和所有者。受管配置和锁文件由原来的事务校验。
+pub(crate) struct Choices {
+    home: PathBuf,
+    declared: Vec<Binding>,
+    order: Vec<String>,
+    dependencies: order::Edges,
+    digest: Option<String>,
+    initial: Extensions,
+}
+impl Choices {
+    pub(crate) fn new(prepared: &PreparedPlan) -> Result<Option<Self>, LoadError> {
+        if prepared.managed.is_some() || crate::mod_lock::present(&prepared.home)? {
+            return Ok(None);
+        }
+        let plan = prepared.plan();
+        Ok(Some(Self {
+            home: prepared.home.clone(),
+            declared: plan.extensions.bindings.clone(),
+            order: prepared.installation_order.clone(),
+            dependencies: plan.dependency_edges.iter().cloned().collect(),
+            digest: plan.config.sha256.clone(),
+            initial: plan.extensions.clone(),
+        }))
+    }
+    pub(crate) fn read(&self) -> Result<Extensions, String> {
+        let path = self.home.join("cm-runtime.toml");
+        let mut selection = if exists(&path)? {
+            let (bytes, pin) = loader::read_input(&path, loader::MAX_MANIFEST)?;
+            if Some(pin.sha256()) == self.digest.as_deref() {
+                return Ok(self.initial.clone());
+            }
+            let sel = crate::config::Selection::parse(&bytes)?;
+            pin.revalidate()?;
+            sel
+        } else {
+            crate::config::absent(vec![])
+        };
+        selection.enabled.clone_from(&self.order);
+        let hooks = self
+            .declared
+            .iter()
+            .map(|b| (b.key(), (b.owner.as_str(), b.contribution.clone())))
+            .collect();
+        let (mut ext, _) =
+            order::resolve(hooks, &self.dependencies, &selection).map_err(|e| e.to_string())?;
+        crate::ext::tools::validate(&ext)?;
+        for module in crate::modules::MODULES
+            .iter()
+            .filter(|m| m.timing == crate::modules::Timing::Restart)
+        {
+            ext.disabled.remove(module.id);
+            if let Some(owners) = self.initial.disabled.get(module.id) {
+                ext.disabled.insert(module.id.into(), owners.clone());
+            }
+        }
+        Ok(ext)
+    }
+}
+
 fn reserved(id: &str) -> bool {
     id == "cm" || id == "core" || id.starts_with("cm.") || id.starts_with("core.")
 }
@@ -191,23 +254,12 @@ fn stable_order(
     Ok(order)
 }
 
-fn phase(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::OutputLimit => "output_limit",
-        Kind::Lifecycle => "lifecycle",
-        Kind::Tool => "tool",
-        Kind::ContextSection => "context_section",
-        Kind::SamplingBudget => "sampling_budget",
-        Kind::ToolConcurrency => "tool_concurrency",
-        Kind::ToolAround | Kind::ToolReplacement => "tool_continuation",
-        Kind::ResponseStream => "response_stream",
-        Kind::CliCommand => "cli_command",
-        Kind::TuiCommand => "tui_command",
-    }
-}
+#[cfg(test)]
+use crate::manifest::Kind;
 
 fn resolve(
     selected: &BTreeMap<String, (Manifest, String)>,
+    selection: &crate::config::Selection,
     host: HostIdentity,
     config: ConfigIdentity,
     candidate_manifests: BTreeMap<String, String>,
@@ -218,7 +270,7 @@ fn resolve(
     let mut payload_budget = 0_u64;
     let mut resource_budget = 0_u64;
     let mut resource_count = 0;
-    let mut runtime_names = BTreeMap::new();
+
     for (id, (manifest, manifest_sha256)) in selected {
         manifest
             .compatible(&host)
@@ -257,7 +309,7 @@ fn resolve(
                     "missing_dependency",
                     id,
                     None,
-                    &format!("missing {}", dependency.id),
+                    &format!("missing {} {}", dependency.id, dependency.version),
                 ));
             };
             let version = semver::Version::parse(&other.0.version).map_err(|_| {
@@ -322,89 +374,39 @@ fn resolve(
                     "invalid/reserved contribution",
                 ));
             }
-            let capability = match contribution.kind {
-                Kind::Lifecycle => "runtime.lifecycle.v1",
-                Kind::Tool => "runtime.tool.v1",
-                Kind::ContextSection => "runtime.context_section.v1",
-                Kind::SamplingBudget => "core.turn_sampling_budget.v1",
-                Kind::ToolConcurrency => "core.turn_tool_concurrency.v1",
-                Kind::ToolAround | Kind::ToolReplacement => "core.tool_continuation.v1",
-                Kind::ResponseStream => "core.response_stream_observe.v1",
-                Kind::CliCommand => "cli.command.v1",
-                Kind::TuiCommand => "tui.command.v1",
-                Kind::OutputLimit => "core.exec_output_limit.v1",
-            };
-            let continuation =
-                matches!(contribution.kind, Kind::ToolAround | Kind::ToolReplacement);
-            let ordered = continuation || contribution.kind == Kind::ResponseStream;
-            let valid_resource = if continuation {
-                contribution.resource == "exec_command"
-            } else if matches!(
-                contribution.kind,
-                Kind::SamplingBudget
-                    | Kind::ToolConcurrency
-                    | Kind::ResponseStream
-                    | Kind::OutputLimit
-            ) {
-                contribution.resource == capability
-            } else {
-                crate::commands::valid_name(id, &contribution.resource)
-            };
-            if contribution.capability != capability
-                || !manifest
-                    .compat
-                    .required_capabilities
-                    .contains(&contribution.capability)
-                || !valid_resource
-                || contribution.priority != 0
-                || (!ordered
-                    && (!contribution.order_before.is_empty()
-                        || !contribution.order_after.is_empty()))
+            let point = crate::ext::point(&contribution.kind);
+            if contribution.kind == crate::ext::Kind::TuiCommand
+                && !contribution.resource.starts_with('/')
+            {
+                contribution.resource.insert(0, '/');
+            }
+            if contribution.description.is_none()
+                && let Some(entry) = manifest
+                    .commands
+                    .as_ref()
+                    .and_then(|m| m.entries.iter().find(|e| e.id == contribution.id))
+            {
+                contribution.description = Some(entry.help.clone());
+            }
+            if let Some(range) = &manifest.cm_api {
+                point
+                    .check_since(range)
+                    .map_err(|msg| failure("compatibility", id, Some(&contribution.id), &msg))?;
+            }
+            point.validate(id, contribution).map_err(|msg| {
+                failure("contribution_contract", id, Some(&contribution.id), &msg)
+            })?;
+            if !manifest
+                .compat
+                .required_capabilities
+                .contains(&contribution.capability)
             {
                 return Err(failure(
                     "contribution_contract",
                     id,
                     Some(&contribution.id),
-                    "invalid capability, resource or order",
+                    "capability missing from required_capabilities",
                 ));
-            }
-            if !matches!(
-                contribution.kind,
-                Kind::ToolAround | Kind::ResponseStream | Kind::OutputLimit
-            ) {
-                let name = (contribution.kind.clone(), contribution.resource.clone());
-                if let Some(previous) =
-                    runtime_names.insert(name, format!("{id}::{}", contribution.id))
-                {
-                    let mut error = failure(
-                        if matches!(
-                            contribution.kind,
-                            Kind::SamplingBudget | Kind::ToolConcurrency | Kind::ToolReplacement
-                        ) {
-                            "exclusive_conflict"
-                        } else {
-                            "runtime_name_collision"
-                        },
-                        id,
-                        Some(&contribution.id),
-                        &format!(
-                            "runtime name {} claimed by {previous} and {id}::{}",
-                            contribution.resource, contribution.id
-                        ),
-                    );
-                    error.resource = Some(contribution.resource.clone());
-                    error.related_contributions =
-                        vec![previous, format!("{id}::{}", contribution.id)];
-                    return Err(error);
-                }
-                if runtime_names.len() > 128 {
-                    return Err(failure(
-                        "runtime_contribution_limit",
-                        id,
-                        Some(&contribution.id),
-                        "process runtime contribution limit is 128",
-                    ));
-                }
             }
             for references in [
                 &mut contribution.order_before,
@@ -469,89 +471,20 @@ fn resolve(
             "runtime set exceeds contribution/resource/byte budget",
         ));
     }
-    for (key, (owner, hook)) in &hooks {
-        if hook.kind == Kind::ToolReplacement
-            && let Some((other, _)) = hooks.iter().find(|(_, (_, item))| {
-                item.kind == Kind::ToolAround && item.resource == hook.resource
-            })
-        {
-            let mut error = failure(
-                "exclusive_conflict",
-                owner,
-                Some(&hook.id),
-                "tool replacement and around composition is unsupported",
-            );
-            error.resource = Some(hook.resource.clone());
-            error.related_contributions = vec![key.clone(), other.clone()];
-            return Err(error);
-        }
-    }
-    let mut hook_edges = BTreeSet::new();
-    for (key, (owner, contribution)) in &hooks {
-        for (references, before) in [
-            (&contribution.order_before, true),
-            (&contribution.order_after, false),
-        ] {
-            for reference in references {
-                let (_, target) = hooks.get(reference).ok_or_else(|| {
-                    failure(
-                        "missing_hook",
-                        owner,
-                        Some(key),
-                        &format!("unknown contribution {reference}"),
-                    )
-                })?;
-                if key == reference
-                    || contribution.resource != target.resource
-                    || phase(&contribution.kind) != phase(&target.kind)
-                {
-                    return Err(failure(
-                        "unsupported_hook_order",
-                        owner,
-                        Some(key),
-                        &format!("self, cross-resource or cross-phase reference {reference}"),
-                    ));
-                }
-                hook_edges.insert(if before {
-                    (key.clone(), reference.clone())
-                } else {
-                    (reference.clone(), key.clone())
-                });
-            }
-        }
-    }
+    let (extensions, hook_edges) = order::resolve(hooks, &dependency_edges, selection)?;
+    crate::ext::tools::validate(&extensions)
+        .map_err(|msg| failure("contribution_contract", "", None, &msg))?;
     let initialization_order = stable_order(
         selected.keys().cloned().collect(),
         &dependency_edges,
         "dependency_cycle",
     )?;
-    let mut phases = BTreeMap::new();
-    for name in [
-        "output_limit",
-        "lifecycle",
-        "tool",
-        "context_section",
-        "sampling_budget",
-        "tool_concurrency",
-        "tool_continuation",
-        "response_stream",
-        "cli_command",
-        "tui_command",
-    ] {
-        let nodes: BTreeSet<_> = hooks
-            .iter()
-            .filter(|(_, (_, hook))| phase(&hook.kind) == name)
-            .map(|(key, _)| key.clone())
-            .collect();
-        let edges: BTreeSet<_> = hook_edges
-            .iter()
-            .filter(|(from, _)| nodes.contains(from))
-            .cloned()
-            .collect();
-        let order = stable_order(nodes, &edges, "hook_cycle")?;
-        if !order.is_empty() {
-            phases.insert(name.into(), order);
-        }
+    let mut phases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for item in extensions.bindings.iter().filter(|b| b.active) {
+        phases
+            .entry(item.point.to_owned())
+            .or_default()
+            .push(item.key());
     }
     Ok(RuntimePlan {
         schema_version: 1,
@@ -565,6 +498,7 @@ fn resolve(
         initialization_order,
         hook_edges: hook_edges.into_iter().collect(),
         phases,
+        extensions,
     })
 }
 
@@ -605,7 +539,15 @@ fn prepare_snapshot(
     options: &crate::config::Options,
     managed: Option<crate::profile::Snapshot>,
 ) -> Result<PreparedPlan, LoadError> {
-    prepare_selection(home, executable, options, managed, &BTreeMap::new(), None)
+    prepare_selection(
+        home,
+        executable,
+        options,
+        managed,
+        &BTreeMap::new(),
+        None,
+        false,
+    )
 }
 
 pub(crate) fn prepare_upgrade(
@@ -624,7 +566,73 @@ pub(crate) fn prepare_upgrade(
         Some(source.clone()),
         variants,
         host,
+        false,
     )
+}
+
+pub(crate) fn prepare_startup(
+    home: &Path,
+    options: &crate::config::Options,
+) -> Result<PreparedPlan, LoadError> {
+    let executable = loader::current_executable()
+        .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
+    prepare_selection(
+        home,
+        &executable,
+        options,
+        crate::profile::snapshot(home)?,
+        &BTreeMap::new(),
+        None,
+        true,
+    )
+}
+
+/// 启用时严格报错。启动时同一轮先移除双方，再递归停用缺依赖的使用者。
+fn startup_selection(
+    enabled: &mut BTreeSet<String>,
+    manifests: &BTreeMap<String, Manifest>,
+) -> Vec<String> {
+    let mut notes = vec![];
+    let mut omit = BTreeSet::new();
+    for id in enabled.iter() {
+        for other in &manifests[id].conflicts {
+            if enabled.contains(other) {
+                omit.extend([id.clone(), other.clone()]);
+                notes.push(format!(
+                    "Conflicting mods {id} and {other} disabled. Choose one in enabled."
+                ));
+            }
+        }
+    }
+    enabled.retain(|id| !omit.contains(id));
+    loop {
+        omit.clear();
+        for id in enabled.iter() {
+            for dep in &manifests[id].dependencies {
+                let present = enabled.contains(&dep.id);
+                if !present && dep.optional {
+                    continue;
+                }
+                let compatible = present
+                    && semver::VersionReq::parse(&dep.version).is_ok_and(|range| {
+                        semver::Version::parse(&manifests[&dep.id].version)
+                            .is_ok_and(|v| range.matches(&v))
+                    });
+                if !compatible {
+                    notes.push(format!(
+                        "{id} disabled: requires {} {}",
+                        dep.id, dep.version
+                    ));
+                    omit.insert(id.clone());
+                }
+            }
+        }
+        if omit.is_empty() {
+            break;
+        }
+        enabled.retain(|id| !omit.contains(id));
+    }
+    notes
 }
 
 fn prepare_selection(
@@ -634,6 +642,7 @@ fn prepare_selection(
     managed: Option<crate::profile::Snapshot>,
     variants: &BTreeMap<String, (PathBuf, String)>,
     host: Option<HostIdentity>,
+    startup: bool,
 ) -> Result<PreparedPlan, LoadError> {
     let inventory = if managed.is_none() {
         Some(loader::inventory(home).map_err(|e| failure("inventory", "", None, &e))?)
@@ -724,7 +733,11 @@ fn prepare_selection(
         (selection, sha)
     } else {
         (
-            crate::config::absent(candidates.keys().cloned().collect()),
+            {
+                let mut ids: Vec<_> = candidates.keys().cloned().collect();
+                ids.sort_by_key(|id| candidates[id].pins.first().map(|p| p.modified()));
+                crate::config::absent(ids)
+            },
             None,
         )
     };
@@ -737,7 +750,18 @@ fn prepare_selection(
                 "managed configuration changed; use cm launch to validate the next generation",
             ));
         }
-        selection.enabled = snapshot.generation.enabled.iter().cloned().collect();
+        let gen_ = &snapshot.generation;
+        selection.enabled = gen_
+            .installation_order
+            .iter()
+            .chain(
+                gen_.installed
+                    .keys()
+                    .filter(|id| !gen_.installation_order.contains(id)),
+            )
+            .filter(|id| gen_.enabled.contains(*id))
+            .cloned()
+            .collect();
         selection.format_version = 2;
     }
     let mut enabled = BTreeSet::new();
@@ -755,6 +779,13 @@ fn prepare_selection(
         .iter()
         .map(|(id, candidate)| (id.clone(), candidate.manifest.clone()))
         .collect();
+    let notes = if startup {
+        let notes = startup_selection(&mut enabled, &manifests);
+        selection.enabled.retain(|id| enabled.contains(id));
+        notes
+    } else {
+        vec![]
+    };
     let state_contracts = candidates
         .iter()
         .filter_map(|(id, candidate)| {
@@ -784,6 +815,7 @@ fn prepare_selection(
         .collect();
     let mut plan = resolve(
         &selected,
+        &selection,
         match host {
             Some(identity) => identity,
             None => HostIdentity::read(executable)?,
@@ -802,6 +834,26 @@ fn prepare_selection(
             error
         }
     })?;
+    if !startup
+        && let Some(b) = plan
+            .extensions
+            .bindings
+            .iter()
+            .find(|b| b.point == "tool.wrap" && b.resource() == "web_search")
+        && !plan
+            .extensions
+            .bindings
+            .iter()
+            .any(|b| b.point == "tool.replace" && b.resource() == "web_search")
+    {
+        return Err(failure(
+            "contribution_contract",
+            &b.owner,
+            Some(&b.contribution.id),
+            "wrapping web_search requires an active tool.replace:web_search mod",
+        ));
+    }
+    plan.extensions.notices.extend(notes);
     plan.candidate_contents = candidates
         .iter()
         .map(|(id, candidate)| (id.clone(), candidate.content_sha256.clone()))
@@ -824,6 +876,7 @@ fn prepare_selection(
         managed,
         pins,
         config_present,
+        installation_order: selection.enabled,
         trees,
         plan,
         state_contracts,
@@ -886,6 +939,7 @@ mod tests {
         host.capabilities = capabilities.iter().map(|name| (*name).into()).collect();
         resolve(
             &selected,
+            &crate::config::absent(enabled.iter().map(|s| s.to_string()).collect()),
             host,
             ConfigIdentity {
                 present: false,
@@ -899,11 +953,11 @@ mod tests {
     #[test]
     fn compatible_contributions_resolve_together_and_disabled_mods_stay_inert() {
         let sampling = "core.turn_sampling_budget.v1";
-        let concurrency = "core.turn_tool_concurrency.v1";
+        let concurrency = "tool.schedule";
         let lifecycle = "runtime.lifecycle.v1";
         let manifests = [
             metadata_fixture("budget", Kind::SamplingBudget, sampling, sampling),
-            metadata_fixture("limits", Kind::ToolConcurrency, concurrency, concurrency),
+            metadata_fixture("limits", Kind::ToolSchedule, concurrency, concurrency),
             metadata_fixture("audit", Kind::Lifecycle, lifecycle, "audit__event"),
         ];
         let capabilities = [sampling, concurrency, lifecycle];
@@ -927,13 +981,29 @@ mod tests {
             metadata_fixture("first", Kind::SamplingBudget, capability, capability),
             metadata_fixture("second", Kind::SamplingBudget, capability, capability),
         ];
-        let error = resolve_fixtures(&manifests, &["first", "second"], &[capability]).unwrap_err();
-        assert_eq!(error.code, "exclusive_conflict");
-        assert_eq!(
-            error.related_contributions,
-            ["first::fixture", "second::fixture"]
-        );
-        assert!(!error.already_native_executed);
+        let plan = resolve_fixtures(&manifests, &["first", "second"], &[capability]).unwrap();
+        assert_eq!(plan.mods.len(), 2);
+        assert!(plan.extensions.bindings.iter().all(|b| !b.active));
+        assert!(plan.extensions.notices[0].contains("first::fixture, second::fixture"));
+    }
+
+    #[test]
+    fn explicit_exclusive_choice_only_changes_one_slot() {
+        let mut hooks = BTreeMap::new();
+        for owner in ["a", "b"] {
+            for (id, target) in [("model", "/model"), ("status", "/status")] {
+                let spec=serde_json::from_value(serde_json::json!({"id":id,"kind":"command_replace","resource":target,"capability":"command.edit"})).unwrap();
+                if id == "model" || owner == "b" {
+                    hooks.insert(format!("{owner}::{id}"), (owner, spec));
+                }
+            }
+        }
+        let sel = crate::config::Selection::parse(
+            b"format_version=2\nenabled=['a','b']\n[exclusive]\n'command.replace:/model'='a'",
+        )
+        .unwrap();
+        let (out, _) = order::resolve(hooks, &BTreeSet::new(), &sel).unwrap();
+        assert!(out.active("a", "model") && !out.active("b", "model") && out.active("b", "status"));
     }
 
     #[test]

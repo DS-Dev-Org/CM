@@ -49,7 +49,9 @@ impl LoadRule {
             "manifest_parse" => Self::Manifest,
             "abi" | "compatibility" | "unknown_capability" => Self::Compatibility,
             "installation" | "package_write" | "package_input" | "package" => Self::Package,
-            "dependency_cycle"
+            "missing_hook"
+            | "hook_reference"
+            | "dependency_cycle"
             | "hook_cycle"
             | "missing_dependency"
             | "dependency_version"

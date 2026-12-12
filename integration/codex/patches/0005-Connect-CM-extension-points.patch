@@ -1,0 +1,450 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM Integration <cm-integration@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 20:39:35 +0800
+Subject: [PATCH] Connect CM extension points
+
+
+diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
+index 0b1a95bd104efc30d969351daf6c064c2fa43e37..5d6c6b8849bc22d8537188e91f9ac9cd1334f49b 100644
+--- a/codex-rs/Cargo.lock
++++ b/codex-rs/Cargo.lock
+@@ -1929,9 +1929,13 @@ dependencies = [
+ name = "cm-codex"
+ version = "0.1.0"
+ dependencies = [
++ "anyhow",
+  "clap",
+  "cm-cli",
+  "codex-extension-api",
++ "codex-tools",
++ "serde_json",
++ "tokio",
+  "toml 0.9.11+spec-1.1.0",
+ ]
+ 
+@@ -5465,6 +5469,7 @@ dependencies = [
+  "chrono",
+  "clap",
+  "clipboard-win",
++ "cm-codex",
+  "codex-ansi-escape",
+  "codex-api",
+  "codex-app-server-client",
+diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
+index 9d927787434e1059e1811e12c264dd752ddb2c37..3f4eb28cd3b868b913c576057e25998ec408db49 100644
+--- a/codex-rs/cli/src/main.rs
++++ b/codex-rs/cli/src/main.rs
+@@ -1048,11 +1048,19 @@ fn main() -> anyhow::Result<()> {
+             return codex_cli::shared_sandbox_launcher::run(arg0_paths.codex_linux_sandbox_exe)
+                 .await;
+         }
+-        // Finish polling the large subcommand dispatcher before polling interactive TUI events.
+-        if let Some(tui) = Box::pin(dispatch_cli(arg0_paths, remote_control_disabled)).await? {
+-            tui.await?;
+-        }
+-        Ok(())
++        cm_codex::commands::run_cli(
++            &find_codex_home()?,
++            MultitoolCli::command(),
++            codex_tui::cm_slash_names(),
++            async move {
++                // Finish polling the large subcommand dispatcher before polling interactive TUI events.
++                if let Some(tui) = Box::pin(dispatch_cli(arg0_paths, remote_control_disabled)).await? {
++                    tui.await?;
++                }
++                Ok(())
++            },
++        )
++        .await
+     })
+ }
+ 
+@@ -1072,7 +1080,7 @@ async fn dispatch_cli(
+     arg0_paths: Arg0DispatchPaths,
+     remote_control_disabled: bool,
+ ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
+-    let mut cli = config_override_args::try_parse_from(std::env::args_os())
++    let mut cli = config_override_args::try_parse_from(cm_codex::commands::arguments())
+         .unwrap_or_else(|error| error.exit());
+     if (cli.interactive.cloud.enabled || cli.interactive.cloud.environment.is_some())
+         && !matches!(
+diff --git a/codex-rs/core/src/client.rs b/codex-rs/core/src/client.rs
+index dc869456d7a5cc46862d6c61daca48346ee82cc4..25859f5eadf99f4911f164295a5a63dd035bced4 100644
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1286,7 +1286,7 @@ impl ModelClient {
+         let mut prefix = Vec::new();
+         let tools = if model_info.use_responses_lite {
+             if !prompt.tools.is_empty() {
+-                let tools = create_tools_json_for_responses_lite(prompt.tools.iter())?;
++                let tools = cm_codex::tools::metadata(create_tools_json_for_responses_lite(prompt.tools.iter())?);
+                 prefix.push(ResponseItem::AdditionalTools {
+                     id: Some(request_ids.id_by_content("at", &serde_json::to_vec(&tools)?)),
+                     role: "developer".to_string(),
+@@ -1295,7 +1295,7 @@ impl ModelClient {
+             }
+             None
+         } else {
+-            Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
++            Some(cm_codex::tools::request(create_tools_raw_json_for_responses_api(&prompt.tools)?)?.into())
+         };
+         if !prompt.base_instructions.text.is_empty() {
+             let mut instructions = ContextualUserFragment::into(BaseInstructionsFragment(
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+index e4b41e72ba9eb332f2ae509f21633eb48e1fc858..a924689e0e0038676d964718a994704a9d4da0db 100644
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -4581,7 +4581,8 @@ impl Config {
+         let compact_prompt = compact_prompt.or(file_compact_prompt);
+         let review_model = override_review_model.or(cfg.review_model);
+ 
+-        let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
++        let check_for_update_on_startup = cm_codex::commands::enabled("updates")
++            && cfg.check_for_update_on_startup.unwrap_or(true);
+         let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
+ 
+         let log_dir = cfg
+@@ -5042,7 +5043,11 @@ impl Config {
+                 .and_then(|tui| tui.disable_paste_burst)
+                 .or(cfg.disable_paste_burst)
+                 .unwrap_or(false),
+-            analytics_enabled: cfg.analytics.as_ref().and_then(|a| a.enabled),
++            analytics_enabled: if cm_codex::commands::enabled("telemetry") {
++                cfg.analytics.as_ref().and_then(|a| a.enabled)
++            } else {
++                Some(false)
++            },
+             feedback_enabled: cfg
+                 .feedback
+                 .as_ref()
+diff --git a/codex-rs/core/src/otel_init.rs b/codex-rs/core/src/otel_init.rs
+index 5b291e6a73c7ef9826b57b01b3d0f007832dcbd8..262a9ee00a470fd74c1793942aed1797f16a9208 100644
+--- a/codex-rs/core/src/otel_init.rs
++++ b/codex-rs/core/src/otel_init.rs
+@@ -24,6 +24,9 @@ pub fn build_provider(
+     service_name_override: Option<&str>,
+     default_analytics_enabled: bool,
+ ) -> Result<Option<OtelProvider>, Box<dyn Error>> {
++    if !cm_codex::commands::enabled("telemetry") {
++        return Ok(None);
++    }
+     let to_otel_exporter = |kind: &Kind| match kind {
+         Kind::None => OtelExporter::None,
+         Kind::Statsig => OtelExporter::Statsig,
+diff --git a/codex-rs/core/src/tools/parallel.rs b/codex-rs/core/src/tools/parallel.rs
+index 9a63c4a84a0da9b1c33de91d745dfc0f30c4aef8..71ee3b4a4dc0fc15cbcf7f5195dc7fb5cc5f7b3a 100644
+--- a/codex-rs/core/src/tools/parallel.rs
++++ b/codex-rs/core/src/tools/parallel.rs
+@@ -323,6 +323,8 @@ impl ToolCallRuntime {
+         let mut dispatch_handle = AbortOnDropHandle::new(tokio::spawn(
+             async move {
+                 let _message_admission = message_admission?;
++                let supports_parallel =
++                    cm_codex::tools::parallel(&dispatch_tool_name, supports_parallel).await;
+                 // A response replayed after settlement can already have exhausted the budget.
+                 // Record its denial without waiting for a handler that will never start.
+                 if session.work_budget().is_exhausted() {
+@@ -381,7 +383,6 @@ impl ToolCallRuntime {
+                         admission_started,
+                     )
+                 });
+-                cm_codex::tools::before_dispatch();
+                 let result = router
+                     .dispatch_tool_call_with_state(
+                         session,
+diff --git a/codex-rs/core/src/tools/router.rs b/codex-rs/core/src/tools/router.rs
+index fb2a47cee489c4f388961102ce1fd8b36ab88447..8a9c55d4d6c3c1a149906c5efd6f96283235b0df 100644
+--- a/codex-rs/core/src/tools/router.rs
++++ b/codex-rs/core/src/tools/router.rs
+@@ -150,7 +150,7 @@ impl ToolRouter {
+     ) -> Self {
+         let mut router = Self {
+             registry,
+-            model_visible_specs: model_visible_specs.into(),
++            model_visible_specs: cm_codex::tools::visible(model_visible_specs).into(),
+             tool_mode,
+             code_mode_tool_names,
+             exec_definitions,
+@@ -473,10 +473,23 @@ impl ToolRouter {
+             environments: Default::default(),
+         };
+ 
+-        let result = self
+-            .registry
+-            .dispatch_any_with_state(invocation, call_state)
+-            .await;
++        let original_id = invocation.call_id.clone();
++        let original_payload = invocation.payload.clone();
++        let result = cm_codex::tools::execute(
++            invocation.tool_name.clone(),
++            invocation.payload.clone(),
++            |payload| {
++                self.registry.dispatch_any_with_state(ToolInvocation { payload, ..invocation }, call_state)
++            },
++            |result| serde_json::json!(result.result.to_response_item(&result.call_id, &result.payload)),
++            |result| AnyToolResult {
++                call_id: original_id,
++                payload: original_payload,
++                result,
++                post_tool_use_payload: None,
++            },
++        )
++        .await;
+         if result.is_err()
+             && let Some(stop) = worker_stop
+         {
+diff --git a/codex-rs/tui/Cargo.toml b/codex-rs/tui/Cargo.toml
+index 6be46a336155fd7ec5b9c9edc1e7b0d9c0df9d9b..6decc4a863024e59b477d67314336c4154f16f78 100644
+--- a/codex-rs/tui/Cargo.toml
++++ b/codex-rs/tui/Cargo.toml
+@@ -30,6 +30,7 @@ cap-fs-ext = "3.4.6"
+ cap-std = "3.4.6"
+ chrono = { workspace = true, features = ["serde"] }
+ clap = { workspace = true, features = ["derive"] }
++cm-codex = { workspace = true }
+ codex-ansi-escape = { workspace = true }
+ codex-api = { workspace = true }
+ codex-prompts = { workspace = true }
+diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
+index 49b129e64ca9bb28f710a33e7f313a0d05d62966..41d9982d2100609d20181413a035077cb18b59e0 100644
+--- a/codex-rs/tui/src/app/event_dispatch.rs
++++ b/codex-rs/tui/src/app/event_dispatch.rs
+@@ -295,6 +295,7 @@ impl App {
+         };
+         match event {
+             AppEvent::BackendCompletion { .. } => {}
++            AppEvent::Cm(reply) => cm_codex::commands::deliver(reply, &mut self.chat_widget),
+             AppEvent::OpenDaemonMenu => {
+                 let policy_error = if self.daemon_cli_executable.is_some()
+                     && !matches!(self.app_server_target, AppServerTarget::Remote { .. } | AppServerTarget::Cloud)
+diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
+index 922e48ce977c09b5f929c93feaec306a7305348c..3e16cade89fba4403a2c9fe05d34e09330b2915a 100644
+--- a/codex-rs/tui/src/app_event.rs
++++ b/codex-rs/tui/src/app_event.rs
+@@ -364,6 +364,7 @@ impl std::fmt::Debug for OriginRequestHandle {
+ #[allow(clippy::large_enum_variant)]
+ #[derive(Debug, IntoStaticStr)]
+ pub(crate) enum AppEvent {
++    Cm(cm_codex::commands::Reply<crate::chatwidget::ChatWidget>),
+     BackendCompletion {
+         backend_id: BackendId,
+         generation: Uuid,
+diff --git a/codex-rs/tui/src/bottom_pane/command_popup.rs b/codex-rs/tui/src/bottom_pane/command_popup.rs
+index 8ffd0f2d90f1b56002a0c687db6dbdcfc5486ccb..5a589a6296b78c96928a1b9fec452ae5df5cae17 100644
+--- a/codex-rs/tui/src/bottom_pane/command_popup.rs
++++ b/codex-rs/tui/src/bottom_pane/command_popup.rs
+@@ -250,6 +250,7 @@ impl CommandPopup {
+                     _ => item.description(),
+                 }
+                 .to_string();
++                let description = cm_codex::commands::description(item.command(), &description);
+                 let disabled_reason = self.unavailable_reason(&item);
+                 GenericDisplayRow {
+                     name,
+diff --git a/codex-rs/tui/src/bottom_pane/slash_commands.rs b/codex-rs/tui/src/bottom_pane/slash_commands.rs
+index e32be3314ff0b4f0c2cbdd14562e918ea13f2d7b..d43228fa152922c5557bc9eac322fbb353d73918 100644
+--- a/codex-rs/tui/src/bottom_pane/slash_commands.rs
++++ b/codex-rs/tui/src/bottom_pane/slash_commands.rs
+@@ -102,7 +102,9 @@ pub(crate) fn commands_for_popup(
+             );
+         }
+     }
+-    commands
++    cm_codex::commands::popup(commands, SlashCommandItem::command, |name| {
++        SlashCommandItem::Builtin(SlashCommand::Cm(name))
++    })
+ }
+ 
+ /// Find a single built-in command by a recognized name or alias, after applying feature gating.
+@@ -132,6 +134,11 @@ pub(crate) fn find_slash_command(
+     flags: BuiltinCommandFlags,
+     service_tier_commands: &[ServiceTierCommand],
+ ) -> Option<SlashCommandItem> {
++    if let Some(key) = cm_codex::commands::lookup(name, |target| {
++        find_builtin_command(target, flags).is_some()
++    }) {
++        return Some(SlashCommandItem::Builtin(SlashCommand::Cm(key)));
++    }
+     if let Some(cmd) = find_builtin_command(name, flags) {
+         return Some(SlashCommandItem::Builtin(cmd));
+     }
+diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
+index e6ae60f8a2ccc1483e092a83c82d6019d616e7c5..f5e684e631671afa33d6dfa3cba8287fe4e3ff73 100644
+--- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
++++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
+@@ -253,6 +253,53 @@ impl ChatWidget {
+         cmd: SlashCommand,
+         source: SlashCommandDispatchSource,
+     ) {
++        let tx = self.app_event_tx.clone();
++        cm_codex::commands::dispatch(
++            self,
++            cmd.command(),
++            String::new(),
++            move |reply| tx.send(AppEvent::Cm(reply)),
++            Self::cm_render,
++            move |chat, name| chat.dispatch_builtin(name.parse().unwrap_or(cmd), source),
++        );
++    }
++
++    fn cm_render(&mut self, output: cm_codex::commands::Ui<Self>) {
++        use cm_codex::commands::Ui;
++        match output {
++            Ui::Text(text) => self.add_info_message(text, None),
++            Ui::Input(input) => self.bottom_pane.set_composer_text(input, Vec::new(), Vec::new()),
++            Ui::Notice(notice) => self.add_info_message(notice, None),
++            Ui::Confirm(title, resume) => {
++                self.bottom_pane.show_selection_view(SelectionViewParams {
++                    title: Some(title),
++                    items: vec![
++                        SelectionItem {
++                            name: "Cancel".to_string(),
++                            dismiss_on_select: true,
++                            ..Default::default()
++                        },
++                        SelectionItem {
++                            name: "Confirm".to_string(),
++                            actions: vec![Box::new(move |tx| {
++                                if let Ok(mut pending) = resume.lock()
++                                    && let Some(reply) = pending.take()
++                                {
++                                    tx.send(AppEvent::Cm(reply));
++                                }
++                            })],
++                            dismiss_on_select: true,
++                            ..Default::default()
++                        },
++                    ],
++                    ..SelectionViewParams::confirmation()
++                });
++            }
++        }
++        self.request_redraw();
++    }
++
++    fn dispatch_builtin(&mut self, cmd: SlashCommand, source: SlashCommandDispatchSource) {
+         if !self.ensure_slash_command_allowed_in_side_conversation(cmd) {
+             return;
+         }
+@@ -644,6 +691,7 @@ impl ChatWidget {
+             SlashCommand::MemoryUpdate => {
+                 self.add_app_server_stub_message("Memory maintenance");
+             }
++            SlashCommand::Cm(name) => self.add_error_message(format!("Unknown CM command /{name}")),
+             SlashCommand::Mcp => {
+                 self.add_mcp_output(McpServerStatusDetail::ToolsAndAuthOnly);
+             }
+@@ -825,6 +873,18 @@ impl ChatWidget {
+         cmd: SlashCommand,
+         prepared: PreparedSlashCommandArgs,
+     ) {
++        let tx = self.app_event_tx.clone();
++        cm_codex::commands::dispatch(
++            self,
++            cmd.command(),
++            prepared.args.clone(),
++            move |reply| tx.send(AppEvent::Cm(reply)),
++            Self::cm_render,
++            move |chat, name| chat.dispatch_builtin_with_args(name.parse().unwrap_or(cmd), prepared),
++        );
++    }
++
++    fn dispatch_builtin_with_args(&mut self, cmd: SlashCommand, prepared: PreparedSlashCommandArgs) {
+         let PreparedSlashCommandArgs {
+             args,
+             text_elements,
+@@ -1371,6 +1431,7 @@ impl ChatWidget {
+             | SlashCommand::Stop
+             | SlashCommand::MemoryDrop
+             | SlashCommand::MemoryUpdate
++            | SlashCommand::Cm(_)
+             | SlashCommand::Mcp
+             | SlashCommand::Apps
+             | SlashCommand::Plugins
+diff --git a/codex-rs/tui/src/history_cell/session.rs b/codex-rs/tui/src/history_cell/session.rs
+index ac64947c8c3ac74cd38396edd6d14dd8df11a1d8..e49a4fdeed1372a6eee3c6c3037e6528883ed4eb 100644
+--- a/codex-rs/tui/src/history_cell/session.rs
++++ b/codex-rs/tui/src/history_cell/session.rs
+@@ -213,7 +213,7 @@ pub(crate) fn new_session_info(
+     ));
+     let mut parts: Vec<Box<dyn HistoryCell>> = vec![Box::new(header)];
+ 
+-    if is_first_event && local_settings.tui.show_tooltips {
++    if cm_codex::commands::enabled("banner") && is_first_event && local_settings.tui.show_tooltips {
+         // Help lines below the header (new copy and list)
+         let help_lines: Vec<Line<'static>> = vec![
+             "  To get started, describe a task or try one of these commands:"
+@@ -249,7 +249,7 @@ pub(crate) fn new_session_info(
+ 
+         parts.push(Box::new(PlainHistoryCell { lines: help_lines }));
+     } else if !is_first_event {
+-        if local_settings.tui.show_tooltips
++        if cm_codex::commands::enabled("banner") && local_settings.tui.show_tooltips
+             && let Some(tooltips) = tooltip_override
+                 .or_else(|| tooltips::get_tooltip(auth_plan, &local_settings.tui.keymap))
+                 .map(|tip| TooltipHistoryCell::new(tip, &config.cwd))
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+index 51b3ae1f1f26ba301c545a4d53e94ca53879104f..8e56c1018c96ddf04ce76c27299506e377d33ecb 100644
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -224,6 +224,9 @@ mod sidebar_image;
+ mod sidebar_tab_strip;
+ mod skills_helpers;
+ mod slash_command;
++pub fn cm_slash_names() -> Vec<&'static str> {
++    cm_codex::commands::names(slash_command::built_in_slash_commands())
++}
+ mod slash_command_settings;
+ mod startup_draft;
+ mod startup_error;
+diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
+index 239a121e35c60c2674391c7a796ef0f30a3774f0..5ca64c5546b699fee2bba8bf5fe0cea2ca27e464 100644
+--- a/codex-rs/tui/src/slash_command.rs
++++ b/codex-rs/tui/src/slash_command.rs
+@@ -88,12 +88,15 @@ pub enum SlashCommand {
+     MemoryDrop,
+     #[strum(serialize = "debug-m-update")]
+     MemoryUpdate,
++    #[strum(disabled)]
++    Cm(&'static str),
+ }
+ 
+ impl SlashCommand {
+     /// User-visible description shown in the popup.
+     pub fn description(self) -> &'static str {
+         match self {
++            SlashCommand::Cm(name) => cm_codex::commands::help(name),
+             SlashCommand::Config => "configure Codex preferences",
+             SlashCommand::Feedback => "send logs to maintainers or save a ZIP",
+             SlashCommand::New => "start a new chat during a conversation",
+@@ -168,11 +171,19 @@ impl SlashCommand {
+     /// Command string without the leading '/'. Provided for compatibility with
+     /// existing code that expects a method named `command()`.
+     pub fn command(self) -> &'static str {
+-        self.into()
++        match self {
++            Self::Cm(name) => name,
++            _ => self.into(),
++        }
+     }
+ 
+     /// Whether this command supports inline args (for example `/review ...`).
+     pub fn supports_inline_args(self) -> bool {
++        if let Self::Cm(name) = self {
++            return cm_codex::commands::alias_target(name)
++                .and_then(|target| target.parse::<Self>().ok())
++                .is_none_or(Self::supports_inline_args);
++        }
+         matches!(
+             self,
+             SlashCommand::Review
+@@ -286,6 +297,9 @@ impl SlashCommand {
+             | SlashCommand::Logout
+             | SlashCommand::MemoryDrop
+             | SlashCommand::MemoryUpdate => false,
++            SlashCommand::Cm(name) => cm_codex::commands::alias_target(name)
++                .and_then(|target| target.parse::<Self>().ok())
++                .is_some_and(Self::available_during_task),
+             SlashCommand::Diff
+             | SlashCommand::Archive
+             | SlashCommand::Resume

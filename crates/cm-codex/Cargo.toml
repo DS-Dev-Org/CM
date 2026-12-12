@@ -7,7 +7,11 @@ description = "CM 与 Codex 的集成层。This is not an official OpenAI projec
 publish = false
 
 [dependencies]
-clap = "4"
+anyhow = "1"
+clap = { version = "4", features = ["string"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt"] }
+codex-tools = { path = "../../target/upstream/codex/codex-rs/tools" }
 cm-cli = { path = "../cm-cli" }
 codex-extension-api = { path = "../../target/upstream/codex/codex-rs/ext/extension-api" }
 

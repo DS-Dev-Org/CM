@@ -206,6 +206,7 @@ name = "codex-modloader"
 version = "0.1.0"
 dependencies = [
  "codex-modloader-abi",
+ "serde_json",
 ]
 
 [[package]]

@@ -74,6 +74,8 @@ pub(crate) struct Generation {
     pub schema_version: u32,
     pub domain: String,
     pub installed: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installation_order: Vec<String>,
     pub enabled: BTreeSet<String>,
     pub consumed: BTreeSet<String>,
     pub config_sha256: Option<String>,
@@ -91,6 +93,7 @@ impl Default for Generation {
             domain: "cm.generation.v1".into(),
             installed: BTreeMap::new(),
             enabled: BTreeSet::new(),
+            installation_order: Vec::new(),
             consumed: BTreeSet::new(),
             config_sha256: None,
             lock_sha256: String::new(),
@@ -114,6 +117,16 @@ impl Generation {
                 .iter()
                 .any(|(id, proof)| self.installed.get(id) != Some(&proof.object_sha256))
             || self.installed.len() > 32
+            || self
+                .installation_order
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .len()
+                != self.installation_order.len()
+            || self
+                .installation_order
+                .iter()
+                .any(|id| !self.installed.contains_key(id))
             || self.consumed.len() > 4096
             || self
                 .installed

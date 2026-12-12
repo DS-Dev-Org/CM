@@ -124,6 +124,7 @@ def verify_cli(cm, official, cm_version, upstream_version):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("cm", type=Path)
+    parser.add_argument("--fixtures", type=Path)
     reference = parser.add_mutually_exclusive_group(required=True)
     reference.add_argument("official", type=Path, nargs="?")
     reference.add_argument("--target")
@@ -133,6 +134,9 @@ def main():
     workspace = tomllib.loads((repository / "Cargo.toml").read_text(encoding="utf-8"))
     cm_version = workspace["workspace"]["package"]["version"]
     upstream_version = upstream["tag"].removeprefix("rust-v")
+    if args.fixtures:
+        from extensions import verify_extensions
+        verify_extensions(args.cm.resolve(), args.fixtures)
     if args.official:
         verify_cli(args.cm.resolve(), args.official.resolve(), cm_version, upstream_version)
         return

@@ -2,3 +2,5 @@
 0002-Resolve-the-Windows-CODEX_HOME-drive-path.patch
 0003-Handle-strict-config-for-CM-management-commands.patch
 0004-Refresh-the-upstream-Cargo-lock.patch
+0005-Connect-CM-extension-points.patch
+0006-Apply-CM-tool-policy-before-model-exposure.patch

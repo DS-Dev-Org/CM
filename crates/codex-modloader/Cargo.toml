@@ -7,3 +7,4 @@ description = "CM 的 mod 作者 SDK。This is not an official OpenAI project."
 
 [dependencies]
 cm-abi = { package = "codex-modloader-abi", path = "../codex-modloader-abi" }
+serde_json.workspace = true

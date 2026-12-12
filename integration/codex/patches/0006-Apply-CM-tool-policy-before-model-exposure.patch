@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM Integration <cm-integration@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 20:48:53 +0800
+Subject: [PATCH] Apply CM tool policy before model exposure
+
+
+diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
+index d6770359768815f0645bd27bdcc558d00a7e0b2b..1c45c50ab26135ba7f749b558622942fd29b83ea 100644
+--- a/codex-rs/core/src/tools/spec_plan.rs
++++ b/codex-rs/core/src/tools/spec_plan.rs
+@@ -396,6 +396,9 @@ pub(crate) fn finalize_tool_router(
+         .map_err(CodexErrorDetails::InvalidRequest)?;
+ 
+     hosted_specs.retain(|spec| registry.tool_policy.allows(&ToolName::plain(spec.name())));
++    for name in cm_codex::tools::disabled(registry.entries().map(|entry| entry.runtime.tool_name())) {
++        registry.remove(&name);
++    }
+     apply_direct_model_only_namespace_overrides(turn_context, &mut registry);
+     enforce_strict_3p_tools(turn_context, model_info, &mut registry);
+     let tool_mode = effective_tool_mode(turn_context, model_info);

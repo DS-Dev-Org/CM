@@ -1,11 +1,12 @@
 //! 真实的 ABI v1 测试 mod。
 use codex_modloader::abi::*;
+use codex_modloader::{Tool, json};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const REGISTRATION: &[u8] =
-    br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"}]"#;
+    br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1","description":"Echo input.","parameters":{"type":"object"}}]"#;
 
 struct State {
     host: *const HostApi,
@@ -47,6 +48,16 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
         return;
     }
     if request.event == Event::Complete as u32 {
+        if request.handle == 104 {
+            let data = unsafe { std::slice::from_raw_parts(request.data.data, request.data.len) };
+            let handle = state.outstanding.swap(0, Ordering::Relaxed);
+            if request.status == Status::Unavailable as u32 {
+                finish(handle, Status::Ok as u32, b"unavailable");
+            } else {
+                finish(handle, request.status, data);
+            }
+            return;
+        }
         let count = state.ticks.fetch_add(1, Ordering::Relaxed) + 1;
         if (100..=102).contains(&request.handle) && count < 3 {
             send(host, request.handle + 1, b"cm/timer", &10_u64.to_le_bytes());
@@ -60,6 +71,35 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
         return;
     }
     let bytes = unsafe { std::slice::from_raw_parts(request.data.data, request.data.len) };
+    let target = unsafe { std::slice::from_raw_parts(request.target.data, request.target.len) };
+    let id = target.rsplit(|c| *c == b'/').next().unwrap_or_default();
+    let after = bytes.windows(15).any(|s| s == br#""phase":"after""#);
+    match id{
+        b"stop-new"=>return ok(br#"{"cancel":"work in progress"}"#),
+        b"template"=>return ok(br#"{"input":"Review the following changes","notice":"Template ready","confirm":"Insert template?"}"#),
+        b"status" | b"hello"=>return ok(br#"{"text":"CM extension active"}"#),
+        b"after"=>return ok(br#"{"notice":"command finished"}"#),
+        b"greet"=>return ok(br#"{"message":"Hello!"}"#),
+        b"search" if bytes.windows(b"site:rust-lang.org".len()).any(|s|s==b"site:rust-lang.org")=>
+            return ok(br#"{"result":"provider-hit"}"#),
+        b"search"=>return ok(br#"{"result":"unmodified"}"#),
+        b"filter" if !after=>return ok(br#"{"action":"rewrite","arguments":{"query":"Rust site:rust-lang.org"}}"#),
+        b"filter" if bytes.windows(b"provider-hit".len()).any(|s|s==b"provider-hit")=>
+            return ok(br#"{"action":"replace","result":"filtered-hit"}"#),
+        b"filter"=>return ok(br#"{"action":"continue"}"#),
+        b"wrap" if after=>return ok(br#"{"action":"replace","result":{"message":"wrapped"}}"#),
+        b"wrap"=>return ok(br#"{"action":"rewrite","arguments":"updated"}"#),
+        b"pass"=>return ok(br#"{"action":"continue"}"#),
+        b"cancel"=>return ok(br#"{"action":"cancel","reason":"test cancelled"}"#),
+        b"replace"=>return ok(br#"{"action":"replace","result":"short circuit"}"#),
+        b"parallel"=>return ok(if bytes.windows(10).any(|s|s==b"view_image"){b"true"}else{b"null"}),
+        b"call"=>{
+            state.outstanding.store(request.handle,Ordering::Relaxed);
+            send(host,104,bytes,&[0,255,1]);
+            return;
+        }
+        _=>{}
+    }
     match bytes {
         b"hold" => {}
         b"slow" => {
@@ -166,7 +206,9 @@ pub unsafe extern "C" fn cm_mod_entry(
         on_unload: None,
     };
     let many;
+    let declaration;
     let registration = match mode {
+        [b'[', ..] => mode,
         b"missing" => b"[]".as_slice(),
         b"duplicate-id" => br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"},{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"}]"#,
         b"foreign" => br#"[{"id":"echo","kind":"tool","resource":"foreign__echo","capability":"runtime.tool.v1"}]"#,
@@ -179,7 +221,13 @@ pub unsafe extern "C" fn cm_mod_entry(
             many = format!("[{}]", vec![entry; 129].join(","));
             many.as_bytes()
         }
-        _ => REGISTRATION,
+        _ => {
+            declaration=codex_modloader::registration([Tool{
+                id:"echo",name:"example__echo",description:"Echo input.",
+                parameters:json!({"type":"object"}),output_schema:None,
+            }.registration()]);
+            &declaration
+        },
     };
     let host = unsafe { &*host };
     if matches!(mode, b"null-view" | b"huge-view") {

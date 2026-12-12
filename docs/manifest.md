@@ -43,7 +43,7 @@ release_notes = "Portable theme fixture"
 | `cm_api`、`codex` | Rust semver 版本范围字符串，各至多 128 字节。`cm_api` 必填，匹配当前 ABI 版本（1.0.0）。`codex` 可选，指定后要求宿主提供满足范围的上游版本。 |
 | `compat` | `abi_major` 对应 ABI 主版本，`abi_minor_min` 到 `abi_minor_max` 含两端。`host_api_min` 是宿主 API 最低版本。`required_capabilities` 最多 8 个互异的能力名，原生包至少列出一个。 |
 | `reload`、`reentrant` | 重载策略取 `automatic`（默认）或 `restart`，本阶段只读取声明。默认 `reentrant = false`，同一实例串行处理请求。只有实现能够安全并发回调时才设为 `true`。 |
-| `dependencies`、`conflicts` | 各至多 32 项。依赖含 `id`、版本范围 `version`，可设 `optional = true`。可选依赖存在时仍要满足版本范围。冲突列表写 mod ID。 |
+| `dependencies`、`conflicts` | 各至多 32 项。`[dependencies]` 的键为 mod ID，值为版本范围。也可使用含 `id`、`version` 的数组项，并设置 `optional = true`。可选依赖存在时仍要满足版本范围。冲突列表写 mod ID。 |
 | `provenance` | HTTPS 仓库地址最长 512 字节，修订号为 40 或 64 位小写十六进制。许可证和发布说明非空，分别最长 128 和 2048 字节。来源声明不证明签名或兼容性。 |
 
 ## 原生包与贡献
@@ -65,17 +65,19 @@ id = "echo"
 kind = "tool"
 resource = "example__echo"
 capability = "runtime.tool.v1"
+description = "Echo input."
+parameters = {type="object"}
 ```
 
-工具名采用 `<mod>__<名称>`，仅用小写 ASCII 字母、数字、下划线和短横线，含前缀最多 64 字节。注册时提交与清单一致的贡献，详见 [ABI 请求约定](abi.md#requests) 和[示例 mod](../tests/mods/example-tool/src/lib.rs)。
+工具名可以写成 `greet` 或 `<mod>__<名称>`，仅用小写 ASCII 字母、数字、下划线和短横线，含前缀最多 64 字节。注册时提交与清单一致的贡献，详见 [ABI 请求约定](abi.md#requests) 和[示例 mod](../tests/mods/example-tool/src/lib.rs)。
 
-支持排序的 `tool_around`、`tool_replacement` 和 `response_stream` 可指定 `order_before`、`order_after`，解析时也接受 `before`、`after`。每个列表至多 128 个互异的 `<mod>::<贡献 ID>`。当前 `priority` 只能是 0。计划会拒绝循环依赖和独占资源冲突。宿主实际支持的能力以绑定的身份为准。
+叠加和包装贡献的 `before`、`after` 列表可写 mod ID 或 `<mod>::<贡献 ID>`。每个列表最多 128 项，不得重复。`priority` 只能是 0。依赖环会阻止初始化。扩展点的环与独占争用按位置处理，见[排序与冲突](author-guide.md#排序与冲突)。
 
 ## 配置、状态和命令
 
 - `[config]` 使用 `schema_version = 1`，在 `schema` 与 `defaults` 中分别提供配置约束和默认值。合并设置后验证完整配置。
 - `[state]` 的 `owner` 与 mod ID 一致，`schema` 为标识符，`version` 为正整数，`preserve` 为布尔值。声明 `state.files.v1` 能力时必须声明状态。
-- CLI 或 TUI 命令贡献还需 `[commands]` 的 `version = 1` 和匹配的 `entries`，最多 32 项。每项使用唯一 ID 和非零、互异的路由，字段见 schema 的 `Declaration`。
+- format 4 直接在命令贡献中写 `description`。兼容的 `[commands]` 表使用 `version = 1` 和最多 32 个匹配的 `entries`。每项使用唯一 ID 和非零、互异的路由，字段见 schema 的 `Declaration`。
 
 ## 归档边界
 

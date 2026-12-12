@@ -163,6 +163,31 @@ unsafe extern "C" fn request(context: *mut c_void, raw: *const Request) {
                 (Duration::from_millis(ms), Status::Ok, Vec::new())
             }
         }
+        (Ok(Event::Service), Some(name), Some(bytes)) => {
+            let name = std::str::from_utf8(name).unwrap_or_default();
+            if let Some((provider, target)) = instance.services.get(name)
+                && let Some(provider) = provider.upgrade()
+            {
+                let target = target.clone();
+                instance.respond(request.handle, async move {
+                    match provider.submit(
+                        None,
+                        Event::Service,
+                        target,
+                        bytes,
+                        Duration::from_secs(30),
+                    ) {
+                        Ok(request) => match request.await {
+                            Ok(data) => (Status::Ok, data),
+                            Err(_) => (Status::Failed, vec![]),
+                        },
+                        Err(_) => (Status::Unavailable, vec![]),
+                    }
+                });
+                return;
+            }
+            (Duration::ZERO, Status::Unavailable, vec![])
+        }
         _ => (Duration::ZERO, Status::InvalidArgument, Vec::new()),
     };
     instance.schedule(request.handle, delay, status, result);
@@ -175,7 +200,10 @@ fn verify_registration(expected: &[Contribution], actual: Vec<Contribution>) -> 
     let mut differences = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for item in &actual {
-        if !seen.insert(&item.id) || !expected.contains(item) {
+        if !seen.insert(&item.id)
+            || item.capability != crate::ext::point(&item.kind).capability
+            || !expected.contains(item)
+        {
             differences.push(format!(
                 "unexpected or duplicate {:?} ({:?})",
                 item.id, item.resource
@@ -199,13 +227,14 @@ pub(super) fn initialize(
     config: &[u8],
     state_dir: Option<&Path>,
     lease: Option<Arc<state::Guard>>,
+    services: super::worker::Services,
 ) -> Result<Arc<Instance>, LoadError> {
     let manifest = &candidate.manifest;
     let id = &manifest.id;
     let entry = candidate
         .entry(home)
         .map_err(|msg| LoadError::input("native_load", id, &msg))?;
-    let instance = Instance::new(&manifest.contributions, manifest.reentrant, lease);
+    let instance = Instance::new(&manifest.contributions, manifest.reentrant, lease, services);
     let host = Box::leak(Box::new(HostApi {
         abi_major: cm_abi::ABI_MAJOR,
         abi_minor: cm_abi::ABI_MINOR,
