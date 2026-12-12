@@ -13,6 +13,7 @@ pub use cm_cli::ManagementCommand;
 
 pub mod commands;
 pub mod extension;
+pub mod model_io;
 pub mod tools;
 
 pub fn binary_name() -> &'static str {

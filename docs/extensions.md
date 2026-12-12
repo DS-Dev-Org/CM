@@ -23,17 +23,22 @@
 | `service` | `service` | `service` | Service | Request | Exclusive | Service | 1.0 | Stable |
 | `lifecycle` | `runtime.lifecycle.v1` | `lifecycle` | Service | Instance | Stack | Owned | 1.0 | Stable |
 | `context.section` | `runtime.context_section.v1` | `context_section` | Service | Turn | Stack | Owned | 1.0 | Stable |
-| `sampling.budget` | `core.turn_sampling_budget.v1` | `sampling_budget` | Service | Turn | Exclusive | Fixed | 1.0 | Experimental |
+| `input.submit` | `input.submit` | `input_rewrite` | Service | Request | Stack | Fixed | 1.0 | Stable |
+| `input.edit` | `input.edit` | `input_edit` | Service | Request | Stack | Key | 1.0 | Stable |
+| `model.request` | `model.request` | `model_request` | Service | Turn | Stack | Fixed | 1.0 | Stable |
+| `content.rewrite` | `content.rewrite` | `content_rewrite` | Service | Request | Stack | Message | 1.0 | Stable |
+| `display.rewrite` | `display.rewrite` | `display_rewrite` | Service | Request | Stack | Message | 1.0 | Stable |
 | `response.stream` | `core.response_stream_observe.v1` | `response_stream` | Service | Turn | Chain | Fixed | 1.0 | Experimental |
 | `output.limit` | `core.exec_output_limit.v1` | `output_limit` | Service | Request | Stack | Fixed | 1.0 | Experimental |
 
 ## 内置模块
 
-| 模块 | 操作 | 生效时间 |
-| --- | --- | --- |
-| `commands` | disable, replace, wrap | 立即 |
-| `tools` | disable, replace, wrap | 立即 |
-| `tool.schedule` | replace | 立即 |
-| `updates` | disable | 下次启动 |
-| `banner` | disable | 下次启动 |
-| `telemetry` | disable | 下次启动 |
+| 模块 | 说明 | 操作 | 生效时间 |
+| --- | --- | --- | --- |
+| `commands` | 命令 | disable, replace, wrap | 立即 |
+| `tools` | 工具 | disable, replace, wrap | 立即 |
+| `tool.schedule` | 工具调度 | replace | 立即 |
+| `model.request` | 发给模型的请求（系统指令、模型与推理参数） | wrap | 立即 |
+| `updates` | 更新检查 | disable | 下次启动 |
+| `banner` | 启动提示 | disable | 下次启动 |
+| `telemetry` | 遥测 | disable | 下次启动 |

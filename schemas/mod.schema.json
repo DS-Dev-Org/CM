@@ -164,6 +164,16 @@
         },
         "resource": {
           "type": "string"
+        },
+        "stream": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StreamMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -279,7 +289,11 @@
         "lifecycle",
         "tool",
         "context_section",
-        "sampling_budget",
+        "input_rewrite",
+        "input_edit",
+        "model_request",
+        "content_rewrite",
+        "display_rewrite",
         "tool_schedule",
         "tool_disable",
         "command_hide",
@@ -411,6 +425,13 @@
         "preserve"
       ],
       "type": "object"
+    },
+    "StreamMode": {
+      "enum": [
+        "original-then-replace",
+        "placeholder"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

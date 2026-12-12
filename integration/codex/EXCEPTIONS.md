@@ -21,3 +21,14 @@ Cargo 生成的 `codex-rs/Cargo.lock` 可以用 `*` 登记指定补丁中的整�
 | 0005-Connect-CM-extension-points.patch | codex-rs/tui/src/chatwidget/slash_dispatch.rs | 1434 | 为队列穷尽匹配补齐扩展命令分支 |
 | 0005-Connect-CM-extension-points.patch | codex-rs/tui/src/slash_command.rs | 91 | 在 SlashCommand 枚举中承载运行时名称并排除静态枚举 |
 | 0005-Connect-CM-extension-points.patch | codex-rs/tui/src/slash_command.rs | 174 | 从扩展命令变体读取注册的名称 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/Cargo.lock | * | 由 Cargo 记录集成层使用的历史、协议、按键和序列化依赖 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/core/src/session/turn.rs | 3259 | 将包装后的模型配置传给已有模型客户端 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/core/src/session/turn.rs | 3262 | 将本次采样的推理配置传给已有模型客户端 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/core/src/session/turn.rs | 3514 | 在完整条目到达时结束该条目的异步分批投递 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/core/src/session/turn.rs | 3947 | 仅向当前条目的观察者投递文本增量 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/history/src/lib.rs | 81 | 给仅供历史使用的元数据添加可选的改写记录，兼容旧会话 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/tui/src/chatwidget/streaming.rs | 692 | 异步显示结果返回前为无增量的条目创建可替换的单元格 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/tui/src/chatwidget/streaming.rs | 718 | 保留等待替换的条目身份，避免重复追加回复 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/tui/src/history_cell/messages.rs | 610 | 转录单元格保存只用于显示的另一版本 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/tui/src/history_cell/messages.rs | 665 | 普通单元格默认没有其他版本 |
+| 0007-Connect-CM-model-IO-layers.patch | codex-rs/tui/src/history_cell/messages.rs | 678 | 切换转录视图的文本版本并保留条目标识和渲染上下文 |

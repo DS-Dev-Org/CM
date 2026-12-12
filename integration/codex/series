@@ -4,3 +4,4 @@
 0004-Refresh-the-upstream-Cargo-lock.patch
 0005-Connect-CM-extension-points.patch
 0006-Apply-CM-tool-policy-before-model-exposure.patch
+0007-Connect-CM-model-IO-layers.patch

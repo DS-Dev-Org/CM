@@ -10,6 +10,7 @@ pub enum Timing {
     Restart,
 }
 pub struct Module {
+    pub description: &'static str,
     pub id: &'static str,
     pub operations: &'static [&'static str],
     pub timing: Timing,
@@ -17,31 +18,43 @@ pub struct Module {
 pub const MODULES: &[Module] = &[
     Module {
         id: "commands",
+        description: "命令",
         operations: &["disable", "replace", "wrap"],
         timing: Timing::Immediate,
     },
     Module {
         id: "tools",
+        description: "工具",
         operations: &["disable", "replace", "wrap"],
         timing: Timing::Immediate,
     },
     Module {
         id: "tool.schedule",
+        description: "工具调度",
         operations: &["replace"],
         timing: Timing::Immediate,
     },
     Module {
+        id: "model.request",
+        description: "发给模型的请求（系统指令、模型与推理参数）",
+        operations: &["wrap"],
+        timing: Timing::Immediate,
+    },
+    Module {
         id: "updates",
+        description: "更新检查",
         operations: &["disable"],
         timing: Timing::Restart,
     },
     Module {
         id: "banner",
+        description: "启动提示",
         operations: &["disable"],
         timing: Timing::Restart,
     },
     Module {
         id: "telemetry",
+        description: "遥测",
         operations: &["disable"],
         timing: Timing::Restart,
     },

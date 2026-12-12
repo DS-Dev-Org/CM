@@ -10,7 +10,11 @@ publish = false
 anyhow = "1"
 clap = { version = "4", features = ["string"] }
 serde_json = { version = "1", features = ["raw_value"] }
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+crossterm = "0.29"
+codex-history = { path = "../../target/upstream/codex/codex-rs/history" }
+codex-protocol = { path = "../../target/upstream/codex/codex-rs/protocol" }
 codex-tools = { path = "../../target/upstream/codex/codex-rs/tools" }
 cm-cli = { path = "../cm-cli" }
 codex-extension-api = { path = "../../target/upstream/codex/codex-rs/ext/extension-api" }

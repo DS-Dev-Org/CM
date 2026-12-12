@@ -1,4 +1,5 @@
 //! 真实的 ABI v1 测试 mod。
+mod translation;
 use codex_modloader::abi::*;
 use codex_modloader::{Tool, json};
 use std::ffi::c_void;
@@ -73,6 +74,9 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
     let bytes = unsafe { std::slice::from_raw_parts(request.data.data, request.data.len) };
     let target = unsafe { std::slice::from_raw_parts(request.target.data, request.target.len) };
     let id = target.rsplit(|c| *c == b'/').next().unwrap_or_default();
+    if let Some(value) = translation::handle(id, bytes) {
+        return ok(value.to_string().as_bytes());
+    }
     let after = bytes.windows(15).any(|s| s == br#""phase":"after""#);
     match id{
         b"stop-new"=>return ok(br#"{"cancel":"work in progress"}"#),

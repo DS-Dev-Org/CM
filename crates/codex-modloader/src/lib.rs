@@ -3,7 +3,7 @@
 pub use cm_abi as abi;
 pub use cm_abi::{MAX_CONTRIBUTION_NAME_BYTES, MAX_RESOURCE_BYTES};
 
-pub use serde_json::{Value, json};
+pub use serde_json::{Value, from_slice, json};
 
 /// 构造 cm/register 数组的一项。与 mod.toml 使用同一份模型可见元数据。
 pub struct Tool<'a> {

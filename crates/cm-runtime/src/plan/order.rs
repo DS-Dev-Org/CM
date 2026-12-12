@@ -182,11 +182,7 @@ pub(super) fn resolve(
             }
             let chosen = matches!(
                 id,
-                "command.replace"
-                    | "tool.replace"
-                    | "tool.schedule"
-                    | "sampling.budget"
-                    | "command.rename"
+                "command.replace" | "tool.replace" | "tool.schedule" | "command.rename"
             )
             .then(|| {
                 selection

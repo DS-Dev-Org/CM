@@ -121,7 +121,11 @@ pub enum Kind {
     Lifecycle,
     Tool,
     ContextSection,
-    SamplingBudget,
+    InputRewrite,
+    InputEdit,
+    ModelRequest,
+    ContentRewrite,
+    DisplayRewrite,
     ToolSchedule,
     ToolDisable,
     CommandHide,
@@ -197,6 +201,8 @@ pub struct Contribution {
     pub parameters: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<crate::ext::display::StreamMode>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
