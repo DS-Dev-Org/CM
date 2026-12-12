@@ -3,7 +3,9 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
+import unicodedata
 from extensions import check_tui, model_server, setup
 
 
@@ -114,6 +116,59 @@ def submit(master, pump, text):
     os.write(master, b"\r")
 
 
+# 转录视图只发送相对上一帧变化的字符。保留坐标未被重写的单元格。
+def transcript_frame(buf):
+    grid = [[" "] * 164 for _ in range(48)]
+    row = col = 0
+    for token in re.findall(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\].*?(?:\x07|\x1b\\)|.",
+                            buf.decode(errors="ignore"), re.DOTALL):
+        if token.startswith("\x1b["):
+            args = token[2:-1].split(";")
+            first = int(args[0]) if args[0].isdigit() else 0
+            count = first or 1
+            match token[-1]:
+                case "H" | "f":
+                    row = count - 1
+                    col = int(args[1] or 1) - 1 if len(args) > 1 else 0
+                case "G": col = count - 1
+                case "d": row = count - 1
+                case "A": row -= count
+                case "B": row += count
+                case "C": col += count
+                case "D": col -= count
+                case "K" | "X" | "J":
+                    start = 0 if first in (1, 2) else col
+                    stop = col + 1 if first == 1 else 164
+                    if token[-1] == "X":
+                        start, stop = col, min(164, col + count)
+                    grid[row][start:stop] = [" "] * (stop - start)
+                    if token[-1] == "J":
+                        for idx in range(48):
+                            if first == 2 or (idx < row if first == 1 else idx > row):
+                                grid[idx] = [" "] * 164
+        elif token == "\r":
+            col = 0
+        elif token == "\n":
+            row += 1
+        elif token.isprintable() and not unicodedata.combining(token):
+            grid[row][col] = token
+            col += 1
+            if unicodedata.east_asian_width(token) in ("W", "F") and col < 164:
+                grid[row][col] = ""
+                col += 1
+        row, col = min(47, max(0, row)), min(163, max(0, col))
+    return "\n".join("".join(line).rstrip() for line in grid).strip()
+
+
+def check_transcript_redraw():
+    # 上一行的 rewrite 与下一帧的 answer 在同一列有 w，终端会直接跳过它。
+    start = b"\x1b[4;3H[display.rewrite]"
+    update = b"\x1b[4;3HEnglish ans\x1b[4;15Her\x1b[K"
+    assert transcript_frame(start + update) == "English answer"
+    assert "English answer" not in transcript_frame(update)
+    assert transcript_frame(start + update + b"\x1b[4;3H\x1b[2K") == ""
+
+
 def translation(master, pump, display, buf):
     os.write(master, b"draft")
     pump(3, "draft")
@@ -134,14 +189,17 @@ def translation(master, pump, display, buf):
     pump(0.7)
     buf.clear()
     os.write(master, b"\x14")
-    pump(5, "中文回复")
-    pump(3, "你好世界")
-    buf.clear()
+    pump(5, "中文回复", transcript_frame)
+    pump(3, "你好世界", transcript_frame)
     os.write(master, b"o")
-    pump(5, "Englishanswer")
-    buf.clear()
+    pump(5, "English answer", transcript_frame)
+    pump(3, "Hello world", transcript_frame)
     os.write(master, b"o")
-    pump(5, "中文回复")
+    pump(5, "中文回复", transcript_frame)
+    pump(0.25)
+    if "English answer" in transcript_frame(buf):
+        raise AssertionError("切回后仍显示英文原文")
+    buf.clear()
     os.write(master, b"\x1b")
     pump(0.8)
     submit(master, pump, "Follow up")
@@ -184,8 +242,16 @@ def check_budget(binary, fixtures):
 
 
 def verify_model_io(binary, fixtures):
-    check_resume(binary, fixtures)
-    check_tools(binary, fixtures)
+    check_transcript_redraw()
+    cases = [check_resume, check_tools]
     if os.name == "posix":
-        check_translation(binary, fixtures)
-        check_budget(binary, fixtures)
+        cases.extend([check_translation, check_budget])
+    failures = []
+    for case in cases:
+        try:
+            case(binary, fixtures)
+        except Exception as error:
+            error.add_note(case.__name__)
+            failures.append(error)
+    if failures:
+        raise ExceptionGroup("CM 模型输入与输出验收失败", failures)

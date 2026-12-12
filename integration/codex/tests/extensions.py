@@ -116,7 +116,7 @@ def check_tui(binary, cwd, env, banner=False, scenario=None):
         text = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", bytes(buf))
         return b"".join(text.split()).decode(errors="replace")
 
-    def pump(seconds, expected=None):
+    def pump(seconds, expected=None, frame=None):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if select.select([master], [], [], 0.05)[0]:
@@ -124,12 +124,13 @@ def check_tui(binary, cwd, env, banner=False, scenario=None):
                 for query in list(probes):
                     if query in buf:
                         os.write(master, probes.pop(query))
-            if expected and expected in display():
+            if expected and expected in (frame(buf) if frame else display()):
                 return
             if proc.poll() is not None:
                 break
         if expected or proc.poll() is not None:
-            raise AssertionError(f"等待 {expected!r} 失败 {display()[-1700:]}")
+            observed = frame(buf) if frame else display()
+            raise AssertionError(f"等待 {expected!r} 失败 {observed[-1700:]}")
 
     def type_command(command, label=None):
         buf.clear()
