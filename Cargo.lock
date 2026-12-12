@@ -172,11 +172,13 @@ dependencies = [
  "libc",
  "libloading",
  "object",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
  "sha2",
  "toml",
+ "windows-sys",
  "zip",
 ]
 

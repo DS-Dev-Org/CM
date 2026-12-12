@@ -18,6 +18,7 @@ use serde::Serialize;
 pub mod commands;
 pub mod config;
 mod diagnostics;
+mod fs;
 pub mod host;
 pub mod index;
 mod loader;
@@ -26,6 +27,9 @@ pub mod plan;
 pub mod state;
 pub mod store;
 mod trust;
+
+#[cfg(feature = "fault-injection")]
+pub use fs::fault::fail_before_rename;
 
 pub use host::package;
 pub use plan as runtime_plan;

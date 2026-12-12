@@ -287,12 +287,10 @@ fn names(directory: &Directory) -> Result<BTreeSet<String>> {
         .check()
         .map_err(|_| failure("input_drift", "state directory changed"))?;
     let mut result = BTreeSet::new();
-    #[cfg(not(windows))]
-    let path = PathBuf::from(format!("/proc/self/fd/{}", directory.file.as_raw_fd()));
-    #[cfg(windows)]
-    let path = directory.file.path().to_path_buf();
-    for entry in fs::read_dir(path).map_err(io)? {
-        let name = entry.map_err(io)?.file_name();
+    for name in
+        crate::fs::entries(&directory.file).map_err(|error| io(std::io::Error::other(error)))?
+    {
+        let name = name.map_err(|error| io(std::io::Error::other(error)))?;
         let name = name
             .to_str()
             .ok_or_else(|| failure("state_ownership", "non-UTF8 state path"))?;

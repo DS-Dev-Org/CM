@@ -18,17 +18,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::loader;
+use super as fs;
 
 pub(crate) struct Directory {
-    pub file: loader::Handle,
+    pub file: fs::Handle,
     pub path: PathBuf,
 }
 
 impl Directory {
     #[cfg(windows)]
     pub(crate) fn snapshots() -> Result<Self, String> {
-        let file = loader::Handle::snapshot_root()?;
+        let file = fs::Handle::snapshot_root()?;
         let path = file.path().to_owned();
         Ok(Self { file, path })
     }
@@ -40,11 +40,11 @@ impl Directory {
         command: &mut std::process::Command,
     ) -> Result<std::process::ExitStatus, String> {
         let stage = self.staging(name)?;
-        let expected = loader::identity(&stage.file)?;
+        let expected = fs::identity(&stage.file)?;
         let path = stage.path.clone();
         drop(stage);
         let stage = Self::open(&path)?;
-        if loader::identity(&stage.file)? != expected {
+        if fs::identity(&stage.file)? != expected {
             return Err("snapshot staging identity changed before launch".into());
         }
         let status = command.env("CM_WINDOWS_SNAPSHOT_ROOT", &path).status();
@@ -71,7 +71,7 @@ impl Directory {
 
     #[cfg(windows)]
     pub(crate) fn create_home(path: &Path) -> Result<Self, String> {
-        let parent = loader::open_directory(path.parent().ok_or("missing home parent")?)?;
+        let parent = fs::open_directory(path.parent().ok_or("missing home parent")?)?;
         let file = parent.create_home(path.file_name().ok_or("missing home name")?)?;
         let result = Self {
             file,
@@ -88,68 +88,21 @@ impl Directory {
         &self,
         temporary: &str,
         target: &str,
-        expected: Option<loader::Identity>,
+        expected: Option<fs::Identity>,
     ) -> Result<(), String> {
-        self.check()?;
-        if let Some(expected) = expected {
-            self.file
-                .replace(OsStr::new(temporary), OsStr::new(target), expected)?;
-            self.file
-                .sync_private_directory()
-                .and_then(|()| self.check())
-                .map_err(|error| format!("committed: namespace replacement completed; {error}"))
-        } else if self.publish(temporary, target)? {
+        if atomic_publish(self, temporary, target, expected)? {
             Ok(())
         } else {
             Err("active descriptor appeared before publication".into())
         }
     }
 
-    #[cfg(not(windows))]
     pub(crate) fn publish(&self, temporary: &str, target: &str) -> Result<bool, String> {
-        self.check()?;
-        let source = CString::new(temporary).map_err(|e| e.to_string())?;
-        let target = CString::new(target).map_err(|e| e.to_string())?;
-        if unsafe {
-            libc::renameat2(
-                self.file.as_raw_fd(),
-                source.as_ptr(),
-                self.file.as_raw_fd(),
-                target.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        } == 0
-        {
-            self.file.sync_all().map_err(|e| e.to_string())?;
-            return Ok(true);
-        }
-        let error = std::io::Error::last_os_error();
-        if error.kind() == std::io::ErrorKind::AlreadyExists {
-            Ok(false)
-        } else {
-            Err(error.to_string())
-        }
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn publish(&self, temporary: &str, target: &str) -> Result<bool, String> {
-        self.check()?;
-        let published = self
-            .file
-            .publish(OsStr::new(temporary), OsStr::new(target))?;
-        if published {
-            self.file
-                .sync_private_directory()
-                .and_then(|()| self.check())
-                .map_err(|error| format!("committed: namespace publication completed; {error}"))?;
-        } else {
-            self.check()?;
-        }
-        Ok(published)
+        atomic_publish(self, temporary, target, None)
     }
 
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        let file = loader::open_directory(path)?;
+        let file = fs::open_directory(path)?;
         #[cfg(not(windows))]
         {
             let metadata = file.metadata().map_err(|e| e.to_string())?;
@@ -168,7 +121,7 @@ impl Directory {
     }
 
     pub(crate) fn check(&self) -> Result<(), String> {
-        let current = loader::open_directory(&self.path)?;
+        let current = fs::open_directory(&self.path)?;
         #[cfg(not(windows))]
         {
             let old = self.file.metadata().map_err(|e| e.to_string())?;
@@ -208,7 +161,7 @@ impl Directory {
         {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        let file = loader::open_at(&self.file, OsStr::new(name), true)?;
+        let file = fs::open_at(&self.file, OsStr::new(name), true)?;
         let result = Self {
             file,
             path: self.path.join(name),
@@ -257,7 +210,7 @@ impl Directory {
 
     #[cfg(windows)]
     // The caller must flush, revalidate, and discard its staging tree on failure.
-    pub(crate) fn create_output(&self, name: &str) -> Result<loader::Handle, String> {
+    pub(crate) fn create_output(&self, name: &str) -> Result<fs::Handle, String> {
         self.check()?;
         self.file.create_output(OsStr::new(name))
     }
@@ -269,7 +222,7 @@ impl Directory {
     }
 
     #[cfg(not(windows))]
-    pub(crate) fn writer_file(&self, create: bool) -> Result<loader::Handle, String> {
+    pub(crate) fn writer_file(&self, create: bool) -> Result<fs::Handle, String> {
         let fd = unsafe {
             libc::openat(
                 self.file.as_raw_fd(),
@@ -298,9 +251,9 @@ impl Directory {
     }
 
     #[cfg(windows)]
-    pub(crate) fn writer_file(&self, create: bool) -> Result<loader::Handle, String> {
+    pub(crate) fn writer_file(&self, create: bool) -> Result<fs::Handle, String> {
         self.check()?;
-        loader::open_lock(&self.file, OsStr::new(".cm-write.lock"), create)
+        fs::open_lock(&self.file, OsStr::new(".cm-write.lock"), create)
             .map_err(|error| error.to_string())
     }
 
@@ -308,7 +261,7 @@ impl Directory {
     pub(crate) fn remove(
         &self,
         name: &OsStr,
-        expected: loader::Identity,
+        expected: fs::Identity,
         directory: bool,
     ) -> Result<(), String> {
         self.check()?;
@@ -320,27 +273,49 @@ impl Directory {
     }
 }
 
+pub(crate) fn atomic_publish(
+    directory: &Directory,
+    temporary: &str,
+    target: &str,
+    expected: Option<fs::Identity>,
+) -> Result<bool, String> {
+    directory.check()?;
+    fs::fault::before_rename()?;
+    let source = OsStr::new(temporary);
+    let target = OsStr::new(target);
+    #[cfg(not(windows))]
+    let published = fs::sys::rename(&directory.file, source, target, expected)?;
+    #[cfg(windows)]
+    let published = directory.file.rename(source, target, expected)?;
+    if published {
+        directory
+            .sync()
+            .and_then(|()| directory.check())
+            .map_err(|error| format!("committed: namespace publication completed; {error}"))?;
+    } else {
+        directory.check()?;
+    }
+    Ok(published)
+}
+
 /// Removes only this operation's private, never-published staging tree.
 #[cfg(not(windows))]
 pub(crate) fn discard(
     parent: &Directory,
     name: &str,
-    expected: loader::Identity,
+    expected: fs::Identity,
 ) -> Result<(), String> {
     let c_name = CString::new(name).map_err(|e| e.to_string())?;
-    let file = loader::open_at(&parent.file, OsStr::new(name), true)?;
-    if loader::identity(&file)? != expected {
+    let file = fs::open_at(&parent.file, OsStr::new(name), true)?;
+    if fs::identity(&file)? != expected {
         return Err("staging directory identity changed".into());
     }
-    for entry in std::fs::read_dir(format!("/proc/self/fd/{}", file.as_raw_fd()))
-        .map_err(|e| e.to_string())?
-    {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let entry_name = entry.file_name();
-        let directory = loader::open_at(&file, &entry_name, true);
+    for entry in fs::entries(&file)? {
+        let entry_name = entry?;
+        let directory = fs::open_at(&file, &entry_name, true);
         let leaf = CString::new(entry_name.as_bytes()).map_err(|e| e.to_string())?;
         if let Ok(directory) = directory {
-            let expected = loader::identity(&directory)?;
+            let expected = fs::identity(&directory)?;
             let child = Directory {
                 file: file.try_clone().map_err(|e| e.to_string())?,
                 path: parent.path.join(name),
@@ -354,7 +329,7 @@ pub(crate) fn discard(
             return Err(std::io::Error::last_os_error().to_string());
         }
     }
-    if loader::identity(&loader::open_at(&parent.file, OsStr::new(name), true)?)? != expected {
+    if fs::identity(&fs::open_at(&parent.file, OsStr::new(name), true)?)? != expected {
         return Err("staging directory identity changed".into());
     }
     if unsafe { libc::unlinkat(parent.file.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR) } != 0
@@ -368,11 +343,11 @@ pub(crate) fn discard(
 pub(crate) fn discard(
     parent: &Directory,
     name: &str,
-    expected: loader::Identity,
+    expected: fs::Identity,
 ) -> Result<(), String> {
     parent.check()?;
-    let file = loader::open_at(&parent.file, OsStr::new(name), true)?;
-    if loader::identity(&file)? != expected {
+    let file = fs::open_at(&parent.file, OsStr::new(name), true)?;
+    if fs::identity(&file)? != expected {
         return Err("staging directory identity changed".into());
     }
     let stage = Directory {
@@ -380,15 +355,11 @@ pub(crate) fn discard(
         path: parent.path.join(name),
     };
     stage.check()?;
-    let names = std::fs::read_dir(&stage.path)
-        .map_err(|e| e.to_string())?
-        .map(|entry| entry.map(|entry| entry.file_name()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+    let names = fs::entries(&stage.file)?.collect::<Result<Vec<_>, _>>()?;
     for name in names {
-        if let Ok(file) = loader::open_at(&stage.file, &name, true) {
+        if let Ok(file) = fs::open_at(&stage.file, &name, true) {
             file.check_private()?;
-            let expected = loader::identity(&file)?;
+            let expected = fs::identity(&file)?;
             drop(file);
             discard(
                 &stage,
@@ -396,9 +367,9 @@ pub(crate) fn discard(
                 expected,
             )?;
         } else {
-            let file = loader::open_at(&stage.file, &name, false)?;
+            let file = fs::open_at(&stage.file, &name, false)?;
             file.check_private()?;
-            let expected = loader::identity(&file)?;
+            let expected = fs::identity(&file)?;
             drop(file);
             stage.remove(&name, expected, false)?;
         }
@@ -415,7 +386,7 @@ mod tests {
 
     #[test]
     fn staging_cleanup_preserves_a_replacement_directory() {
-        let path = std::env::temp_dir().join(super::super::temporary("directory-test"));
+        let path = std::env::temp_dir().join(crate::profile::temporary("directory-test"));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&path)
@@ -427,13 +398,13 @@ mod tests {
             .unwrap()
             .create_file("value", b"owned")
             .unwrap();
-        let original = loader::identity(&stage.file).unwrap();
+        let original = fs::identity(&stage.file).unwrap();
         assert!(root.staging("stage").is_err());
         drop(stage);
         std::fs::rename(path.join("stage"), path.join("saved")).unwrap();
         let replacement = root.staging("stage").unwrap();
         replacement.create_file("value", b"keep").unwrap();
-        let replaced = loader::identity(&replacement.file).unwrap();
+        let replaced = fs::identity(&replacement.file).unwrap();
         drop(replacement);
         assert_ne!(original, replaced);
         assert!(discard(&root, "stage", original).is_err());
@@ -448,4 +419,49 @@ mod tests {
         drop(root);
         std::fs::remove_dir(path).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn atomic_publication_keeps_existing_targets_and_checks_replacements() {
+    let scratch = cm_test_support::TempHome::new().unwrap();
+    let path = scratch.path().join("publication");
+    #[cfg(windows)]
+    let directory = Directory::create_home(&path).unwrap();
+    #[cfg(not(windows))]
+    let directory = {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        Directory::open(&path).unwrap()
+    };
+    directory.create_file("staging", b"new").unwrap();
+    directory.create_file("live", b"old").unwrap();
+    directory.create_file("first", b"one").unwrap();
+    directory.create_file("second", b"two").unwrap();
+    fs::fault::fail_before_rename(std::num::NonZeroUsize::new(2).unwrap(), || {
+        assert!(directory.publish("first", "committed").unwrap());
+        assert!(
+            directory
+                .publish("second", "not-committed")
+                .unwrap_err()
+                .contains("injected pre-rename")
+        );
+    });
+    assert_eq!(std::fs::read(path.join("committed")).unwrap(), b"one");
+    assert_eq!(std::fs::read(path.join("second")).unwrap(), b"two");
+    assert!(!path.join("not-committed").exists());
+    let live = path.join("live");
+    let previous =
+        fs::identity(&fs::open_at(&directory.file, OsStr::new("live"), false).unwrap()).unwrap();
+    let staged =
+        fs::identity(&fs::open_at(&directory.file, OsStr::new("staging"), false).unwrap()).unwrap();
+    assert!(!atomic_publish(&directory, "staging", "live", None).unwrap());
+    assert!(atomic_publish(&directory, "staging", "live", Some(staged)).is_err());
+    assert_eq!(std::fs::read(&live).unwrap(), b"old");
+    assert!(atomic_publish(&directory, "staging", "live", Some(previous)).unwrap());
+    assert_eq!(std::fs::read(&live).unwrap(), b"new");
+    assert!(!path.join("staging").exists());
 }

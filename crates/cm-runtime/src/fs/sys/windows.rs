@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::ffi::{OsStr, c_void};
 use std::fs::File;
 use std::io;
 use std::io::Read;
@@ -20,7 +20,47 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
+};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_NAME, HANDLE, RtlNtStatusToDosError};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
 use super::Information;
+
+pub(crate) fn entries(
+    file: &Handle,
+) -> Result<impl Iterator<Item = Result<OsString, String>>, String> {
+    let entries = std::fs::read_dir(file.path()).map_err(|error| error.to_string())?;
+    Ok(entries.map(|entry| {
+        entry
+            .map(|entry| entry.file_name())
+            .map_err(|e| e.to_string())
+    }))
+}
+
+pub(crate) fn entry_is_dir(file: &Handle, name: &OsStr) -> Result<bool, String> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    if Path::new(name).file_name() != Some(name) {
+        return Err("expected a single file name".into());
+    }
+    let metadata = std::fs::symlink_metadata(file.path().join(name)).map_err(|e| e.to_string())?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("links and special files are forbidden".into());
+    }
+    Ok(metadata.is_dir())
+}
+
+pub(crate) fn try_lock(file: &Handle, exclusive: bool) -> io::Result<()> {
+    file.check_private().map_err(io::Error::other)?;
+    if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    }
+    .map_err(Into::into)
+}
 
 #[repr(C)]
 struct NativeInformation {
@@ -34,7 +74,7 @@ struct NativeInformation {
 }
 
 unsafe extern "C" {
-    fn cm_windows_snapshot_root() -> *mut std::ffi::c_void;
+    fn cm_windows_snapshot_root() -> *mut c_void;
     fn cm_windows_directory_open(path: *const u16) -> *mut std::ffi::c_void;
     fn cm_windows_child_open(
         parent: *const std::ffi::c_void,
@@ -243,7 +283,7 @@ impl Handle {
         }
     }
 
-    fn rename(
+    pub(crate) fn rename(
         &self,
         source: &OsStr,
         target: &OsStr,
@@ -433,4 +473,51 @@ pub(crate) fn information(file: &Handle) -> Result<Information, String> {
         links: u64::from(info.links),
         attributes: info.attributes,
     })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cm_windows_rename_handle(
+    handle: HANDLE,
+    name: *const u16,
+    length: usize,
+    replace: i32,
+) -> u32 {
+    const MAX_NAME: usize = 255;
+    const HEADER: usize = std::mem::size_of::<FILE_RENAME_INFORMATION>();
+    if !(1..=MAX_NAME).contains(&length) {
+        return ERROR_INVALID_NAME;
+    }
+    #[repr(C)]
+    union Buffer {
+        info: FILE_RENAME_INFORMATION,
+        bytes: [u8; HEADER + MAX_NAME * std::mem::size_of::<u16>()],
+    }
+    let mut buffer = Buffer {
+        bytes: [0; HEADER + MAX_NAME * std::mem::size_of::<u16>()],
+    };
+    let info = std::ptr::from_mut(&mut buffer).cast::<FILE_RENAME_INFORMATION>();
+    let name_bytes = length * std::mem::size_of::<u16>();
+    let mut status = IO_STATUS_BLOCK::default();
+    // C 持有已验证的句柄并提供单个 UTF-16 文件名。空 RootDirectory 使重命名留在原父目录。
+    let result = unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace != 0;
+        (*info).FileNameLength = name_bytes as u32;
+        let target = info
+            .cast::<u8>()
+            .add(std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName))
+            .cast();
+        std::ptr::copy_nonoverlapping(name, target, length);
+        NtSetInformationFile(
+            handle,
+            &mut status,
+            info.cast::<c_void>(),
+            (HEADER + name_bytes) as u32,
+            FileRenameInformation,
+        )
+    };
+    if result < 0 {
+        unsafe { RtlNtStatusToDosError(result) }
+    } else {
+        0
+    }
 }

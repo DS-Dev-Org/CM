@@ -6,8 +6,6 @@
 //! Explicit, offline preparation of an independent profile for this Host.
 use crate::loader::Handle as File;
 use std::collections::BTreeMap;
-#[cfg(not(windows))]
-use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -115,16 +113,10 @@ impl Destination {
             Ok(_) => {
                 let directory =
                     Directory::open(path).map_err(|e| failure("upgrade_destination", &e))?;
-                #[cfg(not(windows))]
-                let enumeration =
-                    PathBuf::from(format!("/proc/self/fd/{}", directory.file.as_raw_fd()));
-                #[cfg(windows)]
-                let enumeration = directory.file.path();
-                if std::fs::read_dir(enumeration)
-                    .map_err(|e| failure("upgrade_destination", &e.to_string()))?
-                    .next()
-                    .is_some()
-                {
+                let first = crate::fs::entries(&directory.file)
+                    .and_then(|mut entries| entries.next().transpose())
+                    .map_err(|error| failure("upgrade_destination", &error))?;
+                if first.is_some() {
                     return Err(failure(
                         "upgrade_destination",
                         "candidate directory must be empty",

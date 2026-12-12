@@ -65,3 +65,5 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test -p codex-modloader-abi --locked --test c_layout
+      - name: 验证 Windows 目录与原子发布
+        run: cargo test -p cm-runtime --locked --features fault-injection --lib fs:: -- --test-threads=1

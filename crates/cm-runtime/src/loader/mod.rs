@@ -26,14 +26,16 @@ use sha2::Sha256;
 
 #[cfg(not(windows))]
 mod elf;
-mod input;
 #[cfg(windows)]
-pub(crate) use input::open_lock;
-pub(crate) use input::{
-    Handle, Identity, InputPin, hash, identity, open_at, open_directory, read_input, try_lock,
+pub(crate) use crate::fs::Information;
+use crate::fs::entries;
+pub(crate) use crate::fs::information;
+#[cfg(windows)]
+pub(crate) use crate::fs::open_lock;
+pub(crate) use crate::fs::{
+    Handle, Identity, Pin as InputPin, hash, identity, open_at, open_directory, read_input,
+    try_lock,
 };
-#[cfg(windows)]
-pub(crate) use input::{Information, information};
 #[cfg(windows)]
 mod pe;
 #[cfg(windows)]
@@ -327,25 +329,23 @@ pub(crate) fn inventory(home: &Path) -> Result<Inventory, String> {
     }
     let directory = open_directory(&root)?;
     let mut packages = BTreeMap::new();
-    for entry in fs::read_dir(directory_path(&directory)).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry
-            .file_name()
+    for entry in entries(&directory)? {
+        let name = entry?
             .into_string()
             .map_err(|_| "package path is not UTF-8")?;
         if packages.len() >= 32 {
             return Err("runtime set exceeds 32 packages".into());
         }
         let package = open_at(&directory, std::ffi::OsStr::new(&name), false)?;
-        let metadata = input::information(&package)?;
+        let metadata = information(&package)?;
         if !name.ends_with(".cmod") || !metadata.regular || metadata.links != 1 {
             return Err(".cmod must be a regular file with one link".into());
         }
-        packages.insert(name, input::identity(&package)?);
+        packages.insert(name, metadata.identity);
     }
     Ok(Inventory {
         packages,
-        root: Some(input::identity(&directory)?),
+        root: Some(identity(&directory)?),
     })
 }
 
@@ -567,19 +567,13 @@ fn walk(
     if depth > 16 {
         return Err("package: directory depth limit".into());
     }
-    for item in fs::read_dir(directory_path(directory)).map_err(|e| e.to_string())? {
-        let item = item.map_err(|e| e.to_string())?;
-        let name = item
-            .file_name()
-            .into_string()
-            .map_err(|_| "package: non-UTF8 path")?;
+    for item in crate::fs::entries(directory)? {
+        let item = item?;
+        let dir = crate::fs::entry_is_dir(directory, &item)
+            .map_err(|error| format!("package: {error}"))?;
+        let name = item.into_string().map_err(|_| "package: non-UTF8 path")?;
         let path = format!("{prefix}{name}");
         payload_path(Path::new("/package"), &path)?;
-        let meta = item.file_type().map_err(|e| e.to_string())?;
-        let dir = meta.is_dir();
-        if !dir && !meta.is_file() {
-            return Err("package: links and special files are forbidden".into());
-        }
         if !entries.insert(if dir {
             format!("{path}/")
         } else {
@@ -590,7 +584,7 @@ fn walk(
         }
         if dir {
             walk(
-                &open_at(directory, &item.file_name(), true)?,
+                &open_at(directory, std::ffi::OsStr::new(&name), true)?,
                 &format!("{path}/"),
                 depth + 1,
                 entries,
@@ -915,13 +909,6 @@ pub(crate) fn sealed_named_snapshot(
 #[cfg(not(windows))]
 fn file_path(snapshot: &File) -> PathBuf {
     format!("/proc/self/fd/{}", snapshot.as_raw_fd()).into()
-}
-
-fn directory_path(directory: &Handle) -> PathBuf {
-    #[cfg(windows)]
-    return directory.path().to_path_buf();
-    #[cfg(not(windows))]
-    file_path(directory)
 }
 
 #[cfg(any(windows, test))]

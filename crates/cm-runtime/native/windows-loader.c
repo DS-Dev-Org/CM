@@ -796,6 +796,8 @@ CmWindowsPin *cm_windows_snapshot_root(void) {
     return root;
 }
 
+extern DWORD cm_windows_rename_handle(HANDLE file, const wchar_t *name, size_t length, int replace);
+
 static int cm_windows_private_rename(const CmWindowsPin *parent, const wchar_t *source,
     const wchar_t *target, const CmWindowsFileInformation *expected) {
     if (!cm_windows_private_parent(parent) || !cm_windows_component(parent, target)) return -1;
@@ -826,35 +828,15 @@ static int cm_windows_private_rename(const CmWindowsPin *parent, const wchar_t *
         old = NULL;
     }
     size_t length = wcslen(target);
-    union {
-        FILE_RENAME_INFO alignment;
-        BYTE bytes[sizeof(FILE_RENAME_INFO) + 255 * sizeof(wchar_t)];
-    } buffer;
-    ZeroMemory(&buffer, sizeof(buffer));
-    FILE_RENAME_INFO *rename = (FILE_RENAME_INFO *)buffer.bytes;
-    rename->ReplaceIfExists = expected != NULL;
-    rename->FileNameLength = (DWORD)(length * sizeof(wchar_t));
-    memcpy(rename->FileName, target, length * sizeof(wchar_t));
     if (swprintf_s(p->path, 4096, L"%ls%ls%ls", parent->path,
         parent->path[wcslen(parent->path) - 1] == L'\\' ? L"" : L"\\", target) < 0) {
         SetLastError(ERROR_BUFFER_OVERFLOW); goto done;
     }
     result = -6;
-    typedef NTSTATUS (NTAPI *RenameFile)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
-    typedef ULONG (NTAPI *DosError)(NTSTATUS);
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    if (!ntdll || !cm_windows_system_module(ntdll)) { SetLastError(ERROR_BAD_EXE_FORMAT); goto done; }
-    RenameFile rename_file = (RenameFile)(void *)GetProcAddress(ntdll, "NtSetInformationFile");
-    DosError dos_error = (DosError)(void *)GetProcAddress(ntdll, "RtlNtStatusToDosError");
-    if (!rename_file || !dos_error) { SetLastError(ERROR_PROC_NOT_FOUND); goto done; }
-    IO_STATUS_BLOCK status;
-    /* With a null root, the simple target stays in the pinned source file's directory. */
-    NTSTATUS renamed = rename_file(p->file, &status, rename,
-        (ULONG)(sizeof(FILE_RENAME_INFO) + length * sizeof(wchar_t)), (FILE_INFORMATION_CLASS)10);
-    if (renamed < 0) {
-        DWORD error = dos_error(renamed);
-        if (!expected && (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)) result = 0;
-        SetLastError(error);
+    DWORD rename_error = cm_windows_rename_handle(p->file, target, length, expected != NULL);
+    if (rename_error != ERROR_SUCCESS) {
+        if (!expected && (rename_error == ERROR_ALREADY_EXISTS || rename_error == ERROR_FILE_EXISTS)) result = 0;
+        SetLastError(rename_error);
         goto done;
     }
     /* A later verification failure must not be reported as an uncommitted rename. */

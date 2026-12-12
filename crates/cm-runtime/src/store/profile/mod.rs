@@ -21,32 +21,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::LoadError;
+use crate::fs::fault::{Checkpoint, profile_checkpoint};
 use crate::loader::Handle as File;
 use crate::loader::{self, InputPin};
 use crate::package::ManagedHost;
 
-mod directory;
-pub(crate) use directory::{Directory, discard};
+pub(crate) use crate::fs::{Directory, discard};
 
 const LIMIT: u64 = 4 * 1024 * 1024;
 const OWNER: &[u8] = b"{\"schema_version\":1,\"domain\":\"cm.home.v1\"}\n";
 static TEMP: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(test)]
-thread_local! { static FAULT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
-
-fn fault(point: u8) -> Result<(), LoadError> {
-    #[cfg(test)]
-    if FAULT.get() == point {
-        return Err(failure(if point == 4 {
-            "committed: injected post-rename sync failure"
-        } else {
-            "injected pre-commit failure"
-        }));
-    }
-    let _ = point;
-    Ok(())
-}
 
 pub(crate) fn failure(message: &str) -> LoadError {
     LoadError::input(
@@ -468,15 +452,7 @@ impl Transaction {
                 return Err("upgrade destination is already managed".into());
             }
             if !managed(home).map_err(|e| e.to_string())? {
-                #[cfg(not(windows))]
-                let enumeration = PathBuf::from(format!("/proc/self/fd/{}", raw.as_raw_fd()));
-                #[cfg(windows)]
-                let enumeration = raw.path();
-                if std::fs::read_dir(enumeration)
-                    .map_err(|e| e.to_string())?
-                    .next()
-                    .is_some()
-                {
+                if crate::fs::entries(&raw)?.next().transpose()?.is_some() {
                     return Err("refusing to adopt a nonempty, unmarked profile".into());
                 }
                 #[cfg(not(windows))]
@@ -635,7 +611,7 @@ impl Transaction {
                 return Err(failure("existing generation differs from its address"));
             }
         }
-        fault(2)?;
+        profile_checkpoint(Checkpoint::GenerationWritten).map_err(|error| failure(&error))?;
         let active = Active {
             schema_version: 1,
             domain: "cm.profile.v1".into(),
@@ -655,7 +631,8 @@ impl Transaction {
             }
             prepared.revalidate()?;
             self.revalidate()?;
-            fault(3)?;
+            profile_checkpoint(Checkpoint::BeforeDescriptorRename)
+                .map_err(|error| failure(&error))?;
             if let Some(guard) = &self.state_guard {
                 guard.revalidate()?;
             }
@@ -683,7 +660,7 @@ impl Transaction {
                     self.old.as_ref().map(InputPin::identity),
                 )
                 .map_err(|error| failure(&error))?;
-            fault(4)?;
+            profile_checkpoint(Checkpoint::DescriptorRenamed).map_err(|error| failure(&error))?;
             self.root.sync().map_err(|_| {
                 failure("committed: active descriptor renamed; directory durability is uncertain")
             })?;
@@ -758,7 +735,11 @@ mod tests {
 
     #[test]
     fn descriptor_is_unchanged_before_commit_and_truthful_after_rename() {
-        for point in [2, 3, 4] {
+        for point in [
+            Checkpoint::GenerationWritten,
+            Checkpoint::BeforeDescriptorRename,
+            Checkpoint::DescriptorRenamed,
+        ] {
             let home = root();
             let mut transaction = Transaction::begin(&home, host()).unwrap();
             let old = b"old descriptor bytes";
@@ -771,13 +752,12 @@ mod tests {
                     .unwrap()
                     .1,
             );
-            FAULT.set(point);
-            let error = transaction
-                .commit(&crate::config::Options::default())
-                .unwrap_err();
-            FAULT.set(0);
+            let error = crate::fs::fault::at_profile_checkpoint(point, || {
+                transaction.commit(&crate::config::Options::default())
+            })
+            .unwrap_err();
             let bytes = std::fs::read(home.join("cm-profile.json")).unwrap();
-            if point < 4 {
+            if point != Checkpoint::DescriptorRenamed {
                 assert_eq!(bytes, old);
                 assert_ne!(error.code, "committed_durability");
             } else {
