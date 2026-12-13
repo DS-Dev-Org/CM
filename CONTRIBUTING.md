@@ -117,6 +117,8 @@ cargo xtask ci linux-x64 --stage smoke --cache sccache --suites translation,budg
 
 同一 PR 的标准库 `auto` 计划只继承相同目标分支、工作流提交和输入指纹的通过项。按新到旧核对至多 8 次已完成运行，失败、缺项、报告过期或找不到原始执行记录都会触发重跑。修改共享 PTY 会使所有使用它的套件重新执行。手动选择或强制重编始终运行选定项。
 
+例如只改变翻译显示断言时，验收报告会为 translation 记录本次执行，其他符合条件的套件会列出原运行号和对应提交。
+
 ### 编译单元和复用
 
 `cargo xtask ci fingerprints windows-x64` 预览当前机器的输入清单。平台名应与实际机器相符。未准备上游时 Host 会标记为不可复用。`cargo xtask ci verify-preparation windows-x64` 在临时目录用小型 Cargo 工程实测各单元的编译次数，恢复并执行测试程序。它不承担真实 Codex Host 的平台验收。
