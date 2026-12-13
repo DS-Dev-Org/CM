@@ -17,6 +17,7 @@ fn main() -> ExitCode {
         .expect("xtask 在 workspace 根目录下");
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
+        [command, flag] if command == "lint" && flag == "--host-ci" => lint::audit_host(root),
         [command] if command == "lint" => lint::run(root),
         [command, args @ ..] if command == "gen" => r#gen::run(root, args),
         [command, args @ ..] if command == "ci" => ci::run(root, args),

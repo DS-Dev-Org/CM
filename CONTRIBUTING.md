@@ -152,6 +152,15 @@ cargo xtask ci workers check
 
 维护者先审阅差异，再从可信的本地 checkout 用有工作流写权限的身份执行 `cargo xtask ci workers sync --test`。首次同步以匹配的正式模板提交为父提交，仅创建测试分支。正式模板维护单独执行 `cargo xtask ci workers sync --production`。普通 PR 和工作流不能运行同步。重复同步相同文件不会创建提交。同步后再运行 `workers check` 并核对另一分支的 SHA 保持不变。
 
+### 切换前验证与回退
+
+1. 保存 `workers status` 的 24 行基线，按上节同步测试入口。先向各测试库派发仅含 report 的 protocol 计划。检查路由中的源码、调度、工作流提交和只读标志。检查不应检出源码、恢复缓存或编译。
+2. 在标准 linux-x64 用固定 PR 合并提交跑完整验收，按需显式检查 package。用手动 `artifact-probe` 单独验证上传后失败。对同一 PR 重跑时逐项检查复用来源与编译次数，再验证 linux-arm64、windows-x64、windows-arm64。检查标准库与 mbx 的缓存写入均被禁止。只按核对过的运行号取消当前演练，保留失败和取消记录。
+3. 用 `cargo xtask lint --host-ci` 列出主仓库工作流通向直接编译的路径。旧入口切换前会命中 `cm-pr.yml`。切换时同时移除旧调用、启用调度、清理和合入检查，复查主仓库直接编译次数与每平台派发次数。
+4. 若模板或入口提交变化，暂停受影响的派发。比对 `workers diff` 与保存的提交，从已审阅的兼容版本恢复调度和测试模板。只同步 `--test`，重新核对正式分支头、协议检查及原 PR 范围。没有可用的兼容版本时保留未通过状态和诊断，不在主仓库补编 Host。
+
+### 正式构建与缓存维护
+
 主仓库的 main、`release/*` 和 `v*` tag 触发六个标准库，main 同时运行 mbx。每次派发前核对构建库模板，构建库读取同一份派发计划。main 与配置的最新维护分支允许写缓存。标准构建产物保留 14 天，缓存报告保留 90 天。
 
 在 Actions 里从 main 手动运行 **CM 六平台构建** 即可预热，也可以执行 `gh workflow run cm-build.yml --ref main`。预热只准备环境和编译。工作流每周一和周四 UTC 03:13 自动预热。

@@ -4,6 +4,17 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 mod forbidden;
+mod host_ci;
+
+pub(crate) fn audit_host(root: &Path) -> Result<(), Box<dyn Error>> {
+    let mut issues = Vec::new();
+    host_ci::check(root, &mut issues)?;
+    issues.sort();
+    if !issues.is_empty() {
+        return Err(issues.join("\n").into());
+    }
+    Ok(())
+}
 
 use serde_json::Value;
 use std::error::Error;
