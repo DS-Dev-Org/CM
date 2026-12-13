@@ -231,10 +231,12 @@ def check_translation(binary, fixtures):
         check_tui(binary, root, env, scenario=translation)
         assert len(requests) == 2
         assert messages(requests[0]["input"], "user").count("Hello world") == 1
-        assert "English answer" in messages(requests[1]["input"], "assistant")
-        assert "Follow up" in messages(requests[1]["input"], "user")
+        assert "Follow up" not in messages(requests[0]["input"], "user")
+        assert messages(requests[1]["input"], "assistant").count("English answer") == 1
+        assert messages(requests[1]["input"], "user").count("Follow up") == 1, "the second request should include the follow-up once"
         rows = history(home)
         assert messages([r["payload"] for r in rows], "assistant").count("English answer") == 1
+        assert messages([r["payload"] for r in rows], "user").count("Follow up") == 1
         assert "中文回复" not in str(rows) and "中文回复" not in str(requests)
         assert "你好世界" not in str(requests)
         print("CM 快捷键、提交改写、中文显示、Ctrl+T 双向切换与英文历史通过", flush=True)
