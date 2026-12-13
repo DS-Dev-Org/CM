@@ -15,8 +15,9 @@ elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
 fi
 if [[ ${AUDITWHEEL_POLICY:-} == manylinux_2_28 ]]; then
-  if ! rpm -q alsa-lib-devel libcap-devel openssl-devel zstd >/dev/null; then
-    dnf install -y alsa-lib-devel libcap-devel openssl-devel zstd
+  # openssl-src 用 Perl 运行 Configure，再用 make 编译。
+  if ! rpm -q alsa-lib-devel libcap-devel make zstd >/dev/null || ! perl -MFindBin -MIPC::Cmd -e 1 2>/dev/null; then
+    dnf install -y alsa-lib-devel libcap-devel make zstd 'perl(FindBin)' 'perl(IPC::Cmd)'
   fi
   if [[ ${CM_CI_UID:-0} != 0 ]]; then
     command -v runuser >/dev/null || dnf install -y util-linux
