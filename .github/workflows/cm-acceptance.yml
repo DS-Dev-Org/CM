@@ -1,0 +1,92 @@
+name: CM PR 验收调度
+run-name: CM Acceptance PR${{ github.event.workflow_run.pull_requests[0].number }}
+
+on:
+  workflow_run:
+    workflows: ['CM PR']
+    types: [in_progress]
+
+permissions:
+  contents: read
+  statuses: write
+cache-mode: none
+
+concurrency:
+  group: cm-acceptance-${{ github.repository }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  cancel-in-progress: true
+
+jobs:
+  accept:
+    if: >-
+      github.repository == 'DS-Dev-Org/CM' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.path == '.github/workflows/cm-pr.yml' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.pull_requests[0].number != null
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: 读取默认分支的标准库名单
+        id: workers
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          echo "names=$(cargo xtask ci worker-names standard)" >> "$GITHUB_OUTPUT"
+      - name: 锁定候选、派发并验证结果
+        id: phase1
+        uses: ./.github/actions/cm-acceptance
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: CM,${{ steps.workers.outputs.names }}
+          resume: 'false'
+      - name: 更新应用令牌，继续核对同一批次
+        id: phase2
+        if: steps.phase1.outputs.pending == 'true'
+        uses: ./.github/actions/cm-acceptance
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: CM,${{ steps.workers.outputs.names }}
+          resume: 'true'
+      - name: 更新应用令牌，继续核对同一批次
+        id: phase3
+        if: steps.phase2.outputs.pending == 'true'
+        uses: ./.github/actions/cm-acceptance
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: CM,${{ steps.workers.outputs.names }}
+          resume: 'true'
+      - name: 更新应用令牌，继续核对同一批次
+        id: phase4
+        if: steps.phase3.outputs.pending == 'true'
+        uses: ./.github/actions/cm-acceptance
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: CM,${{ steps.workers.outputs.names }}
+          resume: 'true'
+      - name: 更新应用令牌，继续核对同一批次
+        id: phase5
+        if: steps.phase4.outputs.pending == 'true'
+        uses: ./.github/actions/cm-acceptance
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: CM,${{ steps.workers.outputs.names }}
+          resume: 'true'
+      - name: 检查等待上限
+        if: steps.phase5.outputs.pending == 'true'
+        run: exit 1
+      - name: 保留批次与尝试
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci-test-runs.json
+          retention-days: 7
+          if-no-files-found: warn

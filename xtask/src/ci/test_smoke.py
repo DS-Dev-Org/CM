@@ -106,6 +106,20 @@ with tempfile.TemporaryDirectory() as tmp:
     directory = Path(tmp)
     for filename in ("host_smoke.py", "model_io.py", "extensions.py"):
         shutil.copyfile(driver["TESTS"] / filename, directory / filename)
+    fixtures = directory / "fixtures"
+    (fixtures / "mods").mkdir(parents=True)
+    (fixtures / "cm-runtime.toml").write_text("format_version=2", encoding="utf-8")
+    home = directory / ".codex"
+    home.mkdir()
+    install = runpy.run_path(str(directory / "extensions.py"))["install_fixtures"]
+    cm = install(home, fixtures)
+    assert (cm / "mods").is_dir() and (cm / "cm-runtime.toml").is_file()
+    try:
+        install(home, fixtures)
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("必须使用新的临时目录")
     binary = directory / "cm.exe"
     binary.write_bytes(b"program")
     expected = driver["file_hash"](binary)

@@ -23,7 +23,7 @@ cargo xtask gen --check
 cargo xtask upstream check
 ```
 
-PR 修改 `upstream.toml`、`integration/`、`crates/cm-codex/` 或 `crates/cm-runtime/src/ui/` 时，追加 Linux x64 的 Host 构建与测试。在 Linux x64 上安装 Rust 和 Docker 后运行 `cargo xtask ci linux-x64`。命令进入 manylinux_2_28 容器，构建同版本的集成 Host，校验 glibc 符号、版本、CLI 与共享目录，打包到 `target/ci-output/`。其他平台在对应的 runner 或本机执行 `cargo xtask ci <平台>`。
+主仓库 PR 只在低权限工作流中执行快速检查。默认分支的受信任调度器按合并差异选择构建库，Host 在构建库运行。在 Linux x64 上安装 Rust 和 Docker 后运行 `cargo xtask ci linux-x64`。命令进入 manylinux_2_28 容器，构建同版本的集成 Host，校验 glibc 符号、版本、CLI 与共享目录，打包到 `target/ci-output/`。其他平台在对应的 runner 或本机执行 `cargo xtask ci <平台>`。
 
 在同一 checkout 中可以分开准备、编译、测试、冒烟、打包和查看报告。打包检查本轮冒烟结果，重新编译或测试会清除旧的下游结果。
 
@@ -73,7 +73,9 @@ cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard -
 
 用 `git fetch --no-tags origin refs/pull/<编号>/merge` 取得当前模拟合并提交后，可以执行 `cargo xtask ci pr-plan <编号> <CM PR 快速检查运行号>`。预检只读。它检查快速检查所属仓库、来源提交、目标分支、基线、工作流和尝试号，按合并差异给出平台、必需套件、暂缓原因和入口提交。发现模板漂移先看 `workers diff`，解决差异后重新预检。
 
-受信任的调度任务使用 `cargo xtask ci schedule pr`，清理任务使用 `cargo xtask ci cancel-tests`。两者都限于默认分支的指定工作流。低权限的快速检查和构建库不持有 App 凭据。只有工作流切换部署后，自动调度和 `CM Acceptance` 才会生效。当前切换前的固定计划试跑保留独立的运行记录。
+受信任的调度任务使用 `cargo xtask ci schedule pr`，清理任务使用 `cargo xtask ci cancel-tests`。两者都限于默认分支的指定工作流。低权限的快速检查和构建库不持有 App 凭据。[GitHub 的 workflow_run 事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) 需要在默认分支上存在相应工作流。部署后，自动调度在快速检查进入运行状态时启动，`CM Acceptance` 只回传给本次来源提交。部署前的固定计划试跑保留独立记录。需要补充批准的 PR 在审阅后重跑快速检查，由调度器重新取得审阅与合并身份。
+
+[GitHub App 安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) 的有效期是一小时。调度器每 45 分钟交还等待控制权，从同一作业内保存的批次继续，并且重新核验身份。续期不增加派发次数或重试预算。
 
 `target/ci-test-runs.json` 按批次保存预检结果和每次实际派发。排障时先看这些字段。
 
@@ -156,7 +158,7 @@ cargo xtask ci workers check
 
 1. 保存 `workers status` 的 24 行基线，按上节同步测试入口。先向各测试库派发仅含 report 的 protocol 计划。检查路由中的源码、调度、工作流提交和只读标志。检查不应检出源码、恢复缓存或编译。
 2. 在标准 linux-x64 用固定 PR 合并提交跑完整验收，按需显式检查 package。用手动 `artifact-probe` 单独验证上传后失败。对同一 PR 重跑时逐项检查复用来源与编译次数，再验证 linux-arm64、windows-x64、windows-arm64。检查标准库与 mbx 的缓存写入均被禁止。只按核对过的运行号取消当前演练，保留失败和取消记录。
-3. 用 `cargo xtask lint --host-ci` 列出主仓库工作流通向直接编译的路径。旧入口切换前会命中 `cm-pr.yml`。切换时同时移除旧调用、启用调度、清理和合入检查，复查主仓库直接编译次数与每平台派发次数。
+3. 用 `cargo xtask lint --host-ci` 列出主仓库工作流通向直接编译的路径。常规 `cargo xtask lint` 也执行这项检查。切换时同时移除旧调用、启用调度、清理和合入检查，复查主仓库直接编译次数与每平台派发次数。
 4. 若模板或入口提交变化，暂停受影响的派发。比对 `workers diff` 与保存的提交，从已审阅的兼容版本恢复调度和测试模板。只同步 `--test`，重新核对正式分支头、协议检查及原 PR 范围。没有可用的兼容版本时保留未通过状态和诊断，不在主仓库补编 Host。
 
 ### 正式构建与缓存维护

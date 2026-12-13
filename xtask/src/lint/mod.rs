@@ -132,6 +132,7 @@ pub(crate) fn run(root: &Path) -> Result<(), Box<dyn Error>> {
             Ok(())
         })?;
     }
+    host_ci::check(root, &mut issues)?;
     if !issues.is_empty() {
         issues.sort();
         return Err(issues.join("\n").into());

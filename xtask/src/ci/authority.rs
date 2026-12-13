@@ -171,6 +171,25 @@ mod tests {
         };
         inspect(quick);
         inspect(pr);
+        assert!(!pr.contains("cargo xtask ci"));
+        assert!(!quick.contains("host-required"));
+        let acceptance = include_str!("../../../.github/workflows/cm-acceptance.yml");
+        let cleanup = include_str!("../../../.github/workflows/cm-cleanup.yml");
+        let watch = include_str!("../../../.github/actions/cm-acceptance/action.yml");
+        for controller in [acceptance, cleanup] {
+            assert!(controller.contains("workflow_run:"));
+            assert!(controller.contains("github.ref == 'refs/heads/main'"));
+            assert!(controller.contains("ref: ${{ github.workflow_sha }}"));
+            assert!(controller.contains("persist-credentials: false"));
+            assert!(!controller.contains("workflow_run.head_sha"));
+            assert!(!controller.contains("contents: write"));
+        }
+        assert!(acceptance.contains("types: [in_progress]"));
+        assert!(cleanup.contains("types: [completed]"));
+        assert!(cleanup.contains("cargo xtask ci cancel-tests"));
+        assert!(watch.contains("cargo xtask ci schedule pr"));
+        assert!(watch.contains("permission-contents: read"));
+        assert!(!watch.contains("checkout@"));
         let manual = include_str!("../../../.github/workflows/cm-test.yml");
         assert!(manual.contains("github.ref == 'refs/heads/main'"));
         assert_eq!(manual.matches("ref: ${{ github.workflow_sha }}").count(), 2);

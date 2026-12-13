@@ -207,19 +207,6 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             println!("{}",serde_json::to_string(&route::diff(root,base,merge)?)?);
             Ok(())
         }
-        [action, base] if action == "host-required" => {
-            let changed = capture(command(root, "git").args([
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "-z",
-                base,
-                "HEAD",
-                "--",
-            ]))?;
-            println!("{}", host_required(&changed.stdout));
-            Ok(())
-        }
         [action, platform] if action == "test-mods" => build::quick_mods(root, Platform::find(platform)?),
         [action, platform] if action == "prepare" => {
             build::prepare(root, Platform::find(platform)?)
@@ -254,25 +241,12 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         _ => Err(concat!(
             "用法 cargo xtask ci <平台> [--stage setup,compile,test,smoke,package,report] [--suites 名称列表|failed] ",
             "[--cache sccache|mbx|none]、ci prepare <平台>、ci fuzz、",
-            "ci pr-plan <PR> <quick-run>、ci host-required <base>、ci render-shell <组织/CM> <平台> <standard|mbx> [--test]、",
+            "ci pr-plan <PR> <quick-run>、ci render-shell <组织/CM> <平台> <standard|mbx> [--test]、",
             "ci workers status|check|diff|sync、ci check-shells <组织/CM>、ci dispatch[-plan] <平台> <standard|mbx>、ci dispatch-plan <平台> <standard|mbx> --test <请求.json>、",
             "ci cache <list|usage|prune|compare>",
         )
         .into()),
     }
-}
-
-fn host_required(paths: &[u8]) -> bool {
-    paths.split(|byte| *byte == 0).any(|path| {
-        path == b"upstream.toml"
-            || [
-                b"integration/".as_slice(),
-                b"crates/cm-codex/",
-                b"crates/cm-runtime/src/ui/",
-            ]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
-    })
 }
 
 fn fuzz(root: &Path) -> Result {
@@ -343,19 +317,4 @@ fn plan_fixture() -> tempfile::TempDir {
         capture(command(root, "git").args(args)).unwrap();
     }
     repo
-}
-
-#[cfg(test)]
-mod tests {
-    use super::host_required;
-
-    #[test]
-    fn classifies_integration_changes_by_path() {
-        assert!(!host_required(b"crates/cm-runtime/src/manifest/mod.rs\0"));
-        assert!(host_required(b"README.md\0integration/codex/series\0"));
-        assert!(host_required(b"crates/cm-runtime/src/ui/render.rs\0"));
-        assert!(host_required(b"crates/cm-codex/src/lib.rs\0"));
-        assert!(host_required(b"upstream.toml\0"));
-        assert!(!host_required(b"integration-old/codex/series\0"));
-    }
 }
