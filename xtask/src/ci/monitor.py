@@ -89,6 +89,28 @@ def timings(run, job):
                        for s in job["steps"] if s.get("completed_at") and s.get("started_at")])
 
 
+def execution_jobs(plan, run, jobs):
+    """按作业名和本次运行核对。没有冒烟的计划不能执行第二个作业。"""
+    by_name = {job["name"]: job for job in jobs}
+    linux = plan["platform"].startswith("linux-")
+    native = linux and "smoke" in plan["stages"]
+    allowed = {"verify", "native-smoke"} if linux else {"verify"}
+    require(len(by_name) == len(jobs) and "verify" in by_name and by_name.keys() <= allowed
+            and all(j["run_id"] == run["id"] and j["run_attempt"] == run["run_attempt"]
+                    for j in jobs), "作业与运行不符")
+    build = by_name["verify"]
+    second = by_name.get("native-smoke")
+    if not native:
+        require(not second or second["conclusion"] == "skipped", "计划未包含原生冒烟")
+        return [build]
+    if build["conclusion"] != "success":
+        require(not second or second["conclusion"] in ("skipped", "cancelled"), "编译未通过却执行冒烟")
+        return [build]
+    require(second and second["conclusion"] != "skipped"
+            and plan["environment"]["runner"] in second["labels"], "缺少同架构原生冒烟")
+    return [build, second]
+
+
 def collect(api, entry, actor):
     plan = entry["plan"]
     attempt = entry["attempts"][-1]
@@ -121,11 +143,18 @@ def collect(api, entry, actor):
         attempt.update(attempt=run["run_attempt"], conclusion=run["conclusion"])
         entry["verified"] = False
         return
-    require(len(jobs) == 1 and jobs[0]["run_id"] == rid, "作业与运行不符")
-    job = jobs[0]
+    executed = execution_jobs(plan, run, jobs)
+    job = executed[-1]
+    times = timings(run, executed[0])
+    if len(executed) == 2:
+        native = timings(run, job)
+        times["steps"].extend(native["steps"])
+        times["job"] += native["job"]
+        times["queue"] = max(0, times["total"] - times["job"])
+        attempt["build_job"] = executed[0]["html_url"]
     attempt.update(attempt=run["run_attempt"], conclusion=run["conclusion"], job=job["html_url"],
-                   seconds=timings(run, job))
-    if run["conclusion"] != "success" or job.get("conclusion", run["conclusion"]) != "success":
+                   seconds=times)
+    if run["conclusion"] != "success" or any(j["conclusion"] != "success" for j in executed):
         # 仅使用 GitHub 标记的失败注释。没有明确证据时停止。
         try:
             annotations = api(f"repos/{repo}/check-runs/{job['id']}/annotations")
@@ -235,6 +264,9 @@ def final_summary(state, result):
                 print(f"* [{item['id']}/{item['attempt']}]({item.get('job', item['url'])}) "
                       f"{item.get('conclusion', 'pending')} · {item.get('infrastructure') or ''}", file=output)
                 if "seconds" in item:
+                    if item.get("build_job"):
+                        print(f"  * [manylinux 编译和工作区测试]({item['build_job']}) · "
+                              f"[原生 Ubuntu 冒烟]({item['job']})", file=output)
                     times = item["seconds"]
                     print(f"  * 排队 {times['queue']:.1f} s · 作业 {times['job']:.1f} s · 总计 {times['total']:.1f} s", file=output)
             if entry.get("verified"):

@@ -12,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from monitor import CONTROL, CM, collect, final_summary, supervise, sweep, verify_quick_jobs
+from monitor import CONTROL, CM, collect, execution_jobs, final_summary, supervise, sweep, verify_quick_jobs
 from proof import artifact, check_upload, decode
 from review import decision, digest, infrastructure, matches, retry_allowed, validate_report
 
@@ -22,7 +22,7 @@ worker = dict(repository=repo, sha="a"*40, branch="ci-test", path=".github/workf
 source = dict(repository=CM, pr=13, sha="b"*40, head_sha="c"*40, base_sha="e"*40, base_ref="stacked")
 control = dict(sha="d"*40, run_id=103, attempt=1)
 plan = dict(schema=2, source=source, dispatch=control, worker=worker, pipeline="standard",
-            platform="linux-x64", purpose="pr", reuse="auto", stages=["setup","compile","test","smoke","report"],
+            platform="linux-x64", environment=dict(runner="ubuntu-26.04"), purpose="pr", reuse="auto", stages=["setup","compile","test","smoke","report"],
             suites=["cli"])
 candidate = dict(source=source, authorized=True)
 route = dict(targets=[dict(platform=plan["platform"], suites=plan["suites"], blocked_by=None)],
@@ -148,7 +148,8 @@ def retry():
     def api(path,body=None):
         if path.endswith("/jobs"):
             rid = int(path.split("/")[-4])
-            return dict(jobs=[dict(run_id=rid,id=66,html_url="job",started_at=stamp,completed_at=stamp,steps=[])])
+            return dict(jobs=[dict(run_id=rid,run_attempt=1,id=66,name="verify",conclusion="failure",
+                                   html_url="job",started_at=stamp,completed_at=stamp,steps=[])])
         if path.endswith("/annotations"):
             return [dict(annotation_level="failure",message="runner has lost communication")]
         if path.endswith("/ci-test"):
@@ -170,6 +171,23 @@ def retry():
     assert not entry["verified"] and entry["attempts"][0]["url"] == "first"
 
 
+def native_jobs():
+    result = run(80, 103, status="completed", conclusion="success")
+    build = dict(name="verify", run_id=80, run_attempt=1, conclusion="success")
+    native = dict(build, name="native-smoke", labels=["ubuntu-26.04"])
+    assert execution_jobs(plan, result, [native, build]) == [build, native]
+    for rows in ([build], [build, native, native], [build, dict(native, run_id=81)],
+                 [build, dict(native, run_attempt=2)], [build, dict(native, conclusion="skipped")],
+                 [build, dict(native, labels=["ubuntu-26.04-arm"])]):
+        reject(lambda: execution_jobs(plan, result, rows))
+    warm = dict(plan, stages=["setup", "compile", "report"])
+    assert execution_jobs(warm, result, [build, dict(native, conclusion="skipped")]) == [build]
+    reject(lambda: execution_jobs(warm, result, [build, native]))
+    windows = dict(plan, platform="windows-x64")
+    assert execution_jobs(windows, result, [build]) == [build]
+    reject(lambda: execution_jobs(windows, result, [build, native]))
+
+
 def evidence():
     record = dict(case="cli", binaries=dict(host="5"*64))
     report = dict(run_id=40,attempt=1,sha=source["sha"],trigger="pr",source=source,worker=worker,dispatch=control,
@@ -178,7 +196,9 @@ def evidence():
                   programs=dict(host=dict(sha256="5"*64,fingerprint="3"*64,action="compiled")),
                   suites=dict(cli=dict(action="executed",fingerprint=digest(record),inputs=record,status="passed")),
                   compile_counts=dict(host=1),steps={s:dict(status="passed",seconds=1.5) for s in plan["stages"]})
+    report["native_smoke"] = dict(runner="ubuntu-26.04", artifact_id=55)
     current = run(40,103)
+    reject(lambda: validate_report(plan, current, dict(report, native_smoke={})))
     manual = dict(plan,purpose="manual",source=dict(source,pr=None))
     dispatched = dict(current,display_title=current["display_title"][:-2])
     assert matches(manual,dispatched,actor)
@@ -263,4 +283,5 @@ def summary(report):
 simulate()
 failed_quick()
 retry()
+native_jobs()
 evidence()

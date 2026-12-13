@@ -1,0 +1,97 @@
+"""仅在同一次运行的 manylinux 编译作业和原生 Ubuntu 验收作业间传递测试输入。"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+
+def require(condition, label):
+    if not condition:
+        raise ValueError(label)
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def identity(env):
+    plan = json.loads(env["CM_PLAN"])
+    return dict(plan=plan, repository=env["GITHUB_REPOSITORY"], worker=env["GITHUB_SHA"],
+                run=int(env["GITHUB_RUN_ID"]), attempt=int(env["GITHUB_RUN_ATTEMPT"]))
+
+
+def regular(root, path):
+    require(path.is_file() and not path.is_symlink()
+            and path.resolve().is_relative_to(root.resolve()), f"无效文件 {path}")
+
+
+def inventory(root, binding):
+    manifest = root / "ci-programs.json"
+    report = root / "cache-report.json"
+    for path in (manifest, report):
+        regular(root, path)
+    data = json.loads(report.read_bytes())
+    plan = binding["plan"]
+    sha = plan["source"]["sha"] if plan["schema"] == 2 else plan["sha"]
+    require(data["sha"] == sha and data["platform"] == plan["platform"]
+            and data["tests"] == "passed" and data["steps"]["test"]["status"] == "passed"
+            and data["steps"]["compile"]["status"] == "passed"
+            and data["manifest_sha256"] == digest(manifest), "编译和测试记录不匹配")
+    programs = json.loads(manifest.read_bytes())
+    require("host" in programs and programs.keys() == data["programs"].keys(), "程序清单不完整")
+    files = [manifest, report]
+    for key, item in programs.items():
+        rel = Path(item["file"])
+        require(not rel.is_absolute() and ".." not in rel.parts and rel.parts[:1] == ("target",),
+                "程序路径越界")
+        path = root / rel.relative_to("target")
+        regular(root, path)
+        require(item["size"] == path.stat().st_size and
+                digest(path) == item["sha256"] == data["programs"][key]["sha256"], key)
+        files.append(path)
+    fixtures = root / "host-fixtures"
+    require(fixtures.is_dir() and not fixtures.is_symlink(), "缺少 Host 夹具")
+    for path in sorted(fixtures.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        regular(root, path)
+        files.append(path)
+    return files, programs
+
+
+def prepare(work, binding):
+    target = work / "target"
+    files, _ = inventory(target, binding)
+    out = target / "ci-native"
+    out.mkdir()
+    for path in files:
+        dest = out / path.relative_to(target)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.link(path, dest)
+    history = work.parent / "cm-verified" / "sources.json"
+    if history.exists():
+        regular(history.parent, history)
+        shutil.copyfile(history, out / "sources.json")
+    (out / "binding.json").write_text(json.dumps(binding, sort_keys=True), encoding="utf-8")
+
+
+def restore(work, binding):
+    target = work / "target"
+    require(json.loads((target / "binding.json").read_bytes()) == binding, "运行、尝试或计划不匹配")
+    _, programs = inventory(target, binding)
+    for key in ("host", "bwrap"):
+        if key in programs:
+            (work / programs[key]["file"]).chmod(0o755)
+    history = target / "sources.json"
+    if history.exists():
+        regular(target, history)
+        verified = work.parent / "cm-verified"
+        verified.mkdir()
+        history.rename(verified / "sources.json")
+
+
+if __name__ == "__main__":
+    {"prepare": prepare, "restore": restore}[sys.argv[1]](Path.cwd(), identity(os.environ))

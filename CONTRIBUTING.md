@@ -38,7 +38,15 @@ cargo xtask ci linux-x64 --stage package,report --cache sccache
 
 用 `cargo xtask ci dispatch-plan linux-x64 sccache --trigger push --ref refs/heads/main` 查看指定平台的计划，其中包含提交 SHA、缓存键、恢复顺序和写入许可。省略 `--trigger` 时生成只读手动计划。
 
-正式派发由主仓库的受信任任务执行。正式计划沿用第一版协议，`main`、维护分支、`v*` 标签、原标签补发和预热分别沿用各自的缓存权限。单平台补发在原始标签对应的提交运行 `dispatch-plan <平台> standard --trigger backfill --ref refs/tags/<原标签>`，计划投影为只读的标签构建。第一版入口执行 test 成功后，xtask 自动运行一次独立的 smoke，package 只打包。预热只跑 setup、compile。
+正式派发由主仓库的受信任任务执行。正式计划沿用第一版协议，`main`、维护分支、`v*` 标签、原标签补发和预热分别沿用各自的缓存权限。单平台补发在原始标签对应的提交运行 `dispatch-plan <平台> standard --trigger backfill --ref refs/tags/<原标签>`，计划投影为只读的标签构建。第一版计划的 test 和 package 之间运行一次独立的 smoke，package 只打包。预热只跑 setup、compile。
+
+### Linux 原生沙箱验收
+
+Linux 构建库在 manylinux_2_28 编译并运行工作区测试。需要冒烟时，受信任的工作流把本次程序清单、二进制、测试夹具、复用记录和阶段报告作为一天期工件交给同架构的原生 Ubuntu 26.04 作业。下载按本次作业输出的工件 ID 选择，恢复前核对运行、尝试号、计划、程序路径和 SHA-256。原生作业检查 glibc 2.28 基线，运行 Host 套件，按计划打包。只在原生冒烟通过后才允许打包。预热、仅编译和协议检查不启动原生作业。
+
+`CM Ubuntu sandbox` 是独立的 PR 环境预检。它用小型夹具验证 manylinux 到 Ubuntu 的传递，并在 x64 与 ARM64 上用 `bwrap` 实测工作区可写、只读目录拒写。该预检不构建 Codex CLI。M1-06 的真实验收仍以构建库 `native-smoke` 作业和同一批次的 Host 报告为准。若找不到原生作业或核验失败，请检查模板是否已同步以及编译作业的交接步骤。
+
+上线需协调更新 CM 调度器和 Linux 标准、mbx 构建库的两套固定入口。维护期间暂停新派发。先用下文的只读检查核对差异，按分支显式同步后复查所有入口，再恢复派发。普通 PR 不会自行更新构建库。
 
 ### 维护构建库
 
