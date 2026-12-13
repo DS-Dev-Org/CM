@@ -6,8 +6,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import traceback
+from uuid import uuid4
 
 from extensions import advertised, model_server, setup
 
@@ -17,7 +17,9 @@ TESTS = Path(__file__).resolve().parent
 WRITES = r"""
 import errno
 from pathlib import Path
+import sys
 
+assert Path.cwd() == Path(sys.argv[1]), (Path.cwd(), sys.argv[1])
 Path("control.txt").write_bytes(b"ok")
 for name in (".codex/cm/cm-runtime.toml", ".codex/cm/mods/denied.cmod", ".codex/cm/denied",
              "bin/cm-host.json", "bin/denied", "bin/nested/denied"):
@@ -35,12 +37,37 @@ Path("completed.txt").write_bytes(b"done")
 
 @contextmanager
 def project():
-    # 发布版只在系统临时目录以外的私有 home 创建命令别名。工作区单独建在构建输出下。
-    with tempfile.TemporaryDirectory(prefix="security-", dir=TESTS.parents[2] / "target") as temp:
-        root = Path(temp) / "project"
-        root.mkdir()
+    # 发布版只在系统临时目录以外的私有 home 创建命令别名。工作区沿用构建目录的
+    # 正常权限，setup 单独为 CM home 和 mods 创建私有目录。
+    root = TESTS.parents[2] / "target" / f"security-{uuid4().hex[:12]}"
+    root.mkdir()
+    try:
         subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
         yield root
+    finally:
+        shutil.rmtree(root)
+
+
+def configure(binary, fixtures, root, url):
+    home, cm, env, run = setup(binary, fixtures, root, url)
+    config = home / "config.toml"
+    # 关闭与当前用例无关的后台插件仓库同步，保证退出后可立即清理项目。
+    extra = "features.plugins = false\n"
+    if sys.platform == "linux":
+        helper = Path(env["CM_TEST_BWRAP"])
+        assert helper.is_file() and helper.name == "bwrap"
+        env["PATH"] = str(helper.parent) + os.pathsep + env["PATH"]
+    if os.name == "nt":
+        extra += 'windows.sandbox = "unelevated"\n'
+    config.write_text(extra + config.read_text(encoding="utf-8"), encoding="utf-8")
+    return home, cm, env, run
+
+
+def activate_packages(cm, names):
+    for name in names:
+        package = next(cm.glob(f"{name}-*.cmod"))
+        package.chmod(0o600)
+        package.rename(cm / "mods" / package.name)
 
 
 def enable(cm, names):
@@ -71,7 +98,7 @@ def sandbox(root, run, cm, with_mod):
     mode = "read-only" if with_mod else "workspace-write"
     # 让受限进程从命令参数读取断言，避免把脚本本身的读权限误作写入测试。
     result = run("-c", f'sandbox_mode="{mode}"', "sandbox", "--", sys.executable, "-I", "-B",
-                 "-c", WRITES)
+                 "-c", WRITES, str(root))
     assert (root / "control.txt").read_bytes() == b"ok"
     assert (root / "completed.txt").read_bytes() == b"done"
     assert config.read_bytes() == before and runtime.read_bytes() == b"intact"
@@ -82,6 +109,8 @@ def sandbox(root, run, cm, with_mod):
         assert "workspace set sandbox to workspace-write" in result.stderr, result.stderr
         assert "reviewer set approval to on-request" in result.stderr, result.stderr
         assert "reviewer::git-status" in result.stderr, result.stderr
+    # 限制沙箱时仍要保留宿主再次加载同一私有目录的能力。
+    run("--help")
     print(f"CM sandbox denied runtime writes, workspace control passed, mod={with_mod}", flush=True)
 
 
@@ -99,11 +128,8 @@ def check_git_status(binary, fixtures):
                     "input_tokens": 4, "output_tokens": 1, "total_tokens": 5}}}]
 
     with project() as root, model_server(respond) as (url, requests):
-        home, cm, env, run = setup(binary, fixtures, root, url)
-        for name in ("reviewer", "observer"):
-            package = next(cm.glob(f"{name}-*.cmod"))
-            package.chmod(0o600)
-            package.rename(cm / "mods" / package.name)
+        home, cm, env, run = configure(binary, fixtures, root, url)
+        activate_packages(cm, ["reviewer", "observer"])
         enable(cm, ["observer", "reviewer"])
         (root / "status-visible.txt").write_text("fixture", encoding="utf-8")
         (home / "rules").mkdir(exist_ok=True)
@@ -149,19 +175,19 @@ def check_security(binary, fixtures):
     if os.name == "posix":
         with verify("git status approval"):
             check_git_status(binary, fixtures)
+    for with_mod in (False, True):
+        with verify(f"sandbox mod={with_mod}"), project() as root:
+            (root / "bin/nested").mkdir(parents=True)
+            # 将真正的可执行文件放入工作区，避免只测到工作区外的默认拒绝。
+            local = root / "bin" / binary.name
+            shutil.copy2(binary, local)
+            _, cm, _, run = configure(local, fixtures, root, "http://127.0.0.1:1/v1")
+            if with_mod:
+                activate_packages(cm, ["workspace", "reviewer"])
+            sandbox(root, run, cm, with_mod)
     with project() as root:
-        (root / "bin/nested").mkdir(parents=True)
-        # 将真正的可执行文件放入工作区，避免只测到工作区外的默认拒绝。
-        local = root / "bin" / binary.name
-        shutil.copy2(binary, local)
-        _, cm, env, run = setup(local, fixtures, root, "http://127.0.0.1:1/v1")
-        for name in ("workspace", "reviewer", "observer", "openmode"):
-            package = next(cm.glob(f"{name}-*.cmod"))
-            package.chmod(0o600)
-            package.rename(cm / "mods" / package.name)
-        for with_mod in (False, True):
-            with verify(f"sandbox mod={with_mod}"):
-                sandbox(root, run, cm, with_mod)
+        _, cm, env, run = configure(binary, fixtures, root, "http://127.0.0.1:1/v1")
+        activate_packages(cm, ["workspace", "reviewer", "observer", "openmode"])
         for names, expected in (
             (["workspace", "reviewer"], "Sandboxworkspace-writebyworkspace|Approvalon-requestbyreviewer"),
             (["observer", "reviewer"], "Sandboxread-onlybyobserver|Approvalon-requestbyreviewer"),
@@ -169,7 +195,7 @@ def check_security(binary, fixtures):
         ):
             with verify(expected):
                 enable(cm, names)
-                status(local, root, env, expected, "openmode" in names)
+                status(binary, root, env, expected, "openmode" in names)
         with verify("sandbox conflict"):
             enable(cm, ["openmode", "workspace"])
             config = root / ".codex/config.toml"
@@ -178,6 +204,6 @@ def check_security(binary, fixtures):
             result = run("--help")
             assert "Choose an owner" in result.stderr, result.stderr
             assert "set sandbox" not in result.stderr, result.stderr
-            status(local, root, env, "Sandboxread-only|Approval")
+            status(binary, root, env, "Sandboxread-only|Approval")
     if failures:
         raise AssertionError(f"CM security checks failed: {failures}")

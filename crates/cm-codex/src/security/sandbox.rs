@@ -35,24 +35,29 @@ fn restrict(
             FileSystemAccessMode::Write,
         )]);
     }
-    // 去掉同名和更深层的写入授权。仅追加父目录只读规则会被更具体的写授权覆盖。
-    for entry in &mut policy.entries {
-        if !entry.access.can_write() {
-            continue;
+    // 移除直接授权后再计算保护范围。重复的只读规则会让 Windows 沙箱
+    // 给原本就受父目录保护的 CM 私有目录额外写入 ACL。
+    let entries = std::mem::take(&mut policy.entries);
+    for entry in entries {
+        if entry.access.can_write() {
+            let dir = match &entry.path {
+                FileSystemPath::Path { path } => Some(path.to_abs_path()?.as_path().to_owned()),
+                FileSystemPath::Special {
+                    value: FileSystemSpecialPath::Tmpdir,
+                } => Some(std::env::temp_dir()),
+                FileSystemPath::Special {
+                    value: FileSystemSpecialPath::SlashTmp,
+                } => Some(PathBuf::from("/tmp")),
+                _ => None,
+            };
+            if let Some(dir) = dir
+                && dir.is_absolute()
+                && protected.contains(&dir)?
+            {
+                continue;
+            }
         }
-        let dir = match &entry.path {
-            FileSystemPath::Path { path } => path.to_abs_path()?.as_path().to_owned(),
-            FileSystemPath::Special {
-                value: FileSystemSpecialPath::Tmpdir,
-            } => std::env::temp_dir(),
-            FileSystemPath::Special {
-                value: FileSystemSpecialPath::SlashTmp,
-            } => PathBuf::from("/tmp"),
-            _ => continue,
-        };
-        if dir.is_absolute() && protected.contains(&dir)? {
-            entry.access = FileSystemAccessMode::Read;
-        }
+        policy.entries.push(entry);
     }
     // 当外层工作区仍可写时，给每个被覆盖的运行时目录单独设只读。
     for root in protected.roots() {

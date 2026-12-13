@@ -479,7 +479,14 @@ fn compile_mod(root: &Path, platform: &Platform, mode: Cache, directory: &Path) 
     )
 }
 
-fn compile_host(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
+fn compile_upstream(
+    root: &Path,
+    upstream: &Path,
+    platform: &Platform,
+    mode: Cache,
+    package: &str,
+    binary: &str,
+) -> Result {
     let toolchain = upstream_toolchain(upstream)?;
     let mut build = mode.cargo(root, platform, upstream);
     build.env("RUSTUP_TOOLCHAIN", toolchain);
@@ -488,9 +495,9 @@ fn compile_host(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) 
         "--locked",
         "--release",
         "-p",
-        "codex-cli",
+        package,
         "--bin",
-        "cm",
+        binary,
     ]);
     build.env("CARGO_TARGET_DIR", upstream.join("target"));
     build.env("CARGO_PROFILE_RELEASE_DEBUG", "0");
@@ -548,7 +555,8 @@ fn smoke(
 ) -> Result {
     let windows = platform.host.contains("windows");
     let scratch = windows_temp(root, platform)?;
-    let binary = programs::load(root)?["host"].path(root)?;
+    let programs = programs::load(root)?;
+    let binary = programs["host"].path(root)?;
     if binary != host_binary(upstream, platform) {
         return Err("Host 清单与目标架构不一致".into());
     }
@@ -568,6 +576,16 @@ fn smoke(
         .arg("--fixtures")
         .arg(root.join("target/host-fixtures"))
         .arg(&binary);
+    if platform.host.contains("linux") {
+        let helper = programs
+            .get("bwrap")
+            .ok_or("Linux 沙箱缺少 bwrap")?
+            .path(root)?;
+        if helper != binary.with_file_name("bwrap") {
+            return Err("bwrap 清单与目标架构不一致".into());
+        }
+        smoke.env("CM_TEST_BWRAP", helper);
+    }
     if let Some(scratch) = &scratch {
         smoke.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
     }

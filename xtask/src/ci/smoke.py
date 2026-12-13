@@ -91,7 +91,7 @@ def context(target, programs, fixtures):
     env.update(python=sys.version, system=platform.system(), arch=platform.machine(),
                release=platform.release(), libc=platform.libc_ver())
     binaries = {key: ref["sha256"] for key, ref in programs.items()
-                if key == "host" or key.startswith("mod-")}
+                if key in ("host", "bwrap") or key.startswith("mod-")}
     data = {p.relative_to(fixtures).as_posix(): file_hash(p)
             for p in sorted(fixtures.rglob("*")) if p.is_file()}
     if "host" not in binaries:
@@ -108,7 +108,7 @@ def inputs(case, ctx, tests=TESTS, posix=os.name == "posix"):
     if case == "cli":
         record["binaries"] = {"host": ctx["binaries"]["host"]}
         record["data"] = {}
-    elif not ctx["data"] or len(ctx["binaries"]) < 2:
+    elif not ctx["data"] or not any(key.startswith("mod-") for key in ctx["binaries"]):
         raise ValueError("测试 mod 或夹具缺失，请重新执行 test")
     return record
 

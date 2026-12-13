@@ -98,6 +98,9 @@ def exercise(tests):
         ctx[section][name] += "2"
         assert changed(before) == (set(cases) if name in ("mod-a", "mods/greet.cmod") else set(before))
     before = hashes()
+    ctx["binaries"]["bwrap"] = "sandbox-helper"
+    assert changed(before) == set(cases)
+    before = hashes()
     ctx["target"] = "another"
     assert changed(before) == set(before)
 
