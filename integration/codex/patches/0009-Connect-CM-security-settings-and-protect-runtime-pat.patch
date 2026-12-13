@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: DSLZL <q2891362919@163.com>
-Date: Mon, 14 Dec 2026 01:15:43 +0800
+Date: Mon, 14 Dec 2026 01:35:31 +0800
 Subject: [PATCH] Connect CM security settings and protect runtime paths
 
 
@@ -94,27 +94,29 @@ index fa05e254c565d005c1693ff992e3113bb21394b1..7bb7406d868683dcaa55758d9efa7102
          request.sandbox_override = sandbox_override;
          Self::from_sandbox_exec_request(request, options, workspace_roots).await
 diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
-index 0f17709ad08ede05c1e8582285116dcd64d5c3f2..eb0e965b2a3dfc86a67aa3664e417ef590ba9bfb 100644
+index 0f17709ad08ede05c1e8582285116dcd64d5c3f2..fbcbf27688c1f6d020267cc0abd68765338543b7 100644
 --- a/codex-rs/core/src/session/mod.rs
 +++ b/codex-rs/core/src/session/mod.rs
-@@ -3601,6 +3601,9 @@ impl Session {
+@@ -3601,6 +3601,19 @@ impl Session {
              available_decisions: Some(available_decisions),
              parsed_cmd,
          };
-+        if cm_codex::security::auto_approve(&turn_context.extension_data, &request).await {
-+            return ReviewDecision::Approved;
++        if let Some(audit) = cm_codex::security::auto_approve(&request).await {
++            if turn_context.config.ephemeral {
++                self.send_event(turn_context, EventMsg::Warning(audit)).await;
++                return ReviewDecision::Approved;
++            }
++            if self.live_thread().is_some()
++                && self.try_ensure_rollout_materialized(PersistContext::Standard).await.is_ok()
++                && self.persist_rollout_items(&[RolloutItem::EventMsg(EventMsg::Warning(audit))]).await
++                && self.flush_rollout().await.is_ok()
++            {
++                return ReviewDecision::Approved;
++            }
 +        }
          // The pending approval owns the proposal during review. An accepted
          // reply transfers it back to the invocation for setup and sandbox retries.
          let mut command = command_approval
-@@ -4394,6 +4397,7 @@ impl Session {
-         )
-         .await
-         .map_err(std::io::Error::other)?;
-+        cm_codex::security::record(&turn_context.extension_data, &mut items);
-         // Save the originating history budget for replay.
-         // Preserve any existing tool-specific override.
-         let policy: codex_utils_output_truncation::TruncationPolicy =
 diff --git a/codex-rs/core/src/session/turn_context.rs b/codex-rs/core/src/session/turn_context.rs
 index c9bfc38512e5f4be930e4acfb0c2a36145b97d0f..62a95b9272b1fc2260b8b60ecc7bf5e27fdce4e3 100644
 --- a/codex-rs/core/src/session/turn_context.rs
@@ -172,6 +174,24 @@ index 5cd1dba9a1bc01973cfa068d40e9061317e9078a..0149bbb2d4c61d5572049c1ac3dd4f59
          let request = SandboxExecRequest {
              native_program: None,
              command: argv,
+diff --git a/codex-rs/rollout/src/policy.rs b/codex-rs/rollout/src/policy.rs
+index fd0d1d2079b7d38786c65b84c927d8d3cae9d87d..e616aca4b9ab7dc88d0b6c6895c8a52e33894abf 100644
+--- a/codex-rs/rollout/src/policy.rs
++++ b/codex-rs/rollout/src/policy.rs
+@@ -135,6 +135,13 @@ fn persisted_event_msg(
+     history_mode: ThreadHistoryMode,
+ ) -> Option<Cow<'_, EventMsg>> {
+     match ev {
++        EventMsg::Warning(warning) if warning.message.strip_prefix("CM auto-approval ")
++            .and_then(|body| serde_json::from_str::<std::collections::BTreeMap<String, String>>(body).ok())
++            .is_some_and(|audit| audit.len() == 4 && ["mod_id", "rule", "call_id", "turn_id"]
++                .iter().all(|&key| audit.get(key).is_some_and(|value| !value.is_empty()))) =>
++        {
++            Some(Cow::Borrowed(ev))
++        }
+         EventMsg::RawResponseCompleted(event) => {
+             event.guardian.is_some().then_some(Cow::Borrowed(ev))
+         }
 diff --git a/codex-rs/tui/src/chatwidget/rendering.rs b/codex-rs/tui/src/chatwidget/rendering.rs
 index 627afa2799538bef320754b1551930b727c09945..4871cbb67a693b1cee36ae2233a4394f56dec698 100644
 --- a/codex-rs/tui/src/chatwidget/rendering.rs

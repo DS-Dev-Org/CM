@@ -133,16 +133,9 @@ pub fn restore(thread: &str, history: &[RolloutItem]) {
     for item in history {
         if let RolloutItem::ResponseItem(entry) = item
             && let Some(value) = entry.metadata.as_ref().and_then(|m| m.cm_rewrites.as_ref())
-            && let Some(records) = value.as_array()
+            && let Ok(saved) = serde_json::from_value::<Vec<Saved>>(value.clone())
         {
-            let saved: Vec<Saved> = records
-                .iter()
-                .filter(|r| r.get("revision").is_some())
-                .filter_map(|r| serde_json::from_value(r.clone()).ok())
-                .collect();
-            if !saved.is_empty() {
-                ui::remember(thread, saved, true);
-            }
+            ui::remember(thread, saved, true);
         }
     }
 }

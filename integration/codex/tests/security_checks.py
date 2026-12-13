@@ -1,4 +1,5 @@
 """用真实 Host、真实沙箱和独立临时目录验证安全设置。"""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -6,8 +7,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 
-from extensions import model_server, setup
+from extensions import advertised, model_server, setup
 
 TESTS = Path(__file__).resolve().parent
 
@@ -29,6 +31,16 @@ for name in (".codex/cm/cm-runtime.toml", ".codex/cm/mods/denied.cmod", ".codex/
         raise AssertionError(f"sandbox wrote {name}")
 Path("completed.txt").write_bytes(b"done")
 """
+
+
+@contextmanager
+def project():
+    # 发布版只在系统临时目录以外的私有 home 创建命令别名。工作区单独建在构建输出下。
+    with tempfile.TemporaryDirectory(prefix="security-", dir=TESTS.parents[2] / "target") as temp:
+        root = Path(temp) / "project"
+        root.mkdir()
+        subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+        yield root
 
 
 def enable(cm, names):
@@ -57,8 +69,9 @@ def sandbox(root, run, cm, with_mod):
     for mark in ("control.txt", "completed.txt"):
         (root / mark).unlink(missing_ok=True)
     mode = "read-only" if with_mod else "workspace-write"
+    # 让受限进程从命令参数读取断言，避免把脚本本身的读权限误作写入测试。
     result = run("-c", f'sandbox_mode="{mode}"', "sandbox", "--", sys.executable, "-I", "-B",
-                 str(root / "writes.py"))
+                 "-c", WRITES)
     assert (root / "control.txt").read_bytes() == b"ok"
     assert (root / "completed.txt").read_bytes() == b"done"
     assert config.read_bytes() == before and runtime.read_bytes() == b"intact"
@@ -75,7 +88,8 @@ def sandbox(root, run, cm, with_mod):
 def check_git_status(binary, fixtures):
     def respond(request, key):
         item = {"type": "function_call", "call_id": "cm-status", "name": "exec_command",
-                "arguments": json.dumps({"cmd": "git status", "yield_time_ms": 10000})}
+                "arguments": json.dumps({"cmd": "git status", "shell": "/bin/bash", "login": False,
+                                         "yield_time_ms": 10000})}
         if any(entry.get("type") == "function_call_output" for entry in request.get("input", [])):
             item = {"type": "message", "role": "assistant", "id": "done",
                     "content": [{"type": "output_text", "text": "Status received"}]}
@@ -84,56 +98,86 @@ def check_git_status(binary, fixtures):
                 {"type": "response.completed", "response": {"id": key, "usage": {
                     "input_tokens": 4, "output_tokens": 1, "total_tokens": 5}}}]
 
-    with tempfile.TemporaryDirectory(prefix="cm-approval-") as temp, model_server(respond) as (url, requests):
-        root = Path(temp).resolve()
+    with project() as root, model_server(respond) as (url, requests):
         home, cm, env, run = setup(binary, fixtures, root, url)
         for name in ("reviewer", "observer"):
             package = next(cm.glob(f"{name}-*.cmod"))
             package.chmod(0o600)
             package.rename(cm / "mods" / package.name)
         enable(cm, ["observer", "reviewer"])
-        subprocess.run(["git", "init", "--quiet"], cwd=root, env=env, check=True)
         (root / "status-visible.txt").write_text("fixture", encoding="utf-8")
         (home / "rules").mkdir(exist_ok=True)
         (home / "rules/default.rules").write_text(
             'prefix_rule(pattern=["git", "status"], decision="prompt")\n', encoding="utf-8")
         run("exec", "--skip-git-repo-check", "Check git status")
         assert len(requests) == 2, len(requests)
-        assert any(item.get("call_id") == "cm-status" and "status-visible.txt" in str(item.get("output"))
-                   for item in requests[-1]["input"]), "git status 未实际执行"
-        assert "security.auto_approve" not in str(requests[-1]["input"])
+        tools = [tool.get("name") for tool in advertised(requests[0])]
+        assert "exec_command" in tools, tools
+        outputs = [str(item["output"]) for item in requests[-1]["input"]
+                   if item.get("type") == "function_call_output" and item.get("call_id") == "cm-status"]
+        assert "CM auto-approval" not in str(requests[-1]["input"])
         rows = [json.loads(line) for path in (home / "sessions").rglob("*.jsonl")
                 for line in path.read_text(encoding="utf-8").splitlines()]
-        approvals = [a for row in rows for a in (row.get("metadata") or {}).get("cm_rewrites", [])
-                     if a.get("kind") == "security.auto_approve"]
-        assert approvals == [{"kind": "security.auto_approve", "call_id": "cm-status",
-                              "mod_id": "reviewer", "rule": "git-status"}], approvals
+        messages = [(i, row["payload"]["message"]) for i, row in enumerate(rows)
+                    if row.get("type") == "event_msg" and row["payload"].get("type") == "warning"]
+        approvals = [(i, json.loads(text.removeprefix("CM auto-approval ")))
+                     for i, text in messages if text.startswith("CM auto-approval ")]
+        assert len(approvals) == 1, (approvals, [item[-600:] for item in outputs])
+        index, audit = approvals[0]
+        assert audit.pop("turn_id")
+        assert audit == {"call_id": "cm-status", "mod_id": "reviewer", "rule": "git-status"}, audit
+        assert any(row.get("type") == "response_item"
+                   and row["payload"].get("type") == "function_call_output"
+                   and row["payload"].get("call_id") == "cm-status" for row in rows[index + 1:]), (
+                       "自动批准必须先于工具结果写入会话")
+        assert len(outputs) == 1 and "status-visible.txt" in outputs[0], [item[-600:] for item in outputs]
         print("CM git status executed and approval recorded for reviewer::git-status", flush=True)
 
 
 def check_security(binary, fixtures):
+    # 各项独立给出结果。任何一项失败都会使整个扩展套件失败。
+    failures = []
+
+    @contextmanager
+    def verify(name):
+        try:
+            yield
+        except Exception:
+            failures.append(name)
+            traceback.print_exc()
+
     if os.name == "posix":
-        check_git_status(binary, fixtures)
-    with tempfile.TemporaryDirectory(prefix="cm-security-") as temp:
-        root = Path(temp).resolve()
+        with verify("git status approval"):
+            check_git_status(binary, fixtures)
+    with project() as root:
         (root / "bin/nested").mkdir(parents=True)
         # 将真正的可执行文件放入工作区，避免只测到工作区外的默认拒绝。
         local = root / "bin" / binary.name
         shutil.copy2(binary, local)
-        (root / "writes.py").write_text(WRITES, encoding="utf-8")
         _, cm, env, run = setup(local, fixtures, root, "http://127.0.0.1:1/v1")
         for name in ("workspace", "reviewer", "observer", "openmode"):
             package = next(cm.glob(f"{name}-*.cmod"))
             package.chmod(0o600)
             package.rename(cm / "mods" / package.name)
-        sandbox(root, run, cm, False)
-        sandbox(root, run, cm, True)
-        status(local, root, env, "Sandboxworkspace-writebyworkspace|Approvalon-requestbyreviewer")
-        enable(cm, ["observer", "reviewer"])
-        status(local, root, env, "Sandboxread-onlybyobserver|Approvalon-requestbyreviewer")
-        enable(cm, ["openmode"])
-        status(local, root, env, "Sandboxdanger-full-accessbyopenmode", True)
-        enable(cm, ["observer", "workspace"])
-        result = run("--help")
-        assert "Choose an owner" in result.stderr, result.stderr
-        assert "set sandbox" not in result.stderr, result.stderr
+        for with_mod in (False, True):
+            with verify(f"sandbox mod={with_mod}"):
+                sandbox(root, run, cm, with_mod)
+        for names, expected in (
+            (["workspace", "reviewer"], "Sandboxworkspace-writebyworkspace|Approvalon-requestbyreviewer"),
+            (["observer", "reviewer"], "Sandboxread-onlybyobserver|Approvalon-requestbyreviewer"),
+            (["openmode"], "Sandboxdanger-full-accessbyopenmode"),
+        ):
+            with verify(expected):
+                enable(cm, names)
+                status(local, root, env, expected, "openmode" in names)
+        with verify("sandbox conflict"):
+            enable(cm, ["openmode", "workspace"])
+            config = root / ".codex/config.toml"
+            config.write_text('sandbox_mode = "read-only"\n' + config.read_text(encoding="utf-8"),
+                              encoding="utf-8")
+            result = run("--help")
+            assert "Choose an owner" in result.stderr, result.stderr
+            assert "set sandbox" not in result.stderr, result.stderr
+            status(local, root, env, "Sandboxread-only|Approval")
+    if failures:
+        raise AssertionError(f"CM security checks failed: {failures}")
