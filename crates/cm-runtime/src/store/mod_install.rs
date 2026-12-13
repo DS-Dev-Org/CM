@@ -208,6 +208,14 @@ fn ingest_mode(
         let _ = profile::discard(&transaction.objects, &name, stage_identity);
     }
     result?;
+    if !preview
+        && let Some(notice) = crate::ext::security::installation_notice(
+            &snapshot.id,
+            &snapshot.manifest.contributions,
+        )
+    {
+        transaction.install_notices.push(notice);
+    }
     transaction.next.provenance.remove(&snapshot.id);
     if let Some((proof, pins)) = proof {
         transaction

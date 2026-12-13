@@ -9,6 +9,7 @@ pub mod content;
 pub mod display;
 pub mod input;
 pub mod model_request;
+pub mod security;
 pub mod tools;
 pub use crate::manifest::{Contribution, Kind};
 use cm_abi::Event;
@@ -195,6 +196,33 @@ pub const POINTS: &[ExtPoint] = &[
         Exclusive,
         Fixed,
         Experimental
+    ),
+    point!(
+        "security.sandbox",
+        "security.sandbox",
+        SandboxMode,
+        Instance,
+        Exclusive,
+        Fixed,
+        Stable
+    ),
+    point!(
+        "security.approval",
+        "security.approval",
+        ApprovalMode,
+        Instance,
+        Exclusive,
+        Fixed,
+        Stable
+    ),
+    point!(
+        "security.auto_approve",
+        "security.auto_approve",
+        AutoApprove,
+        Request,
+        Stack,
+        Fixed,
+        Stable
     ),
     point!(
         "module.disable",

@@ -375,6 +375,7 @@ pub(crate) struct Transaction {
     pinned_inputs: Vec<InputPin>,
     pinned_directories: Vec<Directory>,
     pub(crate) state_guard: Option<crate::state::Guard>,
+    pub(crate) install_notices: Vec<String>,
 }
 
 impl Transaction {
@@ -495,6 +496,7 @@ impl Transaction {
                 pinned_inputs,
                 pinned_directories: vec![store, inbox],
                 state_guard: None,
+                install_notices: Vec::new(),
             })
         })();
         result.map_err(|e| failure(&e))
@@ -607,6 +609,9 @@ impl Transaction {
             .map_err(|_| {
                 failure("committed: active descriptor renamed; directory durability is uncertain")
             })?;
+        for notice in self.install_notices {
+            eprintln!("{notice}");
+        }
         Ok(
             serde_json::json!({"schema_version":1, "committed":true, "generation":active.generation,
             "installed":next.installed, "enabled":next.enabled, "restart_required":true,

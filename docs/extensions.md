@@ -19,6 +19,9 @@
 | `tool.wrap` | `tool.edit` | `tool_around` | Service | Request | Chain | ToolTarget | 1.0 | Stable |
 | `tool.replace` | `tool.edit` | `tool_replacement` | Service | Request | Exclusive | ToolTarget | 1.0 | Stable |
 | `tool.schedule` | `tool.schedule` | `tool_schedule` | Service | Turn | Exclusive | Fixed | 1.0 | Experimental |
+| `security.sandbox` | `security.sandbox` | `sandbox_mode` | Service | Instance | Exclusive | Fixed | 1.0 | Stable |
+| `security.approval` | `security.approval` | `approval_mode` | Service | Instance | Exclusive | Fixed | 1.0 | Stable |
+| `security.auto_approve` | `security.auto_approve` | `auto_approve` | Service | Request | Stack | Fixed | 1.0 | Stable |
 | `module.disable` | `module.disable` | `module_disable` | Service | Instance | Stack | Module | 1.0 | Stable |
 | `service` | `service` | `service` | Service | Request | Exclusive | Service | 1.0 | Stable |
 | `lifecycle` | `runtime.lifecycle.v1` | `lifecycle` | Service | Instance | Stack | Owned | 1.0 | Stable |

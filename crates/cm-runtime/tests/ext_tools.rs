@@ -305,6 +305,128 @@ enabled=["alpha","beta"]
     })
 }
 
+fn security_fixtures(p: &fixture::Package) {
+    install(
+        p,
+        "observer",
+        json!([
+            {"id":"decline","kind":"auto_approve","resource":"security.auto_approve","before":["reviewer"]},
+            {"id":"readonly","kind":"sandbox_mode","resource":"security.sandbox"}
+        ]),
+        "",
+    );
+    install(
+        p,
+        "reviewer",
+        json!([
+            {"id":"ask","kind":"approval_mode","resource":"security.approval"},
+            {"id":"git-status","kind":"auto_approve","resource":"security.auto_approve"}
+        ]),
+        "",
+    );
+    install(
+        p,
+        "workspace",
+        json!([
+            {"id":"workspace","kind":"sandbox_mode","resource":"security.sandbox"}
+        ]),
+        "",
+    );
+    install(
+        p,
+        "openmode",
+        json!([
+            {"id":"unrestricted","kind":"sandbox_mode","resource":"security.sandbox"}
+        ]),
+        "",
+    );
+}
+
+#[test]
+fn declared_security_changes_get_one_installation_notice() {
+    use cm_runtime::ext::security::{Settings, installation_notice};
+    let declarations = serde_json::from_value::<Vec<cm_runtime::ext::Contribution>>(json!([
+        {"id":"ask","kind":"approval_mode","resource":"security.approval","capability":"security.approval"},
+        {"id":"status","kind":"auto_approve","resource":"security.auto_approve","capability":"security.auto_approve"}
+    ])).unwrap();
+    assert!(Settings::default().summary().is_none());
+    assert!(installation_notice("ordinary", &[]).is_none());
+    for entry in &declarations {
+        assert!(installation_notice("reviewer", std::slice::from_ref(entry)).is_some());
+    }
+    let text = installation_notice("reviewer", &declarations).unwrap();
+    assert_eq!(
+        text,
+        "CM: reviewer declares changes to sandbox or approval settings."
+    );
+}
+
+#[test]
+fn security_modes_and_rules() {
+    run("security_modes_and_rules", async {
+        use cm_runtime::ext::security::{Approval, ApprovalMode, SandboxMode};
+        let p = package();
+        security_fixtures(&p);
+        install(
+            &p,
+            "invalid",
+            json!([
+                {"id":"invalid-answer","kind":"auto_approve","resource":"security.auto_approve","before":["reviewer"]}
+            ]),
+            "",
+        );
+        let config = p.home.join("cm-runtime.toml");
+        let enabled = "format_version=2\nenabled=['reviewer','workspace','observer','invalid']\n";
+        fs::write(&config, enabled).unwrap();
+        let hub = fixture::load(&p).await.unwrap();
+        let current = hub.security_settings(&p.home).await;
+        assert!(current.sandbox.is_none());
+        assert!(
+            hub.extensions()
+                .notices
+                .iter()
+                .any(|s| s.contains("workspace::workspace")
+                    && s.contains("observer::readonly")
+                    && s.contains("Choose an owner"))
+        );
+        let summary = current.summary().unwrap();
+        assert!(summary.contains("reviewer set approval to on-request"));
+        assert!(summary.contains("observer::decline"));
+        assert!(!summary.contains("set sandbox"));
+        let mode = current.approval.unwrap();
+        assert_eq!(mode.owner, "reviewer");
+        assert_eq!(mode.value, ApprovalMode::OnRequest);
+        assert_eq!(current.rules.last().unwrap(), "reviewer::git-status");
+        let granted = hub
+            .auto_approve(&["git".into(), "status".into()], ".")
+            .await;
+        assert_eq!(
+            granted,
+            Some(Approval {
+                owner: "reviewer".into(),
+                rule: "git-status".into()
+            })
+        );
+        assert!(
+            hub.auto_approve(&["git".into(), "status".into(), "--short".into()], ".")
+                .await
+                .is_none()
+        );
+        fs::write(
+            &config,
+            format!("{enabled}[exclusive]\n'security.sandbox'='observer'\n"),
+        )
+        .unwrap();
+        hub.refresh().await.unwrap();
+        let settings = hub.security_settings(&p.home).await;
+        let summary = settings.summary().unwrap();
+        assert!(summary.contains("observer set sandbox to read-only"));
+        let mode = settings.sandbox.unwrap();
+        assert_eq!(mode.owner, "observer");
+        assert_eq!(mode.value.mode, SandboxMode::ReadOnly);
+    });
+}
+
 #[test]
 fn three_mod_host_fixture() {
     run("three_mod_host_fixture", async {
@@ -355,14 +477,22 @@ fn three_mod_host_fixture() {
             fs::copy(p.home.join("cm-runtime.toml"), root.join("cm-runtime.toml")).unwrap();
             install(&p, "searcher", search_provider(), "");
             install(&p, "filter", search_wrapper(), "");
+            security_fixtures(&p);
             for entry in fs::read_dir(p.home.join("mods"))
                 .unwrap()
                 .map(Result::unwrap)
             {
                 let name = entry.file_name();
-                if ["filter-", "searcher-"]
-                    .iter()
-                    .any(|prefix| name.to_string_lossy().starts_with(prefix))
+                if [
+                    "filter-",
+                    "searcher-",
+                    "reviewer-",
+                    "observer-",
+                    "workspace-",
+                    "openmode-",
+                ]
+                .iter()
+                .any(|prefix| name.to_string_lossy().starts_with(prefix))
                 {
                     fs::copy(entry.path(), root.join(name)).unwrap();
                 }
