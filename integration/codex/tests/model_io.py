@@ -233,7 +233,7 @@ def check_translation(binary, fixtures):
         assert messages(requests[0]["input"], "user").count("Hello world") == 1
         assert "Follow up" not in messages(requests[0]["input"], "user")
         assert messages(requests[1]["input"], "assistant").count("English answer") == 1
-        assert messages(requests[1]["input"], "user").count("Follow up") == 1, "one follow-up is expected after the first response"
+        assert messages(requests[1]["input"], "user").count("Follow up") == 1, "the follow-up should appear only once"
         rows = history(home)
         assert messages([r["payload"] for r in rows], "assistant").count("English answer") == 1
         assert messages([r["payload"] for r in rows], "user").count("Follow up") == 1
