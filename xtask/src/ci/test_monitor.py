@@ -133,6 +133,11 @@ def retry():
         return run(int(path.split("/")[-1]),103,status="completed",conclusion="failure",created_at=stamp)
 
     entry = dict(plan=plan,attempts=[dict(id=71,attempt=1,url="first")])
+    collect(lambda path:run(71,103,display_title="CM test"),entry,actor)
+    assert "verified" not in entry and len(entry["attempts"]) == 1
+    wrong = deepcopy(entry)
+    reject(lambda:collect(lambda path:run(71,103,head_sha="0"*40),wrong,actor))
+    reject(lambda:collect(lambda path:run(71,103,display_title="CM test",status="completed"),wrong,actor))
     collect(api,entry,actor)
     collect(api,entry,actor)
     assert [x["id"] for x in entry["attempts"]] == [71,72]

@@ -96,7 +96,24 @@ def collect(api, entry, actor):
     repo = plan["worker"]["repository"]
     path = f"repos/{repo}/actions/runs/{rid}"
     run = api(path)
-    require(run["id"] == rid and matches(plan, run, actor), "返回的运行与目标不同")
+    require(run["id"] == rid, "派发返回的运行编号不同")
+    if not matches(plan, run, actor):
+        # 首次响应未能证明身份时只能继续读同一编号，不重新派发或提前取消。
+        fields = (("workflow", run.get("path") != plan["worker"]["path"]),
+                  ("event", run.get("event") != "workflow_dispatch"),
+                  ("branch", run.get("head_branch") != "ci-test"),
+                  ("commit", run.get("head_sha") != plan["worker"]["sha"]),
+                  ("actor", run.get("actor", {}).get("id") != actor),
+                  ("repository", run.get("repository", {}).get("full_name") != repo),
+                  ("head_repository", run.get("head_repository", {}).get("full_name") != repo),
+                  ("batch", binding(run, repo, actor) != (plan["source"]["pr"],plan["dispatch"]["run_id"],
+                                                         plan["dispatch"]["attempt"],plan["source"]["sha"])))
+        invalid = [key for key, changed in fields if changed]
+        attempts = attempt.setdefault("identity_checks", [])
+        attempts.append(invalid)
+        if len(attempts) < 3 and run["status"] != "completed" and invalid == ["batch"]:
+            return
+        raise ValueError("构建库运行身份不匹配 " + ", ".join(invalid))
     if run["status"] != "completed":
         return
     jobs = api(path + f"/attempts/{run['run_attempt']}/jobs")["jobs"]
