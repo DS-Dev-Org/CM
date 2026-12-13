@@ -232,6 +232,7 @@ def check_translation(binary, fixtures):
         assert len(requests) == 2
         assert messages(requests[0]["input"], "user").count("Hello world") == 1
         assert "English answer" in messages(requests[1]["input"], "assistant")
+        assert "Follow up" in messages(requests[1]["input"], "user")
         rows = history(home)
         assert "English answer" in messages([r["payload"] for r in rows], "assistant")
         assert "中文回复" not in str(rows) and "中文回复" not in str(requests)
