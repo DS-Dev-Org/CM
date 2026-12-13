@@ -248,6 +248,8 @@ supports_standalone_web_search = true
 
 
 def verify_extensions(binary, fixtures):
+    from security_checks import check_security
+    check_security(binary, fixtures)
     with tempfile.TemporaryDirectory(prefix="cm-extensions-") as directory, model_server() as (url, requests):
         root = Path(directory).resolve()
         home, cm, env, run = setup(binary, fixtures, root, url)

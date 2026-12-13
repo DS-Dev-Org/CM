@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DSLZL <q2891362919@163.com>
+Date: Mon, 14 Dec 2026 01:15:43 +0800
+Subject: [PATCH] Connect CM security settings and protect runtime paths
+
+
+diff --git a/codex-rs/cli/src/debug_sandbox.rs b/codex-rs/cli/src/debug_sandbox.rs
+index 7b1ca9e36fbad802f2c2c50df3928681ae73bb4a..14f0f3135ac6872a0e84d1fe8ab8c4a2062e46c2 100644
+--- a/codex-rs/cli/src/debug_sandbox.rs
++++ b/codex-rs/cli/src/debug_sandbox.rs
+@@ -471,6 +471,11 @@ async fn start_command_under_sandbox(
+                     .map(PathUri::to_abs_path)
+                     .collect::<std::io::Result<Vec<_>>>()
+                     .context("invalid Windows sandbox workspace roots")?;
++                let session_profile = cm_codex::security::protect(
++                    session_profile.materialize_project_roots_with_workspace_roots(&workspace_roots),
++                    cwd.as_path(),
++                    |path| PathUri::from_host_native_path(path).map(Into::into),
++                );
+                 let exit_code = run_command_under_windows_session(
+                     &config,
+                     &session_profile,
+@@ -554,6 +559,11 @@ async fn start_command_under_sandbox(
+         }
+         env_map
+     };
++    let permission_profile = cm_codex::security::protect(
++        permission_profile.materialize_project_roots_with_path_uris(workspace_roots.as_deref().unwrap_or_default()),
++        &cwd.to_path_buf(),
++        |path| PathUri::from_host_native_path(path).map(Into::into),
++    );
+     let wrapped = manager.transform(SandboxTransformRequest {
+         command: SandboxCommand {
+             program: program.into(),
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+index a924689e0e0038676d964718a994704a9d4da0db..6a45a5a2bc405ef2c85c7c6677b5cc4814b11495 100644
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -4195,6 +4195,11 @@ impl Config {
+                 profile_workspace_roots.clear();
+             }
+         }
++        if cm_codex::security::apply_sandbox(&mut permission_profile)? {
++            file_system_sandbox_policy = permission_profile.file_system_sandbox_policy();
++            active_permission_profile = None;
++            profile_workspace_roots.clear();
++        }
+         let prepared_network = PreparedNetworkConfig::from_inputs(NetworkConfigInputs {
+             configured_proxy: configured_network_proxy_config,
+             feature_enabled: enable_network_proxy,
+@@ -4221,6 +4226,7 @@ impl Config {
+                     AskForApproval::default()
+                 }
+             });
++        approval_policy = cm_codex::security::approval(approval_policy);
+         if !approval_policy_was_explicit
+             && let Err(err) = constrained_approval_policy.can_set(&approval_policy)
+         {
+diff --git a/codex-rs/core/src/exec.rs b/codex-rs/core/src/exec.rs
+index 252d3de41a1829fbf607ecafef86555296c5a69b..c1b4fb64803c33f27e8022948e48a53b988cd790 100644
+--- a/codex-rs/core/src/exec.rs
++++ b/codex-rs/core/src/exec.rs
+@@ -377,6 +377,11 @@ pub async fn build_exec_request(
+     } else {
+         &[]
+     };
++    let permission_profile = &cm_codex::security::protect(
++        permission_profile.clone().materialize_project_roots_with_path_uris(policy_roots),
++        sandbox_cwd.as_path(),
++        |path| PathUri::from_host_native_path(path).map(Into::into),
++    );
+     let request = SandboxTransformRequest {
+         command,
+         permissions: permission_profile,
+diff --git a/codex-rs/core/src/sandboxing/mod.rs b/codex-rs/core/src/sandboxing/mod.rs
+index fa05e254c565d005c1693ff992e3113bb21394b1..7bb7406d868683dcaa55758d9efa7102c1ca2971 100644
+--- a/codex-rs/core/src/sandboxing/mod.rs
++++ b/codex-rs/core/src/sandboxing/mod.rs
+@@ -213,6 +213,16 @@ impl ExecRequest {
+         sandbox_override: SandboxOverride,
+     ) -> Result<Self, CodexErr> {
+         let workspace_roots = request.workspace_roots.unwrap_or_default();
++        let mut request = request;
++        let permissions = cm_codex::security::protect(
++            codex_sandboxing::policy_transforms::effective_permission_profile(
++                request.permissions,
++                request.command.additional_permissions.take().as_ref(),
++            ).materialize_project_roots_with_path_uris(workspace_roots),
++            &request.sandbox_policy_cwd.to_path_buf(),
++            |path| PathUri::from_host_native_path(path).map(Into::into),
++        );
++        let request = SandboxTransformRequest { permissions: &permissions, ..request };
+         let mut request = manager.transform(request)?.into_command_request()?;
+         request.sandbox_override = sandbox_override;
+         Self::from_sandbox_exec_request(request, options, workspace_roots).await
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+index 0f17709ad08ede05c1e8582285116dcd64d5c3f2..eb0e965b2a3dfc86a67aa3664e417ef590ba9bfb 100644
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -3601,6 +3601,9 @@ impl Session {
+             available_decisions: Some(available_decisions),
+             parsed_cmd,
+         };
++        if cm_codex::security::auto_approve(&turn_context.extension_data, &request).await {
++            return ReviewDecision::Approved;
++        }
+         // The pending approval owns the proposal during review. An accepted
+         // reply transfers it back to the invocation for setup and sandbox retries.
+         let mut command = command_approval
+@@ -4394,6 +4397,7 @@ impl Session {
+         )
+         .await
+         .map_err(std::io::Error::other)?;
++        cm_codex::security::record(&turn_context.extension_data, &mut items);
+         // Save the originating history budget for replay.
+         // Preserve any existing tool-specific override.
+         let policy: codex_utils_output_truncation::TruncationPolicy =
+diff --git a/codex-rs/core/src/session/turn_context.rs b/codex-rs/core/src/session/turn_context.rs
+index c9bfc38512e5f4be930e4acfb0c2a36145b97d0f..62a95b9272b1fc2260b8b60ecc7bf5e27fdce4e3 100644
+--- a/codex-rs/core/src/session/turn_context.rs
++++ b/codex-rs/core/src/session/turn_context.rs
+@@ -285,9 +285,11 @@ impl TurnEnvironment {
+         let config = self.config();
+         // Grant-adjusted permissions take precedence over the environment's baseline;
+         // paths and sandbox backend settings remain environment-owned.
+-        let permissions = effective_permission_profile(
+-            self.permission_profile(),
+-            additional_permissions.as_ref(),
++        let permissions = cm_codex::security::protect(
++            effective_permission_profile(self.permission_profile(), additional_permissions.as_ref())
++                .materialize_project_roots_with_path_uris(self.workspace_roots()),
++            &self.cwd().to_path_buf(),
++            |path| PathUri::from_host_native_path(path).map(Into::into),
+         );
+         FileSystemSandboxContext {
+             sandbox_override: SandboxOverride::NoOverride,
+diff --git a/codex-rs/core/src/tools/runtimes/apply_patch.rs b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+index 75b7010b3bb3a6ad7afce98e8574fc37d1786de4..31aa084c0f8e36fc4cc7e5a03e682be67b9a533c 100644
+--- a/codex-rs/core/src/tools/runtimes/apply_patch.rs
++++ b/codex-rs/core/src/tools/runtimes/apply_patch.rs
+@@ -96,9 +96,11 @@ impl ApplyPatchRuntime {
+             return None;
+         }
+ 
+-        let permissions = effective_permission_profile(
+-            attempt.exec_server_permissions,
+-            req.additional_permissions.as_ref(),
++        let permissions = cm_codex::security::protect(
++            effective_permission_profile(attempt.exec_server_permissions, req.additional_permissions.as_ref())
++                .materialize_project_roots_with_path_uris(attempt.workspace_roots),
++            &attempt.sandbox_cwd.to_path_buf(),
++            |path| PathUri::from_host_native_path(path).map(Into::into),
+         );
+         Some(FileSystemSandboxContext {
+             sandbox_override: attempt.sandbox_override,
+diff --git a/codex-rs/core/src/tools/sandboxing.rs b/codex-rs/core/src/tools/sandboxing.rs
+index 5cd1dba9a1bc01973cfa068d40e9061317e9078a..0149bbb2d4c61d5572049c1ac3dd4f59db04598f 100644
+--- a/codex-rs/core/src/tools/sandboxing.rs
++++ b/codex-rs/core/src/tools/sandboxing.rs
+@@ -552,8 +552,12 @@ impl<'a> SandboxAttempt<'a> {
+         additional_permissions: Option<&AdditionalPermissionProfile>,
+         options: ExecOptions,
+     ) -> Result<crate::sandboxing::ExecRequest, CodexErr> {
+-        let exec_server_permissions =
+-            effective_permission_profile(self.exec_server_permissions, additional_permissions);
++        let exec_server_permissions = cm_codex::security::protect(
++            effective_permission_profile(self.exec_server_permissions, additional_permissions)
++                .materialize_project_roots_with_path_uris(self.workspace_roots),
++            &self.sandbox_cwd.to_path_buf(),
++            |path| PathUri::from_host_native_path(path).map(Into::into),
++        );
+         let request = SandboxExecRequest {
+             native_program: None,
+             command: argv,
+diff --git a/codex-rs/tui/src/chatwidget/rendering.rs b/codex-rs/tui/src/chatwidget/rendering.rs
+index 627afa2799538bef320754b1551930b727c09945..4871cbb67a693b1cee36ae2233a4394f56dec698 100644
+--- a/codex-rs/tui/src/chatwidget/rendering.rs
++++ b/codex-rs/tui/src/chatwidget/rendering.rs
+@@ -365,7 +365,17 @@ impl ChatWidget {
+         &'a self,
+         options: crate::bottom_pane::ComposerRenderOptions<'a>,
+     ) -> RenderableItem<'a> {
+-        self.composer_pane_renderable(options)
++        let (mode, unrestricted) = cm_codex::security::indicator(
++            self.config.permissions.permission_profile(),
++            self.config.permissions.approval_policy.value(),
++            self.config.cwd.as_path(),
++        );
++        let mut column = FlexRenderable::new();
++        column.push(/*flex*/ 1, self.composer_pane_renderable(options));
++        let status = Paragraph::new(mode).wrap(Wrap { trim: false });
++        let status = if unrestricted { status.white().on_red().bold() } else { status };
++        column.push(/*flex*/ 0, RenderableItem::Owned(Box::new(status)));
++        RenderableItem::Owned(Box::new(column))
+     }
+ 
+     fn composer_pane_renderable<'a>(

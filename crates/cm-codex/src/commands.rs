@@ -92,6 +92,7 @@ pub async fn run_cli(
     slash: Vec<&'static str>,
     dispatch: impl Future<Output = Result<()>>,
 ) -> Result<()> {
+    crate::security::bind_home(home);
     let mut args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|a| a == "--safe-mode") {
         args.remove(1);
@@ -120,6 +121,7 @@ pub async fn run_cli(
         }
     }
     crate::tools::validate(&hub.extensions()).map_err(Error::msg)?;
+    crate::security::start(&hub, &std::env::current_dir()?).await?;
     for note in &hub.extensions().notices {
         eprintln!("CM: {note}")
     }
