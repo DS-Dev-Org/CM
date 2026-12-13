@@ -231,6 +231,7 @@ def check_translation(binary, fixtures):
         check_tui(binary, root, env, scenario=translation)
         assert len(requests) == 2
         assert messages(requests[0]["input"], "user").count("Hello world") == 1
+        assert "Follow up" not in messages(requests[0]["input"], "user")
         assert "English answer" in messages(requests[1]["input"], "assistant")
         assert messages(requests[1]["input"], "user").count("Follow up") == 1
         rows = history(home)
