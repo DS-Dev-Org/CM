@@ -390,12 +390,12 @@ fn security_modes_and_rules() {
                     && s.contains("Choose an owner"))
         );
         let summary = current.summary().unwrap();
-        assert!(summary.contains("reviewer set approval to on-request"));
+        assert!(summary.contains("reviewer set approval to untrusted"));
         assert!(summary.contains("observer::decline"));
         assert!(!summary.contains("set sandbox"));
         let mode = current.approval.unwrap();
         assert_eq!(mode.owner, "reviewer");
-        assert_eq!(mode.value, ApprovalMode::OnRequest);
+        assert_eq!(mode.value, ApprovalMode::Untrusted);
         assert_eq!(current.rules.last().unwrap(), "reviewer::git-status");
         let granted = hub
             .auto_approve(&["git".into(), "status".into()], ".")
@@ -412,6 +412,19 @@ fn security_modes_and_rules() {
                 .await
                 .is_none()
         );
+        #[cfg(windows)]
+        {
+            let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32")
+                .join("cmd.exe")
+                .display()
+                .to_string();
+            let mut args = [cmd, "/c".into(), "git status".into()];
+            let grant = hub.auto_approve(&args, ".").await.unwrap();
+            assert_eq!(grant.rule, "git-status");
+            args[2].push_str(" --short");
+            assert!(hub.auto_approve(&args, ".").await.is_none());
+        }
         fs::write(
             &config,
             format!("{enabled}[exclusive]\n'security.sandbox'='observer'\n"),

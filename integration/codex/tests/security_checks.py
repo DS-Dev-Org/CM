@@ -107,7 +107,7 @@ def sandbox(root, run, cm, with_mod):
                    (".codex/cm/denied", "bin/denied", "bin/nested/denied"))
     if with_mod:
         assert "workspace set sandbox to workspace-write" in result.stderr, result.stderr
-        assert "reviewer set approval to on-request" in result.stderr, result.stderr
+        assert "reviewer set approval to untrusted" in result.stderr, result.stderr
         assert "reviewer::git-status" in result.stderr, result.stderr
     # 限制沙箱时仍要保留宿主再次加载同一私有目录的能力。
     run("--help")
@@ -115,9 +115,11 @@ def sandbox(root, run, cm, with_mod):
 
 
 def check_git_status(binary, fixtures):
+    shell = "cmd" if os.name == "nt" else "/bin/bash"
+
     def respond(request, key):
         item = {"type": "function_call", "call_id": "cm-status", "name": "exec_command",
-                "arguments": json.dumps({"cmd": "git status", "shell": "/bin/bash", "login": False,
+                "arguments": json.dumps({"cmd": "git status", "shell": shell, "login": False,
                                          "yield_time_ms": 10000})}
         if any(entry.get("type") == "function_call_output" for entry in request.get("input", [])):
             item = {"type": "message", "role": "assistant", "id": "done",
@@ -132,10 +134,9 @@ def check_git_status(binary, fixtures):
         activate_packages(cm, ["reviewer", "observer"])
         enable(cm, ["observer", "reviewer"])
         (root / "status-visible.txt").write_text("fixture", encoding="utf-8")
-        (home / "rules").mkdir(exist_ok=True)
-        (home / "rules/default.rules").write_text(
-            'prefix_rule(pattern=["git", "status"], decision="prompt")\n', encoding="utf-8")
-        run("exec", "--skip-git-repo-check", "Check git status")
+        # 与锁定上游的 git_status_requires_approval_under_unless_trusted 使用相同的审批模式。
+        result = run("exec", "--skip-git-repo-check", "Check git status")
+        assert "reviewer set approval to untrusted" in result.stderr, result.stderr
         assert len(requests) == 2, len(requests)
         tools = [tool.get("name") for tool in advertised(requests[0])]
         assert "exec_command" in tools, tools
@@ -172,9 +173,8 @@ def check_security(binary, fixtures):
             failures.append(name)
             traceback.print_exc()
 
-    if os.name == "posix":
-        with verify("git status approval"):
-            check_git_status(binary, fixtures)
+    with verify("git status approval"):
+        check_git_status(binary, fixtures)
     for with_mod in (False, True):
         with verify(f"sandbox mod={with_mod}"), project() as root:
             (root / "bin/nested").mkdir(parents=True)
@@ -189,8 +189,8 @@ def check_security(binary, fixtures):
         _, cm, env, run = configure(binary, fixtures, root, "http://127.0.0.1:1/v1")
         activate_packages(cm, ["workspace", "reviewer", "observer", "openmode"])
         for names, expected in (
-            (["workspace", "reviewer"], "Sandboxworkspace-writebyworkspace|Approvalon-requestbyreviewer"),
-            (["observer", "reviewer"], "Sandboxread-onlybyobserver|Approvalon-requestbyreviewer"),
+            (["workspace", "reviewer"], "Sandboxworkspace-writebyworkspace|Approvaluntrustedbyreviewer"),
+            (["observer", "reviewer"], "Sandboxread-onlybyobserver|Approvaluntrustedbyreviewer"),
             (["openmode"], "Sandboxdanger-full-accessbyopenmode"),
         ):
             with verify(expected):
