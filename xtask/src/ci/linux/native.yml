@@ -1,0 +1,47 @@
+  native-smoke:
+    needs: @PARENT@
+    if: needs.@PARENT@.result == 'success' && needs.@PARENT@.outputs.bundle != ''
+    runs-on: @RUNNER@
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: cm
+    env:
+      CM_PLAN: ${{ inputs.plan }}
+      CM_LINUX_PHASE: native
+      CARGO_BUILD_JOBS: "4"
+      CM_NATIVE_ARTIFACT: ${{ needs.@PARENT@.outputs.bundle }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: @SOURCE@
+          ref: ${{ fromJSON(inputs.plan).@REVISION@ }}
+          path: cm
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.@PARENT@.outputs.bundle }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: cm/target
+      - name: 核对同一批次的程序和夹具
+        id: restore
+        env:
+          CM_EXPECTED_SHA: ${{ fromJSON(inputs.plan).@REVISION@ }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$CM_EXPECTED_SHA" ]]
+          python3 -I -B xtask/src/ci/linux/handoff.py restore
+      - name: 在原生 Ubuntu 上验证 Host
+        id: smoke
+        run: cargo xtask ci @PLATFORM@ --stage smoke --cache @CACHE@
+      - name: 打包已验收的程序
+        id: package
+        if: steps.smoke.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'package')
+        run: cargo xtask ci @PLATFORM@ --stage package --cache @CACHE@
+      - name: 汇总原生验收结果
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        run: cargo xtask ci @PLATFORM@ --stage report --cache @CACHE@

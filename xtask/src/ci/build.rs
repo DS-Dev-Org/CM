@@ -163,6 +163,49 @@ fn authorized_stages(
     Ok(selected)
 }
 
+// 第一版计划的 test 隐含一次冒烟。分作业时仍按原计划授权，只改变执行位置。
+fn linux_stages(
+    phase: &str,
+    requested: Option<&str>,
+    dispatch: Option<&Value>,
+    sha: &str,
+    platform: &Platform,
+    mode: Cache,
+) -> Result<Vec<Stage>> {
+    if phase.is_empty() {
+        return authorized_stages(requested, dispatch, sha, platform, mode);
+    }
+    if platform.image.is_none() || dispatch.is_none() {
+        return Err("Linux 分作业必须有对应的派发计划".into());
+    }
+    let implicit = phase == "native"
+        && requested == Some("smoke")
+        && dispatch.is_some_and(|p| p["schema"] == 1);
+    let request = if implicit { Some("test") } else { requested };
+    let mut selected = authorized_stages(request, dispatch, sha, platform, mode)?;
+    match phase {
+        "prepare" => {
+            selected.retain(|s| *s != Stage::Smoke);
+            if selected.is_empty() || selected.contains(&Stage::Package) {
+                return Err("manylinux 只负责准备、编译、测试和报告".into());
+            }
+        }
+        "native" => {
+            if implicit && selected == [Stage::Test, Stage::Smoke] {
+                selected.remove(0);
+            }
+            if !matches!(
+                selected.as_slice(),
+                [Stage::Smoke | Stage::Package | Stage::Report]
+            ) {
+                return Err("原生作业只允许独立冒烟、打包或报告".into());
+            }
+        }
+        _ => return Err("未知 Linux 作业阶段".into()),
+    }
+    Ok(selected)
+}
+
 pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
     let mut stage_names = None;
     let mut suites = None;
@@ -190,7 +233,21 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
     } else {
         Cache::None
     });
+    let phase = env::var("CM_LINUX_PHASE").unwrap_or_default();
+    let native = phase == "native";
+    if native
+        && (platform.image.is_none()
+            || env::var("GITHUB_JOB").as_deref() != Ok("native-smoke")
+            || env::var_os("AUDITWHEEL_POLICY").is_some()
+            || env::consts::OS != "linux"
+            || !platform
+                .host
+                .starts_with(&format!("{}-", env::consts::ARCH)))
+    {
+        return Err("原生冒烟必须在同一架构的 Ubuntu 作业执行".into());
+    }
     if let Some(image) = platform.image
+        && !native
         && env::var("AUDITWHEEL_POLICY").as_deref() != Ok("manylinux_2_28")
     {
         let mount = format!("{}:/cm", root.display());
@@ -254,7 +311,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             return Err("构建库分支与计划版本不符".into());
         }
     }
-    let stages = authorized_stages(stage_names, dispatch.as_ref(), sha, platform, mode)?;
+    let stages = linux_stages(&phase, stage_names, dispatch.as_ref(), sha, platform, mode)?;
 
     if suites.is_some()
         && (dispatch.is_some()
@@ -286,6 +343,13 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "steps": {}
         })
     };
+    if native {
+        let id = env::var("CM_NATIVE_ARTIFACT")?.parse::<u64>()?;
+        if id == 0 || report["steps"]["test"]["status"] != "passed" {
+            return Err("原生冒烟缺少本次工作区测试证据".into());
+        }
+        report["native_smoke"] = json!({"runner":platform.runner,"artifact_id":id});
+    }
     let selected = match suites {
         Some("failed") => Some(failed_suites(&report)?),
         other => other.map(str::to_owned),
@@ -337,6 +401,15 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                     Err("打包前必须取得本次 smoke 通过的证据".into())
                 }
                 Stage::Package => package(root, &upstream, platform),
+                Stage::Report if native => {
+                    // 编译作业已记录缓存和编译产物。原生作业没有相应的凭据和步骤输出。
+                    let plan = dispatch.as_ref().ok_or("缺少派发计划")?;
+                    if plan["schema"] == 2 {
+                        report["required_stages_passed"] =
+                            json!(super::reports::test_stages_complete(plan, &report));
+                    }
+                    Ok(())
+                }
                 Stage::Report => (|| -> Result {
                     if let Some(plan) = dispatch.as_ref()
                         && plan["schema"] == 2
@@ -719,6 +792,43 @@ mod tests {
             ] {
                 assert!(select(Some(invalid)).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn linux_handoff_preserves_authorized_stages() {
+        let linux = &PLATFORMS[0];
+        let sha = "a".repeat(40);
+        let v1 = json!({"schema":1, "platform":linux.name, "pipeline":"sccache", "sha":sha,
+            "stages":["setup","compile","test","package","report"]});
+        let v2 = json!({"schema":2, "platform":linux.name, "pipeline":"standard", "source":{"sha":sha},
+            "worker":{"branch":"ci-test"}, "cache":{"write":false},
+            "stages":["setup","compile","test","smoke","report"]});
+        let select = |p, phase, stage| {
+            super::linux_stages(phase, Some(stage), Some(p), &sha, linux, Cache::Sccache)
+        };
+        for p in [&v1, &v2] {
+            assert_eq!(select(p, "prepare", "test").unwrap(), [Stage::Test]);
+            assert_eq!(select(p, "native", "smoke").unwrap(), [Stage::Smoke]);
+            assert!(select(p, "native", "test").is_err());
+            assert!(select(p, "prepare", "smoke").is_err());
+            assert!(select(p, "prepare", "package").is_err());
+        }
+        assert_eq!(select(&v1, "native", "package").unwrap(), [Stage::Package]);
+        assert!(select(&v2, "native", "package").is_err());
+        for mut p in [v1, v2] {
+            p["stages"] = json!(["setup", "compile"]);
+            assert!(
+                super::linux_stages(
+                    "native",
+                    Some("smoke"),
+                    Some(&p),
+                    &sha,
+                    linux,
+                    Cache::Sccache
+                )
+                .is_err()
+            );
         }
     }
 

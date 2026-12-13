@@ -73,7 +73,11 @@ def verify_results(api, plan, run, actor):
     received, report, item, rows = checked(api, repo, run)
     require(received == plan, "路由计划有差异")
     validate_report(plan, run, report)
-    check_upload(report, rows, run, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    check_upload(report, rows, run, now)
+    if plan["platform"].startswith("linux-") and "smoke" in plan["stages"]:
+        handoff = artifact(rows, run, "native", now)
+        require(report["native_smoke"]["artifact_id"] == handoff["id"], "原生作业输入与运行不符")
     require(all(v["status"] == "not_allowed" for v in report["save"].values()), "测试写入了正式缓存")
     prior = {}
 

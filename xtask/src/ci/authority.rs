@@ -171,6 +171,10 @@ mod tests {
         };
         inspect(quick);
         inspect(pr);
+        let sandbox = include_str!("../../../.github/workflows/cm-linux-sandbox.yml");
+        inspect(sandbox);
+        assert!(sandbox.contains("cache-mode: read"));
+        assert!(!sandbox.contains("cargo xtask ci"));
         assert!(!pr.contains("cargo xtask ci"));
         assert!(!quick.contains("host-required"));
         let acceptance = include_str!("../../../.github/workflows/cm-acceptance.yml");

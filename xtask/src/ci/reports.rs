@@ -264,10 +264,23 @@ pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
                         &format!("repos/{}/actions/runs/{id}/jobs", worker.repo),
                     ) {
                         Ok(mut data) => {
-                            if let Some(steps) = data.pointer_mut("/jobs/0/steps") {
-                                build["job_steps"] = steps.take();
+                            let jobs = data["jobs"].as_array_mut().ok_or("缺少构建作业列表")?;
+                            let compile = jobs.iter().find(|job| job["name"] == "build");
+                            let id = compile.and_then(|j| j["id"].as_u64());
+                            if let Some(native) = jobs.iter().find(|j| j["name"] == "native-smoke")
+                                && native["conclusion"] != "skipped"
+                            {
+                                build["native_job"] = native["html_url"].clone();
+                                passed &= native["conclusion"] == "success";
                             }
-                            data["jobs"][0]["id"].as_u64()
+                            build["job_steps"] = Value::Array(
+                                jobs.iter_mut()
+                                    .flat_map(|j| {
+                                        j["steps"].take().as_array().cloned().unwrap_or_default()
+                                    })
+                                    .collect(),
+                            );
+                            id
                         }
                         Err(error) => {
                             eprintln!("{} 作业步骤：{error}", worker.repo);

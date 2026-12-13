@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+mod linux;
 pub(super) mod manage;
 
 use std::env;
@@ -102,8 +103,9 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
     } else {
         ("", "        continue-on-error: true\n", "", String::new())
     };
-    Ok(include_str!("worker.yml")
+    Ok(linux::jobs(include_str!("worker.yml"), platform, false)
         .replace("@BUILD@", build)
+        .replace("@CACHE@", name)
         .replace("@PRUNE@", prune)
         .replace("@TOLERATE_TEST@", tolerate_test)
         .replace("@REPORT_ENV@", report_env)
@@ -184,17 +186,19 @@ pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Resu
             "",
         )
     };
-    Ok(format!("{before}{build}{after}")
-        .replace("@GATE@", &check)
-        .replace("@PYTHON@", python)
-        .replace("@CONTAINER@", &container)
-        .replace("@CONTAINER_SETUP@", setup)
-        .replace("@KIND@", name)
-        .replace("@CACHE@", cache)
-        .replace("@SOURCE@", source)
-        .replace("@RUNNER@", platform.runner)
-        .replace("@PLATFORM@", platform.name)
-        .replace("@HOST@", platform.host))
+    Ok(
+        linux::jobs(&format!("{before}{build}{after}"), platform, true)
+            .replace("@GATE@", &check)
+            .replace("@PYTHON@", python)
+            .replace("@CONTAINER@", &container)
+            .replace("@CONTAINER_SETUP@", setup)
+            .replace("@KIND@", name)
+            .replace("@CACHE@", cache)
+            .replace("@SOURCE@", source)
+            .replace("@RUNNER@", platform.runner)
+            .replace("@PLATFORM@", platform.name)
+            .replace("@HOST@", platform.host),
+    )
 }
 
 fn worker_ref() -> Result<String> {

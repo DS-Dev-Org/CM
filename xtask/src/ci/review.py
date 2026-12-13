@@ -124,6 +124,11 @@ def validate_report(plan, run, report):
     if "test" in plan["stages"]:
         require(report["tests"] == "passed", "实际测试失败")
     if "smoke" in plan["stages"]:
+        if plan["platform"].startswith("linux-"):
+            native = report.get("native_smoke", {})
+            require(native.get("runner") == plan["environment"]["runner"]
+                    and type(native.get("artifact_id")) is int and native["artifact_id"] > 0,
+                    "缺少原生 Ubuntu 作业的交接证据")
         require(not report.get("debug_suites") and report["suites"].keys() == required_suites(plan),
                 "必需套件不完整")
         for name, row in report["suites"].items():
@@ -131,7 +136,7 @@ def validate_report(plan, run, report):
             require(row["status"] == "passed" and inputs["case"] == name
                     and row["fingerprint"] == digest(inputs), "套件失败或指纹不符")
             binaries = {k: v["sha256"] for k, v in programs.items()
-                        if k == "host" or (name != "cli" and k.startswith("mod-"))}
+                        if k == "host" or (name != "cli" and (k == "bwrap" or k.startswith("mod-")))}
             require(inputs["binaries"] == binaries, "执行的程序摘要不符")
             if row["action"] == "reused":
                 require(plan["purpose"] == "pr" and plan["reuse"] == "auto" and row.get("source"),

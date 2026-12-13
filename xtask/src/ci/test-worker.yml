@@ -15,12 +15,14 @@ jobs:
   verify:
     runs-on: @RUNNER@
 @CONTAINER@    timeout-minutes: 100
+@LINUX_OUTPUT@
     defaults:
       run:
         shell: bash
         working-directory: cm
     env:
       CM_PLAN: ${{ inputs.plan }}
+@LINUX_PHASE@
       CM_TEST_COLD: ${{ fromJSON(inputs.plan).reuse == 'cold' }}
       CARGO_BUILD_JOBS: "4"
       CM_CI_DOCKER_MEMORY: 16g
@@ -120,6 +122,7 @@ jobs:
         if: steps.compile.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'test')
         id: test
         run: cargo xtask ci @PLATFORM@ --stage test --cache @CACHE@
+@POST_TEST@
       - name: 验证 Host 套件
         if: steps.test.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'smoke')
         id: smoke
@@ -128,6 +131,7 @@ jobs:
         if: steps.smoke.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'package')
         id: package
         run: cargo xtask ci @PLATFORM@ --stage package --cache @CACHE@
+@CACHE_REPORT@
       - name: 汇总测试证据
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
@@ -141,6 +145,7 @@ jobs:
           CM_DEPS_MATCHED: ${{ steps.restore-deps.outputs.cache-matched-key }}
           CM_SCCACHE_MATCHED: ${{ steps.restore-sccache.outputs.cache-matched-key }}
         run: bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci @PLATFORM@ --stage report --cache @CACHE@
+@REPORT_UPLOAD@
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         with:
