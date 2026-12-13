@@ -108,7 +108,7 @@ def collect(api, entry, actor):
     job = jobs[0]
     attempt.update(attempt=run["run_attempt"], conclusion=run["conclusion"], job=job["html_url"],
                    seconds=timings(run, job))
-    if run["conclusion"] != "success":
+    if run["conclusion"] != "success" or job.get("conclusion", run["conclusion"]) != "success":
         # 仅使用 GitHub 标记的失败注释。没有明确证据时停止。
         try:
             annotations = api(f"repos/{repo}/check-runs/{job['id']}/annotations")
@@ -116,7 +116,7 @@ def collect(api, entry, actor):
             annotations = []
         messages = [r["message"] for r in annotations if r.get("annotation_level") == "failure"]
         attempt["infrastructure"] = infrastructure(run["conclusion"], "\n".join(messages))
-        if retry_allowed(entry["attempts"]):
+        if run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
             entry["attempts"].append(enqueue(api, plan))
             return
         entry["verified"] = False
@@ -246,6 +246,10 @@ def main(data):
     repositories = data["repositories"]
     if "cancel" in data:
         sweep(api, repositories, actor, *data["cancel"])
+        if data["interrupted"]:
+            # 派发请求可能已被服务接收，但首次清理时实际运行还没有列出。
+            time.sleep(60)
+            sweep(api, repositories, actor, *data["cancel"])
         return 0
     batch = data["batch"]
     source = batch["candidate"]["source"]

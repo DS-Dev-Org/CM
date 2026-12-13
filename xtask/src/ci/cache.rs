@@ -233,10 +233,16 @@ pub(super) fn record_worker(root: &Path, plan: Option<&Value>, report: &mut Valu
     owner(&repo)?;
     let reference = env::var("GITHUB_REF")?;
     let write = plan["cache"]["write"] == true;
-    let cache = entries(root, &repo).unwrap_or_else(|error| {
-        eprintln!("读取缓存条目大小失败：{error}");
+    // 测试步骤不持有查询令牌。恢复键来自只读 action，完整作业时间由调度器在结束后取得。
+    let isolated = plan["schema"] == 2;
+    let cache = if isolated {
         Vec::new()
-    });
+    } else {
+        entries(root, &repo).unwrap_or_else(|error| {
+            eprintln!("读取缓存条目大小失败：{error}");
+            Vec::new()
+        })
+    };
     let size = |key: &str, current_ref: bool| {
         cache
             .iter()
@@ -280,6 +286,10 @@ pub(super) fn record_worker(root: &Path, plan: Option<&Value>, report: &mut Valu
         {
             report["sccache"]["hit_rate"] = json!(hits as f64 / (hits + misses) as f64);
         }
+    }
+    if isolated {
+        report["job_steps_source"] = json!("controller");
+        return Ok(());
     }
     let id: u64 = env::var("GITHUB_RUN_ID")?.parse()?;
     let attempt: u64 = env::var("GITHUB_RUN_ATTEMPT")?.parse()?;

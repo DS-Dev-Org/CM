@@ -139,7 +139,9 @@ fn payload(root: &Path, cleanup: bool, event: &Value) -> Result<Value> {
             .strip_prefix("CM Acceptance PR")
             .ok_or("调度身份不符")?
             .parse::<u64>()?;
-        return Ok(json!({"cancel":[pr,number,attempt]}));
+        return Ok(
+            json!({"cancel":[pr,number,attempt],"interrupted":parent["conclusion"]!="success"}),
+        );
     }
     if !matches!(event["action"].as_str(), Some("requested" | "in_progress"))
         || parent["path"] != ".github/workflows/cm-pr.yml"

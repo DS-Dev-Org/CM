@@ -149,7 +149,7 @@ def execute(cases, current, history, force, invoke):
 
 def run_case(case, cm, target, fixtures):
     if case == "cli":
-        subprocess.run([sys.executable, "-I", str(TESTS / "host_smoke.py"),
+        subprocess.run([sys.executable, "-X", "utf8", "-I", str(TESTS / "host_smoke.py"),
                         "--target", target, str(cm)], check=True)
         return
     if case == "extensions":
@@ -163,6 +163,9 @@ def run_case(case, cm, target, fixtures):
 
 
 def main():
+    # Windows 重定向到 Actions 日志时继承的是本机代码页。用例和回溯都可能包含中文。
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     if not __debug__:
         raise RuntimeError("Host 套件需要启用 Python 断言")
     parser = argparse.ArgumentParser()

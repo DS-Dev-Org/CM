@@ -1,13 +1,23 @@
 """用实际 Python 入口及受控执行器检查选择、失效与独立报告。"""
 import contextlib
 import io
+import os
 import runpy
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
-driver = runpy.run_path(str(Path(__file__).with_name("smoke.py")))
+entry = Path(__file__).with_name("smoke.py")
+# 不运行 Host，检验隔离模式且输出被重定向时的真实错误文本。
+invalid = subprocess.run([sys.executable, "-X", "utf8=0", "-I", "-B", str(entry),
+                          "--target", "test", "--fixtures", ".", "--suites", "unknown", "unused"],
+                         env={k: v for k, v in os.environ.items() if k != "CM_PLAN"},
+                         capture_output=True)
+assert invalid.returncode != 0 and "未登记的 smoke 套件" in invalid.stderr.decode("utf-8")
+driver = runpy.run_path(str(entry))
 expand = driver["expand"]
 cases = expand(["extensions", "model-io"], True)
 assert len(cases) == 5

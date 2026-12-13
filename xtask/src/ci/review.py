@@ -142,9 +142,9 @@ def decision(batch, current, quick, results):
     targets = batch["route"]["targets"]
     if not targets:
         return "success" if batch["route"]["reasons"] else "failure"
-    if not current["authorized"] or any(t["blocked_by"] for t in targets):
+    if not current["authorized"]:
         return "pending"
-    required = {t["platform"]: set(t["suites"]) for t in targets}
+    required = {t["platform"]: set(t["suites"]) for t in targets if not t["blocked_by"]}
     passed = set()
     for entry in results:
         plan = entry["plan"]
@@ -160,4 +160,6 @@ def decision(batch, current, quick, results):
                 or required.get(plan["platform"]) != set(plan["suites"])):
             return "failure"
         passed.add(plan["platform"])
-    return "success" if passed == required.keys() else "failure"
+    if passed != required.keys():
+        return "failure"
+    return "pending" if any(t["blocked_by"] for t in targets) else "success"
