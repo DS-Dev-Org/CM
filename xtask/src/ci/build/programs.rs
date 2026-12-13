@@ -335,7 +335,14 @@ pub(super) fn run(root: &Path, platform: &Platform) -> Result {
             cmd.env("RUST_TEST_THREADS", "1")
                 .envs([("TEMP", temp.path()), ("TMP", temp.path())]);
         }
-        println!("test {}", item.fingerprint.unit.key());
+        println!(
+            "test {} cwd={} binary={} sha256={} prebuilt_mods={}",
+            item.fingerprint.unit.key(),
+            item.fingerprint.dir,
+            item.file,
+            item.sha256,
+            TEST_MODS
+        );
         run_command(&mut cmd)?;
     }
     Ok(())

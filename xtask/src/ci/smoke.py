@@ -1,0 +1,201 @@
+"""按固定套件运行本次检出的 Host 检查。可复用的只有同一 PR 的执行证据。"""
+import argparse
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import time
+import traceback
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+TESTS = ROOT / "integration/codex/tests"
+PTY = {"translation", "budget"}
+MODEL = ("resume", "tools", "translation", "budget")
+FULL = ("cli", "extensions", "model-io")
+
+
+def expand(names, posix):
+    registered = set((HERE / "suites.txt").read_text(encoding="utf-8").splitlines())
+    cases = []
+    for name in names:
+        if name not in registered or name == "artifact-probe":
+            raise ValueError(f"未登记的 smoke 套件 {name}")
+        if name == "model-io":
+            cases.extend(case for case in MODEL if posix or case not in PTY)
+        elif name in PTY and not posix:
+            raise ValueError(f"{name} 需要 POSIX PTY")
+        else:
+            cases.append(name)
+    if not cases:
+        raise ValueError("未选择套件")
+    return list(dict.fromkeys(cases))
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def file_hash(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def code_hash(path, omit):
+    # 未分类的函数、导入及模块初始化总是计入。仅排除没有被本套件引用的其他用例。
+    tree = ast.parse(path.read_bytes())
+    other = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)
+             and n.name in omit and not n.decorator_list and all(isinstance(v, ast.Constant) for v in n.args.defaults)}
+    keep = [n for n in tree.body if n not in other.values()]
+    while other:
+        refs = {n.id for top in keep for n in ast.walk(top) if isinstance(n, ast.Name)}
+        needed = refs.intersection(other)
+        if not needed:
+            break
+        keep.extend(other.pop(k) for k in sorted(needed))
+    tree.body = [n for n in tree.body if n not in other.values()]
+    return digest(ast.dump(tree))
+
+
+def scripts(case, tests, posix):
+    if case == "cli":
+        return {"cli": file_hash(tests / "host_smoke.py")}
+    omit = set()
+    if case != "extensions":
+        omit.update(("verify_extensions", "advertised", "check_turn"))
+    if case not in PTY and case != "extensions":
+        omit.add("check_tui")
+    scripts = {"extensions": code_hash(tests / "extensions.py", omit)}
+    if case in MODEL:
+        omit = {"verify_model_io", *("check_" + key for key in MODEL if key != case)}
+        if case not in PTY:
+            omit.add("submit")
+        if case != "translation":
+            omit.add("translation")
+            if posix or case != "resume":
+                omit.update(("transcript_frame", "check_transcript_redraw"))
+        scripts["model-io"] = code_hash(tests / "model_io.py", omit)
+    return scripts
+
+
+def context(target, programs, fixtures):
+    env = {k: os.getenv(k) for k in ("ImageOS", "ImageVersion", "RUNNER_ARCH", "RUNNER_OS",
+                                     "LANG", "LC_ALL", "TERM", "AUDITWHEEL_POLICY")}
+    env.update(python=sys.version, system=platform.system(), arch=platform.machine(),
+               release=platform.release(), libc=platform.libc_ver())
+    binaries = {key: ref["sha256"] for key, ref in programs.items()
+                if key == "host" or key.startswith("mod-")}
+    data = {p.relative_to(fixtures).as_posix(): file_hash(p)
+            for p in sorted(fixtures.rglob("*")) if p.is_file()}
+    if "host" not in binaries:
+        raise ValueError("Host 摘要缺失")
+    shared = {p.relative_to(TESTS).as_posix(): file_hash(p) for p in TESTS.rglob("*.py")
+              if p.name not in {"host_smoke.py", "model_io.py", "extensions.py"}}
+    return dict(environment=env, target=target, shared=shared, runner=file_hash(Path(__file__)),
+                binaries=binaries, data=data, upstream=file_hash(ROOT / "upstream.toml"),
+                workspace=file_hash(ROOT / "Cargo.toml"))
+
+
+def inputs(case, ctx, tests=TESTS, posix=os.name == "posix"):
+    record = {**ctx, "case": case, "code": scripts(case, tests, posix)}
+    if case == "cli":
+        record["binaries"] = {"host": ctx["binaries"]["host"]}
+        record["data"] = {}
+    elif not ctx["data"] or len(ctx["binaries"]) < 2:
+        raise ValueError("测试 mod 或夹具缺失，请重新执行 test")
+    return record
+
+
+def previous(case, fingerprint, history, now):
+    # 固定入口按新到旧核对报告。失败、缺项、摘要变化都是断点，不能越过它们找旧通过。
+    for report in history:
+        entry = report["suites"].get(case)
+        if (not entry or entry.get("status") != "passed" or entry.get("fingerprint") != fingerprint
+                or not report["created"] <= now < report["expires"]):
+            return None
+        if entry.get("action") == "executed":
+            return report["origin"]
+        if entry.get("action") != "reused":
+            return None
+    return None
+
+
+def execute(cases, current, history, force, invoke):
+    results = {}
+    for name in cases:
+        start = time.monotonic()
+        row = results[name] = {"status": "failed", "action": "executed"}
+        try:
+            record = current(name)
+            key = digest(record)
+            row.update(fingerprint=key, inputs=record)
+            origin = None if name in force else previous(name, key, history, time.time())
+            if origin:
+                row.update(action="reused", source=origin)
+            else:
+                invoke(name)
+            row["status"] = "passed"
+        except Exception as error:
+            traceback.print_exc()
+            row["error"] = f"{type(error).__name__}: {error}"
+        row["seconds"] = time.monotonic() - start
+        print(f"suite {name} {row['action']} {row['status']} {row.get('source', '')}", flush=True)
+    return results
+
+
+def run_case(case, cm, target, fixtures):
+    if case == "cli":
+        subprocess.run([sys.executable, "-I", str(TESTS / "host_smoke.py"),
+                        "--target", target, str(cm)], check=True)
+        return
+    if case == "extensions":
+        from extensions import verify_extensions
+        verify_extensions(cm, fixtures)
+        return
+    import model_io
+    if case == "translation" or (case == "resume" and os.name != "posix"):
+        model_io.check_transcript_redraw()
+    getattr(model_io, "check_" + case)(cm, fixtures)
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Host 套件需要启用 Python 断言")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--fixtures", required=True, type=Path)
+    parser.add_argument("--suites")
+    parser.add_argument("cm", type=Path)
+    args = parser.parse_args()
+    sys.path.insert(0, str(TESTS))
+    plan = json.loads(os.getenv("CM_PLAN", "{}"))
+    names = plan.get("suites", FULL)
+    output = ROOT / "target/ci-suites.json"
+    if args.suites:
+        if plan:
+            raise ValueError("不能覆盖派发套件")
+        names = args.suites.split(",")
+    cases = expand(names, os.name == "posix")
+    history = []
+    force = set(cases)
+    if plan.get("purpose") == "pr" and plan.get("reuse") == "auto":
+        catalog = ROOT.parent / "cm-verified/sources.json"
+        history = json.loads(catalog.read_text(encoding="utf-8")).get("history", [])
+        # 路由器选组，单独点名的用例强制执行。完整路由允许复用 CLI 和扩展。
+        force = set(names).intersection(MODEL)
+        if len(names) == 1 and "model-io" not in names:
+            force.update(names)
+    programs = json.loads((ROOT / "target/ci-programs.json").read_text(encoding="utf-8"))
+    ctx = context(args.target, programs, args.fixtures)
+    results = execute(cases, lambda case: inputs(case, ctx), history, force,
+                      lambda case: run_case(case, args.cm.resolve(), args.target, args.fixtures))
+    output.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
+    return int(any(v["status"] != "passed" for v in results.values()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

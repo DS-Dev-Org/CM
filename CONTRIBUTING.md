@@ -69,6 +69,31 @@ cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard -
 
 部署后由维护者在默认分支运行 **CM 手动 Host 测试**，选择相同参数。多个平台用逗号分隔。先查看解析出的提交，再按固定提交派发。阶段选择会补齐之前的步骤，默认执行到 smoke。显式选择 package 只验证测试包。对照流水线使用 `mbx` 并选择重编模式。专项选择只产生手动测试结果，不能传入 PR 身份、修改自动路由、写缓存或发布。完整 PR 检查仍须覆盖全部必需项。
 
+### 独立运行 Host 套件
+
+同一 checkout 先完成 `setup,compile` 和 `test`。工作区测试直接执行 `target/ci-programs.json` 里的程序，在所属包目录运行并从预编译动态库导出 `target/host-fixtures/`。恢复或编译丢失的程序需回到准备阶段。冒烟不会调用 Cargo 编译 Host 或 mod。
+
+在 Linux x64 上分别验证翻译和预算，也可以合并执行。在一次调用中，即使前一个套件失败，后面的套件仍会执行，最终进程返回失败。以下命令中的 `--cache` 要和同次准备保持一致。
+
+```sh
+cargo xtask ci linux-x64 --stage smoke --cache sccache --suites translation
+cargo xtask ci linux-x64 --stage smoke --cache sccache --suites budget
+cargo xtask ci linux-x64 --stage smoke --cache sccache --suites translation,budget
+```
+
+若最后一次冒烟有失败项，执行 `cargo xtask ci linux-x64 --stage smoke --cache sccache --suites failed` 仅复验失败项。单项调试不允许打包。需要打包时，先在相同 checkout 执行不带 `--suites` 的完整 smoke。派发任务只读取固定计划，不能用命令行覆盖它。
+
+| 套件 | 检查及依赖 |
+| --- | --- |
+| `cli` | 使用 `host_smoke.py` 对照上游版本、帮助、诊断及 home 目录 |
+| `extensions` | 扩展点、命令、工具及搜索替代，POSIX 上也使用共享 PTY |
+| `model-io` | `resume` 和 `tools` 验证会话恢复及工具历史，POSIX 上另运行 `translation` 和 `budget` |
+| `translation`、`budget` | 可分别验证翻译切换及预算耗尽后的恢复，均依赖共享 PTY |
+
+检查 `target/cache-report.json` 的 `steps.smoke` 和 `suites`。每项的 `status`、`seconds`、`error` 标记结果、耗时与失败原因。用 `inputs` 比对当前脚本、共享函数、夹具、执行环境、目标参数和二进制 SHA-256。`action=executed` 表示本次执行，`reused` 可沿 `source.url`、`run`、`attempt`、`id` 和 `digest` 追溯到执行记录。
+
+同一 PR 的标准库 `auto` 计划只继承相同目标分支、工作流提交和输入指纹的通过项。按新到旧核对至多 8 次已完成运行，失败、缺项、报告过期或找不到原始执行记录都会触发重跑。修改共享 PTY 会使所有使用它的套件重新执行。手动选择或强制重编始终运行选定项。
+
 ### 编译单元和复用
 
 `cargo xtask ci fingerprints windows-x64` 预览当前机器的输入清单。平台名应与实际机器相符。未准备上游时 Host 会标记为不可复用。`cargo xtask ci verify-preparation windows-x64` 在临时目录用小型 Cargo 工程实测各单元的编译次数，恢复并执行测试程序。它不承担真实 Codex Host 的平台验收。

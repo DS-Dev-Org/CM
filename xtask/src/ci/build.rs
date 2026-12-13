@@ -165,12 +165,14 @@ fn authorized_stages(
 
 pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
     let mut stage_names = None;
+    let mut suites = None;
     let mut cache = None;
     let mut options = args.iter();
     while let Some(flag) = options.next() {
         let value = options.next().ok_or_else(|| format!("{flag} 缺少值"))?;
         match flag.as_str() {
             "--stage" if stage_names.is_none() => stage_names = Some(value.as_str()),
+            "--suites" if suites.is_none() => suites = Some(value.as_str()),
             "--cache" if cache.is_none() => {
                 cache = Some(match value.as_str() {
                     "none" => Cache::None,
@@ -254,6 +256,14 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
     }
     let stages = authorized_stages(stage_names, dispatch.as_ref(), sha, platform, mode)?;
 
+    if suites.is_some()
+        && (dispatch.is_some()
+            || !stages.contains(&Stage::Smoke)
+            || stages.contains(&Stage::Package))
+    {
+        return Err("--suites 仅用于本地 smoke 调试，不得覆盖派发或打包".into());
+    }
+
     let mut report = if !stages.contains(&Stage::Setup) && root.join(REPORT).is_file() {
         let report: Value = serde_json::from_slice(&fs::read(root.join(REPORT))?)?;
         if report["sha"] != sha
@@ -275,6 +285,10 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "tests": "skipped",
             "steps": {}
         })
+    };
+    let selected = match suites {
+        Some("failed") => Some(failed_suites(&report)?),
+        other => other.map(str::to_owned),
     };
     let start = std::time::Instant::now();
     let run_stages = (|| -> Result {
@@ -315,8 +329,11 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 Stage::Smoke if report["steps"]["test"]["status"] != "passed" => {
                     Err("需要先成功执行 test 阶段".into())
                 }
-                Stage::Smoke => smoke(root, &upstream, platform),
-                Stage::Package if report["steps"]["smoke"]["status"] != "passed" => {
+                Stage::Smoke => smoke(root, &upstream, platform, selected.as_deref(), &mut report),
+                Stage::Package
+                    if report["steps"]["smoke"]["status"] != "passed"
+                        || report["debug_suites"] == true =>
+                {
                     Err("打包前必须取得本次 smoke 通过的证据".into())
                 }
                 Stage::Package => package(root, &upstream, platform),
@@ -352,6 +369,12 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
 fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
     if matches!(stage, Stage::Compile | Stage::Test) {
         report["tests"] = json!("skipped");
+    }
+    if matches!(stage, Stage::Compile | Stage::Test | Stage::Smoke)
+        && let Some(fields) = report.as_object_mut()
+    {
+        fields.remove("suites");
+        fields.remove("debug_suites");
     }
     let order = stages(None)?;
     let current = order.iter().position(|s| *s == stage).unwrap();
@@ -488,7 +511,27 @@ fn host_binary(upstream: &Path, platform: &Platform) -> PathBuf {
     })
 }
 
-fn smoke(root: &Path, upstream: &Path, platform: &Platform) -> Result {
+fn failed_suites(report: &Value) -> Result<String> {
+    let failed = report["suites"]
+        .as_object()
+        .ok_or("本轮还没有 smoke 报告")?
+        .iter()
+        .filter(|(_, row)| row["status"] == "failed")
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>();
+    if failed.is_empty() {
+        return Err("没有失败的套件".into());
+    }
+    Ok(failed.join(","))
+}
+
+fn smoke(
+    root: &Path,
+    upstream: &Path,
+    platform: &Platform,
+    selected: Option<&str>,
+    report: &mut Value,
+) -> Result {
     let windows = platform.host.contains("windows");
     let scratch = windows_temp(root, platform)?;
     let binary = programs::load(root)?["host"].path(root)?;
@@ -502,7 +545,9 @@ fn smoke(root: &Path, upstream: &Path, platform: &Platform) -> Result {
     let mut smoke = command(root, if windows { "python" } else { "python3" });
     smoke
         .args([
-            "integration/codex/tests/host_smoke.py",
+            "-I",
+            "-B",
+            "xtask/src/ci/smoke.py",
             "--target",
             platform.reference,
         ])
@@ -512,7 +557,26 @@ fn smoke(root: &Path, upstream: &Path, platform: &Platform) -> Result {
     if let Some(scratch) = &scratch {
         smoke.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
     }
-    run_command(&mut smoke)
+    if let Some(list) = selected {
+        smoke.arg("--suites").arg(list);
+    }
+    report["debug_suites"] = json!(selected.is_some());
+    let path = root.join("target/ci-suites.json");
+    if path.try_exists()? {
+        fs::remove_file(&path)?;
+    }
+    let result = run_command(&mut smoke);
+    if path.is_file() {
+        report["suites"] = serde_json::from_slice(&fs::read(path)?)?;
+    }
+    result?;
+    if !report["suites"]
+        .as_object()
+        .is_some_and(|rows| !rows.is_empty() && rows.values().all(|r| r["status"] == "passed"))
+    {
+        return Err("smoke 缺少通过记录".into());
+    }
+    Ok(())
 }
 
 fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
@@ -598,6 +662,51 @@ mod tests {
     use super::{Cache, Path, REPORT, Stage, Value, begin_stage, fs, glibc_symbols};
     use crate::ci::PLATFORMS;
     use serde_json::json;
+
+    #[test]
+    fn independent_smoke_cases_and_failures() {
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        super::run_command(super::command(root, python).args([
+            "-I",
+            "-B",
+            "xtask/src/ci/test_smoke.py",
+        ]))
+        .unwrap();
+        let report = json!({"suites": {
+            "translation": {"status": "failed"}, "budget": {"status": "passed"}
+        }});
+        assert_eq!(super::failed_suites(&report).unwrap(), "translation");
+        assert!(super::failed_suites(&json!({})).is_err());
+    }
+
+    #[test]
+    fn dispatched_stages_respect_test_only_package_and_warmup() {
+        use super::authorized_stages;
+        let platform = &PLATFORMS[0];
+        let sha = "a".repeat(40);
+        for stages in [
+            "setup,compile,report",
+            "setup,compile,test,smoke,report",
+            "setup,compile,test,smoke,package,report",
+        ] {
+            let plan = json!({"schema":2, "source": {"sha":sha}, "platform":platform.name, "pipeline":"standard",
+                    "worker":{"branch":"ci-test"}, "cache":{"write":false}, "stages":stages.split(',').collect::<Vec<_>>()});
+            let select = |s| authorized_stages(s, Some(&plan), &sha, platform, Cache::Sccache);
+            assert_eq!(select(None).unwrap(), super::stages(Some(stages)).unwrap());
+            assert_eq!(select(Some("package")).is_ok(), stages.contains("package"));
+            assert_eq!(select(Some("smoke")).is_ok(), stages.contains("smoke"));
+            for invalid in [
+                "smoke,test",
+                "compile,setup",
+                "smoke,smoke",
+                "unknown",
+                "test,report,package",
+            ] {
+                assert!(select(Some(invalid)).is_err());
+            }
+        }
+    }
 
     #[test]
     fn glibc_symbol_limit() {

@@ -245,7 +245,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             build::run(root, Platform::find(platform)?, options)
         }
         _ => Err(concat!(
-            "用法 cargo xtask ci <平台> [--stage setup,compile,test,smoke,package,report] ",
+            "用法 cargo xtask ci <平台> [--stage setup,compile,test,smoke,package,report] [--suites 名称列表|failed] ",
             "[--cache sccache|mbx|none]、ci prepare <平台>、ci fuzz、",
             "ci host-required <base>、ci render-shell <组织/CM> <平台> <standard|mbx> [--test]、",
             "ci workers status|check|diff|sync、ci check-shells <组织/CM>、ci dispatch[-plan] <平台> <standard|mbx>、ci dispatch-plan <平台> <standard|mbx> --test <请求.json>、",

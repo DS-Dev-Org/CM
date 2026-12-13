@@ -83,6 +83,17 @@ def exercise_metadata():
     def eligible(source, entry):
         return gate["eligible"](current, source, entry, "units", now)
 
+    run["html_url"] = "https://github.com/" + worker["repository"] + "/actions/runs/77"
+    report = dict(source=original["source"], worker=worker, dispatch=original["dispatch"],
+                  platform=original["platform"], sha=original["source"]["sha"], run_id=77, attempt=2,
+                  tests="passed", steps={"report":{"status":"passed"}},
+                  suites={"budget":{"status":"passed","action":"executed","fingerprint":"f"*64}})
+    entry = gate["report_entry"](original, run, item, report)
+    assert entry["suites"]["budget"]["status"] == "passed" and entry["origin"]["id"] == 66
+    assert entry["expires"] - entry["created"] == 7*86400
+    assert not gate["report_entry"](original, run, item, dict(report, tests="failed"))["suites"]
+    for key, value in (("attempt",1),("worker",{}),("dispatch",{}),("source",{}),("sha","c"*40)):
+        reject(lambda: gate["report_entry"](original,run,item,{**report,key:value}))
     assert eligible(run, item)
     assert not eligible(run, {**item, "expired": True})
     assert not eligible(run, {**item, "expires_at":"2026-12-01T02:00:00Z"})

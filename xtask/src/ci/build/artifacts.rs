@@ -216,7 +216,7 @@ pub(super) fn verified(
             available.insert(key, ready);
         }
     }
-    report["binary_restore"] = catalog;
+    report["binary_restore"] = json!({"reason":catalog["reason"],"sources":catalog["sources"]});
     Ok(available)
 }
 

@@ -158,21 +158,80 @@ def gather(plan, runs, load, sources):
             break
 
 
+def report_entry(previous, run, item, report):
+    require(report["source"] == previous["source"] and report["worker"] == previous["worker"]
+            and report["dispatch"] == previous["dispatch"] and report["platform"] == previous["platform"]
+            and report["sha"] == previous["source"]["sha"] and report["run_id"] == run["id"]
+            and report["attempt"] == run["run_attempt"], "report.identity")
+    created = datetime.fromisoformat(item["created_at"].replace("Z", "+00:00"))
+    expires = datetime.fromisoformat(item["expires_at"].replace("Z", "+00:00"))
+    origin = dict(run=run["id"], attempt=run["run_attempt"], sha=report["sha"],
+                  id=item["id"], digest=item["digest"], url=run["html_url"])
+    suites = {}
+    if report.get("tests") == "passed" and report["steps"].get("report", {}).get("status") == "passed":
+        for name, record in report.get("suites", {}).items():
+            suites[name] = {k: record.get(k) for k in ("fingerprint", "status", "action")}
+    return dict(created=created.timestamp(), expires=min(created + timedelta(days=7), expires).timestamp(),
+                origin=origin, suites=suites)
+
+
+def history(plan, runs, now):
+    result = []
+    for run in runs:
+        if not run["display_title"].endswith(" PR" + str(plan["source"]["pr"])):
+            continue
+        if run["head_sha"] != plan["worker"]["sha"] or run["actor"]["id"] != @APP_ID@:
+            continue
+        # 中断的报告也必须挡住更早的通过。只跟踪有限条复用链，缺证就重跑。
+        if len(result) >= 8 or run["conclusion"] not in ("success", "failure"):
+            break
+        rid, attempt = run["id"], run["run_attempt"]
+        rows = query(f"runs/{rid}/artifacts?per_page=100")["artifacts"]
+        data = {}
+        with tempfile.TemporaryDirectory() as scratch:
+            for kind, filename in (("route", "route.json"), ("test-report", "cache-report.json")):
+                found = [x for x in rows if x["name"] == f"cm-{kind}-{rid}-{attempt}"]
+                if not found:
+                    return result
+                require(len(found) == 1, "history.duplicate")
+                item = found[0]
+                if not eligible(plan, run, item, kind, now):
+                    return result
+                archive = Path(scratch) / (kind + ".zip")
+                download(item, archive)
+                with zipfile.ZipFile(archive) as z:
+                    require(z.namelist() == [filename] and z.getinfo(filename).file_size <= 8 << 20,
+                            "history.files")
+                    data[kind] = json.loads(z.read(filename), object_pairs_hook=unique)
+        route = data["route"]
+        require(route["run"] == str(rid) and route["attempt"] == str(attempt), "history.attempt")
+        previous = route["plan"]
+        if previous["source"]["base_ref"] != plan["source"]["base_ref"]:
+            break
+        scope(plan, previous)
+        result.append(report_entry(previous, run, item, data["test-report"]))
+        if not any(v["action"] == "reused" for v in result[-1]["suites"].values()):
+            break
+    return result
+
+
 def restore(plan):
     base = Path("cm-verified")
     base.mkdir()
-    sources = []
+    sources, reports = [], []
     reason = "binary reuse disabled"
     if plan["purpose"] == "pr" and plan["reuse"] == "auto":
         reason = "no matching test artifact"
         now = datetime.now(timezone.utc)
         try:
             runs = query("workflows/build.yml/runs?event=workflow_dispatch&branch=ci-test&status=completed&per_page=100")
-            gather(plan, runs["workflow_runs"], lambda run: prior(plan, run, base, now), sources)
+            ordered = sorted(runs["workflow_runs"], key=lambda r: (r["created_at"], r["id"]), reverse=True)
+            gather(plan, ordered, lambda run: prior(plan, run, base, now), sources)
+            reports = history(plan, ordered, now)
             if sources:
                 reason = "verified"
         except OSError as exc:
             if not unavailable(exc):
                 raise
             reason = "artifact service unavailable: " + type(exc).__name__
-    (base / "sources.json").write_text(json.dumps({"sources": sources, "reason": reason}), encoding="utf-8")
+    (base / "sources.json").write_text(json.dumps({"sources": sources, "reason": reason, "history": reports}), encoding="utf-8")

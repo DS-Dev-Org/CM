@@ -132,6 +132,63 @@ fn mbx_results(
     Ok(())
 }
 
+fn suites_complete(plan: &Value, report: &Value) -> bool {
+    let (Some(names), Some(rows)) = (plan["suites"].as_array(), report["suites"].as_object())
+    else {
+        return false;
+    };
+    let mut required = std::collections::BTreeSet::new();
+    for name in names {
+        match name.as_str() {
+            Some("model-io") => {
+                required.extend(["resume", "tools"]);
+                if !plan["platform"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("windows-"))
+                {
+                    required.extend(["translation", "budget"]);
+                }
+            }
+            Some(name)
+                if name != "artifact-probe"
+                    && include_str!("suites.txt").lines().any(|s| s == name) =>
+            {
+                required.insert(name);
+            }
+            _ => return false,
+        }
+    }
+    !required.is_empty()
+        && rows.len() == required.len()
+        && required.into_iter().all(|name| {
+            let row = &report["suites"][name];
+            let source = &row["source"];
+            row["status"] == "passed"
+                && row["fingerprint"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && row["inputs"]["case"] == name
+                && row["inputs"]["binaries"]["host"] == report["programs"]["host"]["sha256"]
+                && match row["action"].as_str() {
+                    Some("executed") => source.is_null(),
+                    Some("reused") => {
+                        plan["purpose"] == "pr"
+                            && plan["reuse"] == "auto"
+                            && source["sha"]
+                                .as_str()
+                                .is_some_and(super::plan::candidate::is_sha)
+                            && ["run", "attempt", "id"]
+                                .iter()
+                                .all(|key| source[key].as_u64().is_some_and(|n| n > 0))
+                            && source["digest"]
+                                .as_str()
+                                .is_some_and(|s| s.starts_with("sha256:") && s.len() == 71)
+                    }
+                    _ => false,
+                }
+        })
+}
+
 pub(super) fn test_stages_complete(plan: &Value, report: &Value) -> bool {
     let Some(stages) = plan["stages"].as_array() else {
         return false;
@@ -156,6 +213,7 @@ pub(super) fn test_stages_complete(plan: &Value, report: &Value) -> bool {
         })
         && stages.iter().any(|s| s == "compile")
         && (!stages.iter().any(|s| s == "test") || report["tests"] == "passed")
+        && (!stages.iter().any(|s| s == "smoke") || suites_complete(plan, report))
         && stages.iter().all(|s| {
             s.as_str()
                 .is_some_and(|name| name == "report" || report["steps"][name]["status"] == "passed")
@@ -396,6 +454,11 @@ fn warm_seconds(rows: &[&RunResult], pipeline: &str) -> Option<f64> {
         rows.iter()
             .filter_map(|row| {
                 let report = row.report.as_ref()?;
+                if report["compile_counts"]["host"] == 0
+                    || report["programs"]["host"]["action"] == "restored"
+                {
+                    return None;
+                }
                 let status = report["restore"][pipeline]["status"].as_str()?;
                 (matches!(status, "exact" | "prefix")
                     && report["steps"]["compile"]["status"] == "passed")
@@ -556,11 +619,19 @@ mod tests {
     #[test]
     fn optional_test_binaries_and_required_release_packages_have_different_outcomes() {
         let plan = json!({"schema":2,"purpose":"pr","source":{"sha":"a".repeat(40)},"platform":"linux-x64",
-            "worker":{"branch":"ci-test"},"dispatch":{"run_id":1},"stages":["setup","compile","test","smoke","report"]});
+            "worker":{"branch":"ci-test"},"dispatch":{"run_id":1},"suites":["cli"],"stages":["setup","compile","test","smoke","report"]});
         let mut report = json!({"sha":"a".repeat(40),"platform":"linux-x64","worker":plan["worker"],"dispatch":plan["dispatch"],"tests":"passed",
             "manifest_sha256":"b".repeat(64),"programs":{"host":{"fingerprint":"c".repeat(64),"sha256":"d".repeat(64)}},
             "steps":{"setup":{"status":"passed"},"compile":{"status":"passed"},"test":{"status":"passed"},"smoke":{"status":"passed"}},
+            "suites":{"cli":{"status":"passed","action":"executed","fingerprint":"e".repeat(64),
+                "inputs":{"case":"cli","binaries":{"host":"d".repeat(64)}}}},
             "artifact":{"status":"failure","id":null,"reusable":false}});
+        let mut incomplete = report.clone();
+        incomplete["suites"] = json!({});
+        assert!(!super::test_stages_complete(&plan, &incomplete));
+        incomplete = report.clone();
+        incomplete["suites"]["cli"]["action"] = json!("reused");
+        assert!(!super::test_stages_complete(&plan, &incomplete));
         assert!(super::test_stages_complete(&plan, &report));
         report.as_object_mut().unwrap().remove("artifact");
         assert!(super::test_stages_complete(&plan, &report));
@@ -590,8 +661,13 @@ mod tests {
             "status": "prefix",
             "key": "cm-g1-sccache-linux-x64-1.95.0-main-48847458401-1"
         });
+        let mut reused = fixture("sccache", "push", 1.2, "passed", 1000);
+        let report = reused.runs[0].report.as_mut().unwrap();
+        report["restore"]["sccache"] = json!({"status":"exact"});
+        report["compile_counts"] = json!({"host":0,"mod-test":1});
+        assert_eq!(warm_seconds(&[&reused.runs[0]], "sccache"), None);
         assert_eq!(
-            warm_seconds(&[&cold.runs[0], &warm.runs[0]], "sccache"),
+            warm_seconds(&[&cold.runs[0], &warm.runs[0], &reused.runs[0]], "sccache"),
             Some(308.321901694)
         );
     }
