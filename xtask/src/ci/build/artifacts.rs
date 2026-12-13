@@ -60,10 +60,15 @@ impl Index {
         fs::create_dir_all(&dir)?;
         let key = program.fingerprint.unit.key();
         let file = program.verify(root)?;
-        let copy = dir.join(format!("{key}.bin"));
-        if fs::hard_link(&file, &copy).is_err() {
-            fs::copy(&file, &copy)?;
+        // Windows 的 Host 身份校验拒绝多链接程序。上传的快照也不能随源文件变化。
+        let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+        let size = std::io::copy(&mut fs::File::open(&file)?, &mut staged)?;
+        if size != program.size
+            || crate::ci::fingerprint::hash_file(staged.path())? != program.sha256
+        {
+            return Err(format!("暂存的程序与编译清单不一致 {key}").into());
         }
+        staged.persist(dir.join(format!("{key}.bin")))?;
         self.programs.insert(key, program.clone());
         let mut index = tempfile::NamedTempFile::new_in(&dir)?;
         serde_json::to_writer(&mut index, self)?;
@@ -273,5 +278,10 @@ mod tests {
         );
         assert!(!root.join("target/ci-output").exists());
         assert!(!path.join("mod-restored.bin").exists());
+
+        fs::write(root.join(disk), b"recompiled").unwrap();
+        assert_eq!(fs::read(path.join("mod-fixture.bin")).unwrap(), b"unit");
+        fs::write(path.join("mod-fixture.bin"), b"separate upload").unwrap();
+        assert_eq!(fs::read(root.join(disk)).unwrap(), b"recompiled");
     }
 }
