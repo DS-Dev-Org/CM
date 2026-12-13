@@ -234,7 +234,7 @@ def check_translation(binary, fixtures):
         assert "English answer" in messages(requests[1]["input"], "assistant")
         assert "Follow up" in messages(requests[1]["input"], "user")
         rows = history(home)
-        assert "English answer" in messages([r["payload"] for r in rows], "assistant")
+        assert messages([r["payload"] for r in rows], "assistant").count("English answer") == 1
         assert "中文回复" not in str(rows) and "中文回复" not in str(requests)
         assert "你好世界" not in str(requests)
         print("CM 快捷键、提交改写、中文显示、Ctrl+T 双向切换与英文历史通过", flush=True)
