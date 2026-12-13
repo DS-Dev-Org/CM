@@ -19,7 +19,7 @@ use super::{PLATFORMS, Platform, Result, capture, command, plan};
 
 const WORKFLOW: &str = "build.yml";
 // 组织派发 App 的公开机器人账号 ID。工作流不接受个人账号直接提交的计划。
-const DISPATCH_ACTOR: u64 = 367684286;
+pub(super) const DISPATCH_ACTOR: u64 = 367684286;
 const STATE: &str = "target/ci-dispatched.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

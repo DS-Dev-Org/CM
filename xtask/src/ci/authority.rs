@@ -35,7 +35,7 @@ fn allowed(args: &[String], event: &str, repo: &str, branch: &str, test: bool) -
         }
         Some("wait" | "report") => !candidate && repo == REPOSITORY,
         Some("dispatch-plan") => !candidate || !args.iter().any(|arg| arg == "--write"),
-        Some("preflight" | "schedule" | "cancel-tests") => {
+        Some("preflight" | "pr-plan" | "schedule" | "cancel-tests") => {
             !candidate
                 && repo == REPOSITORY
                 && matches!(

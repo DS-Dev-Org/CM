@@ -69,6 +69,27 @@ cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard -
 
 部署后由维护者在默认分支运行 **CM 手动 Host 测试**，选择相同参数。多个平台用逗号分隔。先查看解析出的提交，再按固定提交派发。阶段选择会补齐之前的步骤，默认执行到 smoke。显式选择 package 只验证测试包。对照流水线使用 `mbx` 并选择重编模式。专项选择只产生手动测试结果，不能传入 PR 身份、修改自动路由、写缓存或发布。完整 PR 检查仍须覆盖全部必需项。
 
+### PR 批次与证据
+
+用 `git fetch --no-tags origin refs/pull/<编号>/merge` 取得当前模拟合并提交后，可以执行 `cargo xtask ci pr-plan <编号> <CM PR 快速检查运行号>`。预检只读。它检查快速检查所属仓库、来源提交、目标分支、基线、工作流和尝试号，按合并差异给出平台、必需套件、暂缓原因和入口提交。发现模板漂移先看 `workers diff`，解决差异后重新预检。
+
+受信任的调度任务使用 `cargo xtask ci schedule pr`，清理任务使用 `cargo xtask ci cancel-tests`。两者都限于默认分支的指定工作流。低权限的快速检查和构建库不持有 App 凭据。只有工作流切换部署后，自动调度和 `CM Acceptance` 才会生效。当前切换前的固定计划试跑保留独立的运行记录。
+
+`target/ci-test-runs.json` 按批次保存预检结果和每次实际派发。排障时先看这些字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `batch.candidate.source` | PR、目标分支、base、head 及本次模拟合并 SHA |
+| `batch.dispatch`、`batch.quick` | 调度与快速检查各自的运行和尝试号 |
+| `results[].plan.worker` | 构建库、固定路径、分支、提交和模板摘要 |
+| `attempts[]` | 原运行、作业链接、每次结论与重试原因。只有确认的运行器失联、临时网络和服务中断允许额外一次派发 |
+| `attempts[].seconds` | 排队、实际作业、总时长和逐步骤秒数，含下载、缓存恢复与上传 |
+| `report.programs`、`report.compile_counts` | 每个程序的输入指纹、内容摘要、原始运行与实际编译次数。直接复用不进入热编译中位数 |
+| `report.restore`、`report.cache_policy` | 缓存命中、只读策略和降级原因 |
+| `report.steps`、`report.suites` | 各阶段耗时、独立测试结论与继承来源 |
+
+报告或尝试号不一致时停止采信。清理按构建库、PR、调度运行和尝试号匹配实际作业，只处理未结束的测试。要核对重试，保留首次错误的链接，不能只看最后一次的绿色状态。
+
 ### 独立运行 Host 套件
 
 同一 checkout 先完成 `setup,compile` 和 `test`。工作区测试直接执行 `target/ci-programs.json` 里的程序，在所属包目录运行并从预编译动态库导出 `target/host-fixtures/`。恢复或编译丢失的程序需回到准备阶段。冒烟不会调用 Cargo 编译 Host 或 mod。

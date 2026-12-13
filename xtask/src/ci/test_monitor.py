@@ -1,0 +1,186 @@
+"""用可控的 GitHub 响应核对替换、清理、失败预算和准入条件。"""
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+from pathlib import Path
+import sys
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from monitor import CONTROL, CM, collect, supervise, sweep, verify_quick_jobs
+from proof import artifact, decode
+from review import decision, digest, infrastructure, retry_allowed, validate_report
+
+actor = 77
+repo = CM + "-build-linux-x64"
+worker = dict(repository=repo, sha="a"*40, branch="ci-test", path=".github/workflows/build.yml")
+source = dict(repository=CM, pr=13, sha="b"*40, head_sha="c"*40, base_sha="e"*40, base_ref="stacked")
+control = dict(sha="d"*40, run_id=103, attempt=1)
+plan = dict(schema=2, source=source, dispatch=control, worker=worker, pipeline="standard",
+            platform="linux-x64", purpose="pr", reuse="auto", stages=["setup","compile","test","smoke","report"],
+            suites=["cli"])
+candidate = dict(source=source, authorized=True)
+route = dict(targets=[dict(platform=plan["platform"], suites=plan["suites"], blocked_by=None)],
+             reasons=["linux-x64"])
+quick = dict(id=5, run_attempt=1, status="completed", conclusion="success")
+batch = dict(candidate=candidate, dispatch=control, plans=[plan], quick=dict(id=5,attempt=1), route=route)
+
+
+def run(rid, parent, number=13, **changes):
+    row = dict(id=rid, actor=dict(id=actor), path=worker["path"], event="workflow_dispatch",
+               head_branch="ci-test", head_sha=worker["sha"], status="in_progress",
+               run_attempt=1, repository=dict(full_name=repo), head_repository=dict(full_name=repo),
+               display_title=f"CM test linux-x64 {parent}-1 {source['sha']} PR{number}")
+    return {**row, **changes}
+
+
+def reject(call):
+    try:
+        call()
+    except ValueError:
+        return
+    raise AssertionError("错误接受证据")
+
+
+def simulate():
+    calls = []
+    pending = {2:run(2,102),3:run(3,103),4:run(4,101,9),5:run(5,101,head_branch="main"),
+               6:run(6,101,actor=dict(id=9)),7:run(7,99),8:run(8,99,display_title="manual")}
+
+    def api(path, body=None):
+        if "workflows/build.yml/runs?" in path:
+            return dict(workflow_runs=list(pending.values()))
+        if path.startswith(f"repos/{CM}/actions/runs/"):
+            rid = int(path.split("/")[-1])
+            return dict(id=rid, path=CONTROL if rid != 99 else "manual.yml",
+                        repository=dict(full_name=CM),head_branch="main")
+        if path.endswith("/cancel"):
+            rid = int(path.split("/")[-2])
+            calls.append(rid)
+            pending[rid]["status"] = "completed"
+            return {}
+        return pending[int(path.split("/")[-1])]
+
+    sweep(api,[repo],actor,13,103,1,older=True)
+    assert calls == [2]
+    pending[1] = run(1,101)
+    sweep(api,[repo],actor,13,101,1)
+    assert calls == [2,1]
+    assert pending[3]["status"] == "in_progress"
+    sweep(api,[repo],actor,13,103,1)
+    assert calls == [2,1,3]
+    assert all(pending[k]["status"] == "in_progress" for k in (4,5,6,7,8))
+
+
+def failed_quick():
+    calls, saved = [], []
+    polls = [dict(quick, status="in_progress", conclusion=None), dict(quick, conclusion="failure")]
+
+    def api(path, body=None):
+        if path.endswith("/runs/5"):
+            return polls.pop(0)
+        if path.endswith("ci-test"):
+            return {"object":{"sha":worker["sha"]}}
+        if "workflows/build.yml/runs?" in path:
+            return dict(workflow_runs=[])
+        if path.endswith("/dispatches"):
+            calls.append("dispatch")
+            assert json.loads(body["inputs"]["plan"]) == plan and body["ref"] == "ci-test"
+            return dict(workflow_run_id=15)
+        if path.endswith("/runs/15/cancel"):
+            calls.append("cancel")
+            return {}
+        assert path.endswith("/runs/15")
+        return run(15,103)
+
+    result = supervise(batch,actor,[repo],lambda:candidate,api,lambda state:saved.append(deepcopy(state)),lambda _:None)
+    assert result["decision"] == "failure" and calls == ["dispatch","cancel"]
+    assert saved[1]["results"][0]["attempts"][0]["id"] == 15
+    docs = dict(batch,plans=[],route=dict(targets=[],reasons=["workspace"]))
+    assert decision(docs,candidate,quick,[]) == "success"
+    jobs = [{"name": name, "conclusion":"success"} for name in ("quick / quick", "quick / abi-layout-windows")]
+    assert verify_quick_jobs(lambda path:dict(jobs=jobs),quick)
+    assert not verify_quick_jobs(lambda path:dict(jobs=jobs[:1]),quick)
+    assert decision(docs,candidate,dict(quick,conclusion="failure"),[]) == "failure"
+
+
+def retry():
+    for error, result in (("Runner has lost communication", "runner"),
+                          ("Temporary failure in name resolution","network"),
+                          ("GitHub service unavailable","github"), ("assertion failed",None),
+                          ("could not compile",None),("unknown",None),
+                          ("out of memory; runner lost communication",None),("SIGKILL",None)):
+        category = infrastructure("failure",error)
+        assert category == result and not infrastructure("cancelled",error)
+        item = dict(infrastructure=category)
+        assert retry_allowed([item]) == bool(result)
+        assert not retry_allowed([item,item])
+    stamp = "2026-12-13T06:00:00Z"
+
+    def api(path,body=None):
+        if path.endswith("/jobs"):
+            rid = int(path.split("/")[-4])
+            return dict(jobs=[dict(run_id=rid,id=66,html_url="job",started_at=stamp,completed_at=stamp,steps=[])])
+        if path.endswith("/annotations"):
+            return [dict(annotation_level="failure",message="runner has lost communication")]
+        if path.endswith("/ci-test"):
+            return {"object":{"sha":worker["sha"]}}
+        if path.endswith("/dispatches"):
+            assert json.loads(body["inputs"]["plan"])["reuse"] == "auto"
+            return dict(workflow_run_id=72)
+        return run(int(path.split("/")[-1]),103,status="completed",conclusion="failure",created_at=stamp)
+
+    entry = dict(plan=plan,attempts=[dict(id=71,attempt=1,url="first")])
+    collect(api,entry,actor)
+    collect(api,entry,actor)
+    assert [x["id"] for x in entry["attempts"]] == [71,72]
+    assert not entry["verified"] and entry["attempts"][0]["url"] == "first"
+
+
+def evidence():
+    record = dict(case="cli", binaries=dict(host="5"*64))
+    report = dict(run_id=40,attempt=1,sha=source["sha"],trigger="pr",source=source,worker=worker,dispatch=control,
+                  reuse="auto",platform=plan["platform"],cache_write=False,cache_policy=dict(write=False),
+                  pipeline="sccache",manifest_sha256="1"*64,tests="passed",required_stages_passed=True,
+                  programs=dict(host=dict(sha256="5"*64,fingerprint="3"*64,action="compiled")),
+                  suites=dict(cli=dict(action="executed",fingerprint=digest(record),inputs=record,status="passed")),
+                  compile_counts=dict(host=1),steps={s:dict(status="passed",seconds=1.5) for s in plan["stages"]})
+    current = run(40,103)
+    validate_report(plan,current,report)
+    for key, value in (("attempt",2),("worker",{}),("suites",{}),("tests","failed"),("compile_counts",{})):
+        reject(lambda:validate_report(plan,current,{**report,key:value}))
+    other = dict(plan, pipeline="mbx",purpose="mbx-upgrade",reuse="rebuild")
+    reject(lambda:validate_report(other,current,dict(report, trigger="mbx-upgrade",pipeline="mbx",
+                                                    reuse="rebuild",tests="failed")))
+    good = dict(plan=plan,verified=True)
+    assert decision(batch,candidate,quick,[good]) == "success"
+    assert decision(batch,candidate,quick,[]) == "failure"
+    assert decision(batch,candidate,quick,[dict(good, verified=False)]) == "failure"
+    denied = dict(candidate, authorized=False)
+    assert decision(dict(batch,candidate=denied),denied,quick,[good]) == "pending"
+    assert decision(batch,dict(candidate,source=dict(source,sha="e"*40)),quick,[good]) == "stale"
+    assert decision(batch,candidate,quick,[dict(good,plan=dict(plan,dispatch={}))]) == "stale"
+    assert decision(batch,candidate,quick,[good,dict(plan=other,verified=False)]) == "failure"
+    assert decision(batch,candidate,quick,[good,dict(plan=dict(other,purpose="compare"),verified=False)]) == "success"
+
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw,"w") as archive:
+        archive.writestr("cache-report.json", json.dumps(report))
+    data = raw.getvalue()
+    item = dict(id=7,name="cm-test-report-40-1",size_in_bytes=len(data),expired=False,
+                digest="sha256:"+hashlib.sha256(data).hexdigest(),created_at="2026-12-12T00:00:00Z",
+                expires_at="2026-12-19T00:00:00Z",workflow_run=dict(id=40,head_sha=worker["sha"],head_branch="ci-test"))
+    now = datetime(2026,12,13,tzinfo=timezone.utc)
+    assert artifact([item],current,"test-report",now) == item
+    assert decode(data,item,"cache-report.json") == report
+    reject(lambda:decode(data+b"x",item,"cache-report.json"))
+    reject(lambda:artifact([item,item],current,"test-report",now))
+    reject(lambda:artifact([dict(item,expired=True)],current,"test-report",now))
+
+
+simulate()
+failed_quick()
+retry()
+evidence()
