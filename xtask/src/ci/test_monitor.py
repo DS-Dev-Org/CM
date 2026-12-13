@@ -10,7 +10,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from monitor import CONTROL, CM, collect, supervise, sweep, verify_quick_jobs
-from proof import artifact, decode
+from proof import artifact, check_upload, decode
 from review import decision, digest, infrastructure, retry_allowed, validate_report
 
 actor = 77
@@ -98,6 +98,14 @@ def failed_quick():
     result = supervise(batch,actor,[repo],lambda:candidate,api,lambda state:saved.append(deepcopy(state)),lambda _:None)
     assert result["decision"] == "failure" and calls == ["dispatch","cancel"]
     assert saved[1]["results"][0]["attempts"][0]["id"] == 15
+    calls.clear()
+    polls.extend([dict(quick, status="in_progress", conclusion=None), dict(quick, conclusion="failure")])
+    state = supervise(batch,actor,[repo],lambda:candidate,api,lambda _:None,interval=0)
+    assert state["decision"] == "renew" and calls == ["dispatch"]
+    reject(lambda:supervise(dict(batch,dispatch=dict(control,attempt=2)),
+                            actor,[repo],lambda:candidate,api,lambda _:None,previous=state))
+    resumed = supervise(batch,actor,[repo],lambda:candidate,api,lambda _:None,previous=state)
+    assert resumed["decision"] == "failure" and calls == ["dispatch","cancel"]
     docs = dict(batch,plans=[],route=dict(targets=[],reasons=["workspace"]))
     assert decision(docs,candidate,quick,[]) == "success"
     jobs = [{"name": name, "conclusion":"success"} for name in ("quick / quick", "quick / abi-layout-windows")]
@@ -185,6 +193,13 @@ def evidence():
     now = datetime(2026,12,13,tzinfo=timezone.utc)
     assert artifact([item],current,"test-report",now) == item
     assert decode(data,item,"cache-report.json") == report
+    unit = dict(item,name="cm-units-40-1",id=9)
+    upload = dict(id=9,name=unit["name"],status="success",reusable=True,
+                  sha256=unit["digest"].split(":")[1],retention_days=7)
+    check_upload(dict(artifact=upload),[unit],current,now)
+    reject(lambda:check_upload(dict(artifact=upload),[dict(unit,id=10)],current,now))
+    reject(lambda:check_upload(dict(artifact=dict(upload,status="failure")),[unit],current,now))
+    check_upload(dict(artifact=dict(upload,status="failure",reusable=False)),[],current,now)
     reject(lambda:decode(data+b"x",item,"cache-report.json"))
     reject(lambda:artifact([item,item],current,"test-report",now))
     reject(lambda:artifact([dict(item,expired=True)],current,"test-report",now))

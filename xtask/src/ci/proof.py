@@ -56,12 +56,25 @@ def checked(api, repo, run):
     return route["plan"], report, item, rows
 
 
+def check_upload(report, rows, run, now):
+    upload = report["artifact"]
+    if upload["status"] != "success":
+        require(not upload["reusable"], "上传未成功的程序不可复用")
+        return
+    item = artifact(rows, run, "units", now)
+    require(upload["id"] == item["id"] and upload["name"] == item["name"]
+            and "sha256:" + upload["sha256"] == item["digest"] and upload["retention_days"] == 7,
+            "测试程序上传记录")
+
+
 def verify_results(api, plan, run, actor):
     repo = plan["worker"]["repository"]
     require(matches(plan, run, actor) and run["conclusion"] == "success", "构建库运行身份或结论")
     received, report, item, rows = checked(api, repo, run)
     require(received == plan, "路由计划有差异")
     validate_report(plan, run, report)
+    check_upload(report, rows, run, datetime.now(timezone.utc))
+    require(all(v["status"] == "not_allowed" for v in report["save"].values()), "测试写入了正式缓存")
     prior = {}
 
     def origin(record, binary):
@@ -83,6 +96,8 @@ def verify_results(api, plan, run, actor):
         old, data, output, files = prior[rid]
         if binary:
             output = artifact(files, old, "units", datetime.now(timezone.utc))
+            require(data["artifact"]["reusable"] is True, "来源程序未获准复用")
+            check_upload(data, files, old, datetime.now(timezone.utc))
         require(record["sha"] == data["sha"] and record["attempt"] == old["run_attempt"]
                 and output["id"] == record["id"] and output["digest"] == record["digest"], "来源工件身份")
         return data

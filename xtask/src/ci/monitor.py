@@ -206,12 +206,24 @@ def final_summary(state, result):
                 describe(entry, output)
 
 
-def supervise(batch, actor, repositories, current, api=api, save=persist, pause=time.sleep):
+def supervise(batch, actor, repositories, current, api=api, save=persist, pause=time.sleep,
+              *, previous=None, interval=45 * 60):
+    deadline = time.monotonic() + interval
     number = batch["candidate"]["source"]["pr"]
     control = batch["dispatch"]
     key = (number, control["run_id"], control["attempt"])
-    state = {"batch": batch, "results": []}
-    save(state)
+    if previous is None:
+        state = {"batch": batch, "results": []}
+        pending = list(batch["plans"])
+        save(state)
+    else:
+        initial = previous["batch"]
+        require(previous.get("decision") == "renew" and initial["dispatch"] == control
+                and initial["candidate"] == batch["candidate"]
+                and all(initial["quick"][k] == batch["quick"][k] for k in ("id", "attempt"))
+                and [r["plan"] for r in previous["results"]] == initial["plans"],
+                "不能跨候选或批次恢复调度")
+        state, batch, pending = previous, initial, []
 
     def stop():
         for entry in state["results"]:
@@ -224,8 +236,8 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
 
     try:
         require(current() == batch["candidate"], "候选已变化")
-        sweep(api, repositories, actor, *key, older=True)
-        pending = list(batch["plans"])
+        if previous is None:
+            sweep(api, repositories, actor, *key, older=True)
         while True:
             candidate = current()
             run = quick()
@@ -248,6 +260,9 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
                 result = decision(batch, current(), final, state["results"])
                 if result == "success" and not verify_quick_jobs(api, final):
                     result = "failure"
+                break
+            if time.monotonic() >= deadline:
+                result = "renew"
                 break
             pause(25)
     except Exception:
@@ -287,13 +302,21 @@ def main(data):
             target_url=f"https://github.com/{CM}/actions/runs/{control['run_id']}/attempts/{control['attempt']}",
             description=f"PR #{source['pr']} · {source['sha'][:12]} · {result}"), status=True)
 
-    publish("pending")
+    previous = None
+    if os.getenv("CM_RESUME") == "true":
+        previous = json.loads(LEDGER.read_text(encoding="utf-8"))
+    else:
+        publish("pending")
     try:
-        state = supervise(batch, actor, repositories, current)
+        state = supervise(batch, actor, repositories, current, previous=previous)
     except Exception:
         publish("failure")
         raise
     result = state["decision"]
+    if result == "renew":
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("pending=true", file=output)
+        return 0
     final_summary(state, result)
     publish(result)
     return int(result == "failure")

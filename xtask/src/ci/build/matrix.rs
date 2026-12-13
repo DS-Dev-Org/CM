@@ -187,6 +187,10 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
     {
         return Err("恢复后错误重编".into());
     }
+    super::finish_sccache(root, platform, &mut report)?;
+    if report["sccache"]["reason"] != "all_programs_restored" {
+        return Err("全量恢复不应查询或关闭 sccache 服务".into());
+    }
     save_report(root, &report)?;
     println!(
         "verified artifact restore: {} units, zero builds",

@@ -106,4 +106,6 @@ with tempfile.TemporaryDirectory() as tmp:
     directory = Path(tmp)
     for filename in ("host_smoke.py", "model_io.py", "extensions.py"):
         shutil.copyfile(driver["TESTS"] / filename, directory / filename)
-    exercise(directory)
+    # 隔离故障注入输出，真实 smoke 日志只显示本次 Host 的结果。
+    with contextlib.redirect_stdout(io.StringIO()):
+        exercise(directory)

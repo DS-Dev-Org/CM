@@ -405,6 +405,30 @@ pub(super) fn save_report(root: &Path, report: &Value) -> Result {
     Ok(())
 }
 
+fn finish_sccache(root: &Path, platform: &Platform, report: &mut Value) -> Result {
+    // 全量恢复不会启动 sccache，也没有本次编译统计。不能把服务器缺失当作测试失败。
+    if report["compile_counts"].as_object().is_some_and(|counts| {
+        counts.contains_key("host")
+            && counts
+                .iter()
+                .all(|(key, count)| count == 0 && report["programs"][key]["action"] == "restored")
+    }) {
+        report["sccache"] = json!({"status":"not_used","reason":"all_programs_restored"});
+        return Ok(());
+    }
+    let executable = tools::sccache(root, platform);
+    let mut sccache = command(root, &executable);
+    Cache::sccache_env(root, platform, &mut sccache);
+    let stats = capture(sccache.args(["--show-stats", "--stats-format", "json"]));
+    let mut stop = command(root, &executable);
+    Cache::sccache_env(root, platform, &mut stop);
+    let stopped = run_command(stop.arg("--stop-server"));
+    stats.and_then(|data| {
+        report["sccache"] = serde_json::from_slice(&data.stdout)?;
+        stopped
+    })
+}
+
 fn compile(
     root: &Path,
     upstream: &Path,
@@ -419,17 +443,7 @@ fn compile(
     let stats = if let Some(before) = mbx_before {
         super::workers::mbx_run_stats(upstream, before).map(|stats| report["mbx"] = stats)
     } else if mode == Cache::Sccache {
-        let executable = tools::sccache(root, platform);
-        let mut sccache = command(root, &executable);
-        Cache::sccache_env(root, platform, &mut sccache);
-        let stats = capture(sccache.args(["--show-stats", "--stats-format", "json"]));
-        let mut stop = command(root, &executable);
-        Cache::sccache_env(root, platform, &mut stop);
-        let stopped = run_command(stop.arg("--stop-server"));
-        stats.and_then(|data| {
-            report["sccache"] = serde_json::from_slice(&data.stdout)?;
-            stopped
-        })
+        finish_sccache(root, platform, report)
     } else {
         Ok(())
     };
@@ -714,6 +728,20 @@ mod tests {
         assert!(glibc_symbols("DF *UND* (GLIBC_2.34) pthread_create").is_err());
         assert!(glibc_symbols("DF *UND* (GLIBC_PRIVATE) symbol").is_err());
         assert!(glibc_symbols("no version").is_err());
+    }
+
+    #[test]
+    fn complete_restore_needs_no_sccache_server() {
+        let root = tempfile::tempdir().unwrap();
+        let platform = &PLATFORMS[0];
+        let mut report = json!({"compile_counts":{"host":0,"test-xtask":0},
+            "programs":{"host":{"action":"restored"},"test-xtask":{"action":"restored"}}});
+        super::finish_sccache(root.path(), platform, &mut report).unwrap();
+        assert_eq!(report["sccache"]["status"], "not_used");
+        report["programs"]["test-xtask"]["action"] = json!("compiled");
+        report["compile_counts"]["test-xtask"] = json!(1);
+        assert!(super::finish_sccache(root.path(), platform, &mut report).is_err());
+        assert!(super::finish_sccache(root.path(), platform, &mut json!({})).is_err());
     }
 
     #[test]
