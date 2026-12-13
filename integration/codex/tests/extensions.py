@@ -179,16 +179,39 @@ def check_tui(binary, cwd, env, banner=False, scenario=None):
         os.close(slave)
 
 
-def setup(binary, fixtures, root, url):
-    home = root / ".codex"
-    home.mkdir(mode=0o700)
+def install_fixtures(home, fixtures):
     cm = home / "cm"
-    shutil.copytree(fixtures, cm)
+    if os.name == "nt":
+        # Windows 的 chmod 不会建立私有 DACL。只在本次新建的测试 home 下创建目录。
+        powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        create = r"""
+$ErrorActionPreference = 'Stop'
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($user)
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+$homeDir = [IO.DirectoryInfo]::new($env:CM_FIXTURE_HOME)
+$cm = $homeDir.CreateSubdirectory('cm', $acl)
+$null = $cm.CreateSubdirectory('mods', $acl)
+"""
+        if cm.exists():
+            raise FileExistsError(cm)
+        subprocess.run([powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", create],
+                       env={**os.environ, "CM_FIXTURE_HOME": str(home)}, check=True, timeout=30)
+    shutil.copytree(fixtures, cm, dirs_exist_ok=os.name == "nt")
     cm.chmod(0o700)
     (cm / "mods").chmod(0o700)
     for path in (cm / "mods").iterdir():
         path.chmod(0o600)
     (cm / "cm-runtime.toml").chmod(0o600)
+    return cm
+
+
+def setup(binary, fixtures, root, url):
+    home = root / ".codex"
+    home.mkdir(mode=0o700)
+    cm = install_fixtures(home, fixtures)
     # 锁定目录中 gpt-5.5 使用直接工具调用，便于在请求边界逐字段比对 schema。
     (home / "config.toml").write_text(f"""
 model = "gpt-5.5"

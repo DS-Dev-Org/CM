@@ -1,0 +1,141 @@
+"""用实际 Python 入口及受控执行器检查选择、失效与独立报告。"""
+import contextlib
+import io
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+entry = Path(__file__).with_name("smoke.py")
+# 不运行 Host，检验隔离模式且输出被重定向时的真实错误文本。
+invalid = subprocess.run([sys.executable, "-X", "utf8=0", "-I", "-B", str(entry),
+                          "--target", "test", "--fixtures", ".", "--suites", "unknown", "unused"],
+                         env={k: v for k, v in os.environ.items() if k != "CM_PLAN"},
+                         capture_output=True)
+assert invalid.returncode != 0 and "未登记的 smoke 套件" in invalid.stderr.decode("utf-8")
+driver = runpy.run_path(str(entry))
+expand = driver["expand"]
+cases = expand(["extensions", "model-io"], True)
+assert len(cases) == 5
+assert expand(["model-io"], False) == ["resume", "tools"]
+assert expand(["translation"], True) == ["translation"]
+for names, posix in ((["translation"], False), (["artifact-probe"], True), (["other"], True)):
+    try:
+        expand(names, posix)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(names)
+
+
+def exercise(tests):
+    ctx = dict(target="test", binaries={"host": "h", "mod-a": "m"},
+               data={"mods/greet.cmod": "d"}, environment={"arch": "arm64"})
+
+    def current(case):
+        return driver["inputs"](case, ctx, tests, True)
+
+    def hashes():
+        return {key: driver["digest"](current(key)) for key in cases + ["cli"]}
+
+    def changed(before):
+        return {key for key, value in hashes().items() if value != before[key]}
+
+    def edit(file, old, new):
+        path = tests / file
+        source = path.read_text(encoding="utf-8")
+        assert old in source, old
+        path.write_text(source.replace(old, new, 1), encoding="utf-8")
+
+    before = hashes()
+    ran = []
+
+    def fail_one(case):
+        ran.append(case)
+        if case == "translation":
+            raise AssertionError("故障注入")
+
+    with contextlib.redirect_stderr(io.StringIO()):
+        first = driver["execute"](cases, current, [], set(), fail_one)
+    assert ran == cases and first["translation"]["status"] == "failed"
+    assert first["budget"]["status"] == "passed"
+    now = time.time()
+    origin = dict(run=10, attempt=2, id=27, sha="a" * 40)
+    report = dict(suites=first, created=now - 30, expires=now + 3600, origin=origin)
+    edit("model_io.py", "def check_translation(binary, fixtures):",
+         "def check_translation(binary, fixtures):\n    assert binary is not None")
+    assert changed(before) == {"translation"}
+    ran.clear()
+    second = driver["execute"](cases, current, [report], set(), ran.append)
+    assert ran == ["translation"]
+    assert [r.get("source") for r in second.values() if r["action"] == "reused"] == [origin] * 4
+    assert all(r["status"] == "passed" for r in second.values())
+    ran.clear()
+    driver["execute"](["tools"], current, [report], {"tools"}, ran.append)
+    assert ran == ["tools"]
+
+    key = before["budget"]
+    previous = driver["previous"]
+    assert previous("budget", key, [report], now) == origin
+    assert previous("budget", key, [report], now + 3600) is None
+    assert previous("budget", key, [dict(report, suites={}), report], now) is None
+    failed = dict(first["budget"], status="failed")
+    assert previous("budget", key, [dict(report, suites={"budget": failed}), report], now) is None
+    assert previous("budget", key, [dict(report, suites=second)], now) is None
+    assert previous("budget", key, [dict(report, suites=second), report], now) == origin
+
+    before = hashes()
+    edit("extensions.py", "def check_tui(binary, cwd, env, banner=False, scenario=None):",
+         "def check_tui(binary, cwd, env, banner=False, scenario=None):\n    assert cwd")
+    assert changed(before) == {"extensions", "translation", "budget"}
+    for section, name in (("binaries", "mod-a"), ("data", "mods/greet.cmod"),
+                          ("environment", "arch"), ("binaries", "host")):
+        before = hashes()
+        ctx[section][name] += "2"
+        assert changed(before) == (set(cases) if name in ("mod-a", "mods/greet.cmod") else set(before))
+    before = hashes()
+    ctx["target"] = "another"
+    assert changed(before) == set(before)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+    for filename in ("host_smoke.py", "model_io.py", "extensions.py"):
+        shutil.copyfile(driver["TESTS"] / filename, directory / filename)
+    fixtures = directory / "fixtures"
+    (fixtures / "mods").mkdir(parents=True)
+    (fixtures / "cm-runtime.toml").write_text("format_version=2", encoding="utf-8")
+    home = directory / ".codex"
+    home.mkdir()
+    install = runpy.run_path(str(directory / "extensions.py"))["install_fixtures"]
+    cm = install(home, fixtures)
+    assert (cm / "mods").is_dir() and (cm / "cm-runtime.toml").is_file()
+    try:
+        install(home, fixtures)
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("必须使用新的临时目录")
+    binary = directory / "cm.exe"
+    binary.write_bytes(b"program")
+    expected = driver["file_hash"](binary)
+    launch = driver["executable"]
+    with launch(binary, expected, True) as original:
+        assert original == binary
+    os.link(binary, directory / "cargo-deps.exe")
+    with contextlib.redirect_stdout(io.StringIO()), launch(binary, expected, True) as copy:
+        assert not binary.samefile(copy) and copy.read_bytes() == b"program"
+        assert copy.stat().st_nlink == 1 and binary.stat().st_nlink == 2
+    assert not copy.exists()
+    try:
+        with launch(binary, "0" * 64, True):
+            raise AssertionError("接受了不同的程序")
+    except ValueError:
+        pass
+    # 隔离故障注入输出，真实 smoke 日志只显示本次 Host 的结果。
+    with contextlib.redirect_stdout(io.StringIO()):
+        exercise(directory)

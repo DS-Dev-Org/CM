@@ -9,6 +9,8 @@ pub fn handle(id: &[u8], bytes: &[u8]) -> Option<Value> {
     let batch = request["phase"] == "batch";
     Some(match id {
         b"translate" if text == "你好世界" => json!({"text":"Hello world"}),
+        // 若提交译文再次经过同一层，让请求断言能识别重复翻译。
+        b"translate" if text == "Hello world" => json!({"text":"Unexpected second translation"}),
         b"edit" if text == "draft" => json!({"text":"Revised"}),
         b"suffix" => json!({"text":format!("{text}!")}),
         b"translate-display" if !batch && text == "English answer" => json!({"text":"中文回复"}),

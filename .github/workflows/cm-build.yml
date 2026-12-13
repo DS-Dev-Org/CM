@@ -18,7 +18,8 @@ jobs:
     with:
       kind: standard
       trigger: ${{ github.event_name != 'push' && 'warmup' || '' }}
-    secrets: inherit
+    secrets:
+      CM_BUILD_APP_PRIVATE_KEY: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
 
   mbx:
     if: github.ref == 'refs/heads/main'
@@ -26,7 +27,8 @@ jobs:
     with:
       kind: mbx
       trigger: ${{ github.event_name != 'push' && 'warmup' || '' }}
-    secrets: inherit
+    secrets:
+      CM_BUILD_APP_PRIVATE_KEY: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
 
   summary:
     needs: [build, mbx]

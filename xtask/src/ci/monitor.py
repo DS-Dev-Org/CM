@@ -1,0 +1,364 @@
+"""默认分支的调度循环。只接收 xtask 预检的计划，候选报告始终按数据处理。"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from proof import date, verify_results
+from review import binding, cancel_target, decision, infrastructure, matches, require, retry_allowed
+
+CM = "DS-Dev-Org/CM"
+CONTROL = ".github/workflows/cm-acceptance.yml"
+LEDGER = Path("target/ci-test-runs.json")
+
+
+def api(path, body=None, *, binary=False, status=False):
+    command = ["gh", "api", path]
+    if body is not None:
+        command += ["--method", "POST", "--input", "-"]
+    env = os.environ.copy()
+    token = env.pop("CM_STATUS_TOKEN", None)
+    if status:
+        env["GH_TOKEN"] = token
+    result = subprocess.run(command, env=env, capture_output=True, check=True, timeout=60,
+                            input=json.dumps(body).encode() if body is not None else None)
+    return result.stdout if binary else json.loads(result.stdout or b"{}")
+
+
+def cancel(api, repo, rid, actor, number, control, attempt, older=False):
+    path = f"repos/{repo}/actions/runs/{rid}"
+    run = api(path)
+    if run["id"] != rid or not cancel_target(run, repo, actor, number, control, attempt, older):
+        return
+    try:
+        api(path + "/cancel", {})
+    except subprocess.CalledProcessError:
+        if api(path)["status"] != "completed":
+            raise
+    print(f"cancelled {repo} {rid}", flush=True)
+
+
+def sweep(api, repositories, actor, number, control, attempt, *, older=False):
+    # 响应可能在上一次调度取消后才到达。用实际运行身份找回，不能按分支批量取消。
+    for repo in repositories:
+        page = 1
+        ids = []
+        while True:
+            path = f"repos/{repo}/actions/workflows/build.yml/runs?branch=ci-test&event=workflow_dispatch"
+            rows = api(path + f"&per_page=100&page={page}")["workflow_runs"]
+            for row in rows:
+                if not cancel_target(row, repo, actor, number, control, attempt, older):
+                    continue
+                _, parent, _, _ = binding(row, repo, actor)
+                if older and parent == control and binding(row, repo, actor)[2] == attempt:
+                    continue
+                owner = api(f"repos/{CM}/actions/runs/{parent}")
+                if (owner["id"] == parent and owner["repository"]["full_name"] == CM
+                        and owner["path"] == CONTROL and owner["head_branch"] == "main"):
+                    ids.append(row["id"])
+            if len(rows) < 100:
+                break
+            page += 1
+        for rid in ids:
+            cancel(api, repo, rid, actor, number, control, attempt, older)
+
+
+def enqueue(api, plan):
+    worker = plan["worker"]
+    repo = worker["repository"]
+    head = api(f"repos/{repo}/git/ref/heads/ci-test")
+    require(head["object"]["sha"] == worker["sha"], "派发前测试入口变化")
+    body = {"ref": "ci-test", "return_run_details": True,
+            "inputs": {"plan": json.dumps(plan, separators=(",", ":"))}}
+    rid = api(f"repos/{repo}/actions/workflows/build.yml/dispatches", body)["workflow_run_id"]
+    require(type(rid) is int and rid > 0, "运行编号")
+    return dict(id=rid, url=f"https://github.com/{repo}/actions/runs/{rid}", attempt=1)
+
+
+def timings(run, job):
+    started = date(job["started_at"])
+    finished = date(job["completed_at"])
+    return dict(queue=(started - date(run["created_at"])).total_seconds(),
+                job=(finished - started).total_seconds(),
+                total=(finished - date(run["created_at"])).total_seconds(),
+                steps=[dict(name=s["name"], status=s["conclusion"],
+                            seconds=(date(s["completed_at"]) - date(s["started_at"])).total_seconds())
+                       for s in job["steps"] if s.get("completed_at") and s.get("started_at")])
+
+
+def collect(api, entry, actor):
+    plan = entry["plan"]
+    attempt = entry["attempts"][-1]
+    rid = attempt["id"]
+    repo = plan["worker"]["repository"]
+    path = f"repos/{repo}/actions/runs/{rid}"
+    run = api(path)
+    require(run["id"] == rid, "派发返回的运行编号不同")
+    if not matches(plan, run, actor):
+        # 首次响应未能证明身份时只能继续读同一编号，不重新派发或提前取消。
+        fields = (("workflow", run.get("path") != plan["worker"]["path"]),
+                  ("event", run.get("event") != "workflow_dispatch"),
+                  ("branch", run.get("head_branch") != "ci-test"),
+                  ("commit", run.get("head_sha") != plan["worker"]["sha"]),
+                  ("actor", run.get("actor", {}).get("id") != actor),
+                  ("repository", run.get("repository", {}).get("full_name") != repo),
+                  ("head_repository", run.get("head_repository", {}).get("full_name") != repo),
+                  ("batch", binding(run, repo, actor) != (plan["source"]["pr"],plan["dispatch"]["run_id"],
+                                                         plan["dispatch"]["attempt"],plan["source"]["sha"])))
+        invalid = [key for key, changed in fields if changed]
+        attempts = attempt.setdefault("identity_checks", [])
+        attempts.append(invalid)
+        if len(attempts) < 3 and run["status"] != "completed" and invalid == ["batch"]:
+            return
+        raise ValueError("构建库运行身份不匹配 " + ", ".join(invalid))
+    if run["status"] != "completed":
+        return
+    jobs = api(path + f"/attempts/{run['run_attempt']}/jobs")["jobs"]
+    if not jobs and run["conclusion"] != "success":
+        attempt.update(attempt=run["run_attempt"], conclusion=run["conclusion"])
+        entry["verified"] = False
+        return
+    require(len(jobs) == 1 and jobs[0]["run_id"] == rid, "作业与运行不符")
+    job = jobs[0]
+    attempt.update(attempt=run["run_attempt"], conclusion=run["conclusion"], job=job["html_url"],
+                   seconds=timings(run, job))
+    if run["conclusion"] != "success" or job.get("conclusion", run["conclusion"]) != "success":
+        # 仅使用 GitHub 标记的失败注释。没有明确证据时停止。
+        try:
+            annotations = api(f"repos/{repo}/check-runs/{job['id']}/annotations")
+        except subprocess.CalledProcessError:
+            annotations = []
+        messages = [r["message"] for r in annotations if r.get("annotation_level") == "failure"]
+        attempt["infrastructure"] = infrastructure(run["conclusion"], "\n".join(messages))
+        if run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
+            entry["attempts"].append(enqueue(api, plan))
+            return
+        entry["verified"] = False
+        return
+    try:
+        entry.update(verify_results(api, plan, run, actor))
+        require(api(f"repos/{repo}/git/ref/heads/ci-test")["object"]["sha"] == run["head_sha"], "测试入口变化")
+        entry["verified"] = True
+    except (KeyError, ValueError, TypeError) as error:
+        entry.update(verified=False, error=str(error))
+
+
+def persist(state):
+    LEDGER.parent.mkdir(exist_ok=True)
+    temp = LEDGER.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    temp.replace(LEDGER)
+
+
+def host_reason(plan, report):
+    host = report["programs"]["host"]
+    if host["action"] == "restored":
+        return "来源、输入和程序摘要均已核对"
+    if plan["purpose"] != "pr" or plan["reuse"] != "auto":
+        return "本次计划要求实编"
+    if host.get("unknown"):
+        return "存在无法确定的编译输入"
+    reason = report.get("binary_restore", {}).get("reason")
+    if isinstance(reason, str) and reason.startswith("artifact service unavailable"):
+        return "工件服务暂不可用"
+    return "没有匹配当前输入的合格程序"
+
+
+def outcome(entry):
+    if entry.get("verified"):
+        return "通过"
+    if entry["attempts"][-1].get("conclusion") != "success":
+        return "未取得成功作业"
+    # 只报告校验器的固定诊断，避免把原始异常或候选内容直接写入 Markdown。
+    error = entry.get("error")
+    if error in ("实际测试失败", "阶段未通过", "必需套件不完整", "套件失败或指纹不符", "测试入口变化"):
+        return error
+    return "报告或来源核验失败"
+
+
+def describe(entry, output):
+    report = entry["report"]
+    host = report["programs"]["host"]
+    plan = entry["plan"]
+    print(f"* Host 编译 {report['compile_counts']['host']} 次 · {host_reason(plan, report)}", file=output)
+    print(f"* 报告 {entry['artifact_id']} {entry['digest']}", file=output)
+    if "test" in plan["stages"]:
+        print("* 工作区测试通过", file=output)
+    print(f"* Host SHA-256 {host['sha256']} · 输入 {host['fingerprint']}", file=output)
+    for name, row in [("Host", host), *report.get("suites", {}).items()]:
+        source = row.get("source")
+        note = ""
+        if source:
+            run, attempt = source["run"], source["attempt"]
+            link = f"https://github.com/{plan['worker']['repository']}/actions/runs/{run}/attempts/{attempt}"
+            note = f" · [{run}/{attempt}]({link}) · {source['sha']} · 工件 {source['id']} {source['digest']}"
+        print(f"* {name} {row['action']} {row['fingerprint']}{note}", file=output)
+    for phase in plan["stages"]:
+        print(f"* {phase} {float(report['steps'][phase]['seconds']):.2f} s", file=output)
+    for key in ("deps", "sccache"):
+        result = report.get("restore", {}).get(key, {}).get("status")
+        if result in ("exact", "prefix", "miss"):
+            print(f"* {key} {result}", file=output)
+
+
+def verify_quick_jobs(api, run):
+    path = f"repos/{CM}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
+    jobs = api(path)["jobs"]
+    required = {"quick / quick", "quick / abi-layout-windows"}
+    return required <= {j["name"] for j in jobs if j["conclusion"] == "success"}
+
+
+def final_summary(state, result):
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+        print(f"## CM Acceptance · {result}", file=output)
+        batch = state["batch"]
+        source = batch["candidate"]["source"]
+        print(f"PR #{source['pr']} · head {source['head_sha']} · base {source['base_sha']}", file=output)
+        print(f"合并候选 {source['sha']} · 调度提交 {batch['dispatch']['sha']}", file=output)
+        quick = batch["quick"]
+        link = f"https://github.com/{CM}/actions/runs/{quick['id']}/attempts/{quick['attempt']}"
+        print(f"[Quick {quick['id']}/{quick['attempt']}]({link}) · {state['quick_result']}", file=output)
+        if batch["route"]["targets"] and not batch["candidate"]["authorized"]:
+            print("* 等待维护者批准当前来源提交和目标分支", file=output)
+        for target in batch["route"]["targets"]:
+            if target["blocked_by"]:
+                print(f"* {target['platform']} 等待 {target['blocked_by']}", file=output)
+        for entry in state["results"]:
+            plan = entry["plan"]
+            worker = plan["worker"]
+            print(f"### {plan['platform']} · {plan['pipeline']} · {plan['purpose']} · {outcome(entry)}", file=output)
+            print(f"{worker['repository']} · ci-test · {worker['sha']}", file=output)
+            for item in entry["attempts"]:
+                print(f"* [{item['id']}/{item['attempt']}]({item.get('job', item['url'])}) "
+                      f"{item.get('conclusion', 'pending')} · {item.get('infrastructure') or ''}", file=output)
+                if "seconds" in item:
+                    times = item["seconds"]
+                    print(f"  * 排队 {times['queue']:.1f} s · 作业 {times['job']:.1f} s · 总计 {times['total']:.1f} s", file=output)
+            if entry.get("verified"):
+                describe(entry, output)
+
+
+def supervise(batch, actor, repositories, current, api=api, save=persist, pause=time.sleep,
+              *, previous=None, interval=45 * 60):
+    deadline = time.monotonic() + interval
+    number = batch["candidate"]["source"]["pr"]
+    control = batch["dispatch"]
+    key = (number, control["run_id"], control["attempt"])
+    if previous is None:
+        state = {"batch": batch, "results": []}
+        pending = list(batch["plans"])
+        save(state)
+    else:
+        initial = previous["batch"]
+        require(previous.get("decision") == "renew" and initial["dispatch"] == control
+                and initial["candidate"] == batch["candidate"]
+                and all(initial["quick"][k] == batch["quick"][k] for k in ("id", "attempt"))
+                and [r["plan"] for r in previous["results"]] == initial["plans"],
+                "不能跨候选或批次恢复调度")
+        state, batch, pending = previous, initial, []
+
+    def stop():
+        for entry in state["results"]:
+            if "verified" not in entry:
+                repo = entry["plan"]["worker"]["repository"]
+                cancel(api, repo, entry["attempts"][-1]["id"], actor, *key)
+
+    def quick():
+        run = api(f"repos/{CM}/actions/runs/{batch['quick']['id']}")
+        state["quick_result"] = run["conclusion"] or run["status"]
+        return run
+
+    try:
+        require(current() == batch["candidate"], "候选已变化")
+        if previous is None:
+            sweep(api, repositories, actor, *key, older=True)
+        while True:
+            candidate = current()
+            run = quick()
+            result = decision(batch, candidate, run, state["results"])
+            if (result == "stale" or run["conclusion"] not in (None, "success")
+                    or (not candidate["authorized"] and batch["route"]["targets"])):
+                stop()
+                break
+            for plan in pending:
+                item = enqueue(api, plan)
+                state["results"].append(dict(plan=plan, attempts=[item]))
+                save(state)
+            pending.clear()
+            for entry in state["results"]:
+                if "verified" not in entry:
+                    collect(api, entry, actor)
+                    save(state)
+            if run["status"] == "completed" and all("verified" in r for r in state["results"]):
+                final = quick()
+                result = decision(batch, current(), final, state["results"])
+                if result == "success" and not verify_quick_jobs(api, final):
+                    state["quick_result"] = "缺少已通过的必需快速检查作业"
+                    result = "failure"
+                break
+            if time.monotonic() >= deadline:
+                result = "renew"
+                break
+            pause(25)
+    except Exception:
+        stop()
+        raise
+    state["decision"] = result
+    save(state)
+    return state
+
+
+def main(data):
+    actor = data["actor"]
+    repositories = data["repositories"]
+    if "cancel" in data:
+        sweep(api, repositories, actor, *data["cancel"])
+        if data["interrupted"]:
+            # 派发请求可能已被服务接收，但首次清理时实际运行还没有列出。
+            time.sleep(60)
+            sweep(api, repositories, actor, *data["cancel"])
+        return 0
+    batch = data["batch"]
+    source = batch["candidate"]["source"]
+    control = batch["dispatch"]
+
+    def current():
+        raw = subprocess.check_output([data["xtask"], "ci", "preflight", str(source["pr"])])
+        return json.loads(raw)
+
+    def publish(result):
+        if result == "stale" or current() != batch["candidate"]:
+            return
+        run = api(f"repos/{CM}/actions/runs/{batch['quick']['id']}")
+        if run["run_attempt"] != batch["quick"]["attempt"]:
+            return
+        api(f"repos/{CM}/statuses/{source['head_sha']}", dict(
+            context="CM Acceptance", state=result,
+            target_url=f"https://github.com/{CM}/actions/runs/{control['run_id']}/attempts/{control['attempt']}",
+            description=f"PR #{source['pr']} · {source['sha'][:12]} · {result}"), status=True)
+
+    previous = None
+    if os.getenv("CM_RESUME") == "true":
+        previous = json.loads(LEDGER.read_text(encoding="utf-8"))
+    else:
+        publish("pending")
+    try:
+        state = supervise(batch, actor, repositories, current, previous=previous)
+    except Exception:
+        publish("failure")
+        raise
+    result = state["decision"]
+    if result == "renew":
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("pending=true", file=output)
+        return 0
+    final_summary(state, result)
+    publish(result)
+    return int(result == "failure")
+
+
+if __name__ == "__main__":
+    sys.exit(main(json.load(sys.stdin)))

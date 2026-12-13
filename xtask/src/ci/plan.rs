@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+pub(super) mod candidate;
+
 use std::env;
 use std::path::Path;
 
@@ -17,6 +19,7 @@ use super::{CACHE_GENERATION, MBX_VERSION, Platform, Result, SCCACHE_DIR, captur
 enum Trigger {
     Push,
     Tag,
+    Backfill,
     Warmup,
     MbxUpgrade,
     Manual,
@@ -29,6 +32,7 @@ impl std::str::FromStr for Trigger {
         match value {
             "push" => Ok(Self::Push),
             "tag" => Ok(Self::Tag),
+            "backfill" => Ok(Self::Backfill),
             "warmup" => Ok(Self::Warmup),
             "mbx-upgrade" => Ok(Self::MbxUpgrade),
             "manual" => Ok(Self::Manual),
@@ -37,12 +41,13 @@ impl std::str::FromStr for Trigger {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Stage {
     Setup,
     Compile,
     Test,
+    Smoke,
     Package,
     Report,
 }
@@ -53,16 +58,27 @@ impl Stage {
             Self::Setup => "setup",
             Self::Compile => "compile",
             Self::Test => "test",
+            Self::Smoke => "smoke",
             Self::Package => "package",
             Self::Report => "report",
         }
     }
 }
 
+// 已部署的正式模板按 v1 排列。运行时把 test 后的 smoke 单独计时。
+const PRODUCTION: &[Stage] = &[
+    Stage::Setup,
+    Stage::Compile,
+    Stage::Test,
+    Stage::Package,
+    Stage::Report,
+];
+
 const STAGES: &[Stage] = &[
     Stage::Setup,
     Stage::Compile,
     Stage::Test,
+    Stage::Smoke,
     Stage::Package,
     Stage::Report,
 ];
@@ -77,7 +93,7 @@ pub(super) fn stages(spec: Option<&str>) -> Result<Vec<Stage>> {
         .filter(|stage| spec.split(',').any(|name| stage.name() == name))
         .collect();
     if !stages.iter().map(|stage| stage.name()).eq(spec.split(',')) {
-        return Err("阶段须按 setup,compile,test,package,report 顺序选择且不得重复".into());
+        return Err("阶段须按 setup,compile,test,smoke,package,report 顺序选择且不得重复".into());
     }
     Ok(stages)
 }
@@ -142,7 +158,7 @@ impl Options {
             Trigger::Push => line == "main" || Some(line) == latest,
             Trigger::Warmup => true,
             Trigger::Manual => self.write,
-            Trigger::Tag | Trigger::MbxUpgrade => false,
+            Trigger::Tag | Trigger::Backfill | Trigger::MbxUpgrade => false,
         }
     }
 }
@@ -198,7 +214,7 @@ fn branch(reference: &str) -> Option<&str> {
 
 fn version_line(root: &Path, options: &Options) -> Result<String> {
     let reference = &options.reference;
-    if options.trigger == Trigger::Tag {
+    if matches!(options.trigger, Trigger::Tag | Trigger::Backfill) {
         if !reference.starts_with("refs/tags/v") {
             return Err("tag 派发要求 refs/tags/v*".into());
         }
@@ -240,14 +256,19 @@ fn sccache(platform: &Platform, line: &str, toolchain: &str) -> Sccache {
     }
 }
 
-fn tracked(root: &Path, file: &str) -> Result<Vec<u8>> {
-    let object = format!("HEAD:{file}");
+fn tracked(root: &Path, revision: &str, file: &str) -> Result<Vec<u8>> {
+    let object = format!("{revision}:{file}");
     Ok(capture(command(root, "git").args(["show", &object]))?.stdout)
 }
 
-fn dependencies(root: &Path, platform: &Platform, version: Option<&str>) -> Result<Dependencies> {
+fn dependencies(
+    root: &Path,
+    revision: &str,
+    platform: &Platform,
+    version: Option<&str>,
+) -> Result<Dependencies> {
     let tracked_files =
-        capture(command(root, "git").args(["ls-tree", "-r", "-z", "--name-only", "HEAD"]))?;
+        capture(command(root, "git").args(["ls-tree", "-r", "-z", "--name-only", revision]))?;
     let mut hash = Sha256::new();
     let tool = version.map_or_else(
         || {
@@ -268,7 +289,7 @@ fn dependencies(root: &Path, platform: &Platform, version: Option<&str>) -> Resu
         if !lock && !path.starts_with("integration/codex/patches/") {
             continue;
         }
-        let bytes = tracked(root, path)?;
+        let bytes = tracked(root, revision, path)?;
         // 上游锁文件由固定提交及修改 Cargo.lock 的补丁共同确定。
         if lock
             || bytes
@@ -301,7 +322,58 @@ pub(super) fn make(
     if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("HEAD 必须是完整提交 SHA".into());
     }
-    let file = tracked(root, "rust-toolchain.toml")?;
+    if options.trigger == Trigger::Backfill {
+        if kind != Kind::Standard {
+            return Err("正式补发只允许指定标准库".into());
+        }
+        let tag = &options.reference;
+        capture(command(root, "git").args(["check-ref-format", tag]))?;
+        let revision = capture(command(root, "git").args([
+            "rev-parse",
+            "--verify",
+            &format!("{tag}^{{commit}}"),
+        ]))?;
+        if std::str::from_utf8(&revision.stdout)?.trim() != sha {
+            return Err("补发提交与原始标签不符".into());
+        }
+    }
+    let latest = env::var("CM_LATEST_MAINTENANCE_BRANCH").ok();
+    let (_, mut cache, mbx) = cache_inputs(root, sha, platform, kind, &line)?;
+    cache.write = options.write_cache(&line, latest.as_deref());
+    Ok(Plan {
+        schema: 1,
+        sha: sha.to_owned(),
+        platform: platform.name,
+        pipeline: if kind == Kind::Standard {
+            "sccache"
+        } else {
+            "mbx"
+        },
+        trigger: if options.trigger == Trigger::Backfill {
+            Trigger::Tag
+        } else {
+            options.trigger
+        },
+        line,
+        stages: if options.trigger == Trigger::Warmup {
+            &PRODUCTION[..2]
+        } else {
+            PRODUCTION
+        },
+        inject_failure: options.inject_failure.then_some(Stage::Test),
+        cache,
+        mbx,
+    })
+}
+
+fn cache_inputs(
+    root: &Path,
+    sha: &str,
+    platform: &Platform,
+    kind: Kind,
+    line: &str,
+) -> Result<(String, Cache, Option<Mbx>)> {
+    let file = tracked(root, sha, "rust-toolchain.toml")?;
     let table = toml::from_str::<toml::Table>(std::str::from_utf8(&file)?)?;
     let toolchain = table
         .get("toolchain")
@@ -309,7 +381,7 @@ pub(super) fn make(
         .and_then(toml::Value::as_str)
         .filter(|version| release_version(version))
         .ok_or("rust-toolchain.toml 必须固定完整 Rust 版本")?;
-    let cache_sccache = (kind == Kind::Standard).then(|| sccache(platform, &line, toolchain));
+    let cache_sccache = (kind == Kind::Standard).then(|| sccache(platform, line, toolchain));
     let mbx = if kind == Kind::Mbx {
         let version = env::var("CM_CI_MBX_VERSION")
             .ok()
@@ -326,36 +398,28 @@ pub(super) fn make(
     } else {
         None
     };
-    let latest = env::var("CM_LATEST_MAINTENANCE_BRANCH").ok();
     let cache = Cache {
-        write: options.write_cache(&line, latest.as_deref()),
+        write: false,
         generation: CACHE_GENERATION,
         sccache: cache_sccache,
-        deps: dependencies(root, platform, mbx.as_ref().map(|mbx| mbx.version.as_str()))?,
+        deps: dependencies(
+            root,
+            sha,
+            platform,
+            mbx.as_ref().map(|mbx| mbx.version.as_str()),
+        )?,
     };
-    Ok(Plan {
-        schema: 1,
-        sha: sha.to_owned(),
-        platform: platform.name,
-        pipeline: if kind == Kind::Standard {
-            "sccache"
-        } else {
-            "mbx"
-        },
-        trigger: options.trigger,
-        line,
-        stages: if options.trigger == Trigger::Warmup {
-            &STAGES[..2]
-        } else {
-            STAGES
-        },
-        inject_failure: options.inject_failure.then_some(Stage::Test),
-        cache,
-        mbx,
-    })
+    Ok((toolchain.to_owned(), cache, mbx))
 }
 
 pub(super) fn print(root: &Path, platform: &Platform, kind: Kind, args: &[String]) -> Result {
+    if let [flag, file] = args
+        && flag == "--test"
+    {
+        let request = serde_json::from_slice(&std::fs::read(file)?)?;
+        println!("{}", candidate::make(root, platform, kind, request)?);
+        return Ok(());
+    }
     let plan = make(root, platform, kind, &Options::parse(args)?)?;
     println!("{}", serde_json::to_string(&plan)?);
     Ok(())

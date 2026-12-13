@@ -3,6 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+mod artifacts;
+mod matrix;
+mod programs;
+pub(super) use matrix::verify_matrix;
+
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -100,14 +105,74 @@ impl Cache {
     }
 }
 
+fn authorized_stages(
+    requested: Option<&str>,
+    dispatch: Option<&Value>,
+    sha: &str,
+    platform: &Platform,
+    mode: Cache,
+) -> Result<Vec<Stage>> {
+    let Some(plan) = dispatch else {
+        return stages(requested);
+    };
+    let allowed = plan["stages"]
+        .as_array()
+        .ok_or("派发计划缺少阶段")?
+        .iter()
+        .map(|s| s.as_str().ok_or("非法阶段"))
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .join(",");
+    let mut selected = stages(Some(requested.unwrap_or(&allowed)))?;
+    let permitted = stages(Some(&allowed))?;
+    if selected
+        .iter()
+        .any(|stage| *stage != Stage::Report && !permitted.contains(stage))
+    {
+        return Err("命令含派发计划没有授权的阶段".into());
+    }
+    let valid = match plan["schema"].as_u64() {
+        Some(1) => {
+            if let Some(index) = selected.iter().position(|s| *s == Stage::Test)
+                && permitted.contains(&Stage::Package)
+                && !permitted.contains(&Stage::Smoke)
+            {
+                selected.insert(index + 1, Stage::Smoke);
+            }
+            plan["sha"] == sha
+                && plan["pipeline"] == mode.name()
+                && plan.get("source").is_none()
+                && plan.get("purpose").is_none()
+        }
+        Some(2) => {
+            plan["source"]["sha"] == sha
+                && plan["cache"]["write"] == false
+                && plan["worker"]["branch"] == "ci-test"
+                && plan["pipeline"]
+                    == if mode == Cache::Mbx {
+                        "mbx"
+                    } else {
+                        "standard"
+                    }
+                && plan.get("sha").is_none()
+        }
+        _ => false,
+    };
+    if !valid || plan["platform"] != platform.name {
+        return Err("派发计划与当前源码、平台或缓存模式不符".into());
+    }
+    Ok(selected)
+}
+
 pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
     let mut stage_names = None;
+    let mut suites = None;
     let mut cache = None;
     let mut options = args.iter();
     while let Some(flag) = options.next() {
         let value = options.next().ok_or_else(|| format!("{flag} 缺少值"))?;
         match flag.as_str() {
             "--stage" if stage_names.is_none() => stage_names = Some(value.as_str()),
+            "--suites" if suites.is_none() => suites = Some(value.as_str()),
             "--cache" if cache.is_none() => {
                 cache = Some(match value.as_str() {
                     "none" => Cache::None,
@@ -119,7 +184,6 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             _ => return Err(format!("未知或重复的 CI 参数 {flag}").into()),
         }
     }
-    let stages = stages(stage_names)?;
     let version = env::var("CM_CI_MBX_VERSION").ok();
     let mode = cache.unwrap_or(if version.is_some() {
         Cache::Mbx
@@ -177,20 +241,27 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         .ok()
         .map(|raw| serde_json::from_str::<Value>(&raw))
         .transpose()?;
-    if let Some(dispatch) = &dispatch {
-        if dispatch["schema"] != 1
-            || dispatch["sha"] != sha
-            || dispatch["platform"] != platform.name
-            || dispatch["pipeline"] != mode.name()
-        {
-            return Err("派发计划与当前源码、平台或缓存模式不符".into());
+    if let Some(plan) = dispatch.as_ref()
+        && let Ok(repository) = env::var("GITHUB_REPOSITORY")
+        && repository.contains("/CM-build-")
+    {
+        let branch = if plan["schema"] == 2 {
+            "refs/heads/ci-test"
+        } else {
+            "refs/heads/main"
+        };
+        if env::var("GITHUB_REF").as_deref() != Ok(branch) {
+            return Err("构建库分支与计划版本不符".into());
         }
-        let allowed = dispatch["stages"].as_array().ok_or("派发计划缺少阶段")?;
-        if stages.iter().any(|stage| {
-            *stage != Stage::Report && !allowed.iter().any(|name| *name == stage.name())
-        }) {
-            return Err("命令含派发计划没有授权的阶段".into());
-        }
+    }
+    let stages = authorized_stages(stage_names, dispatch.as_ref(), sha, platform, mode)?;
+
+    if suites.is_some()
+        && (dispatch.is_some()
+            || !stages.contains(&Stage::Smoke)
+            || stages.contains(&Stage::Package))
+    {
+        return Err("--suites 仅用于本地 smoke 调试，不得覆盖派发或打包".into());
     }
 
     let mut report = if !stages.contains(&Stage::Setup) && root.join(REPORT).is_file() {
@@ -208,12 +279,16 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "sha": sha,
             "platform": platform.name,
             "pipeline": mode.name(),
-            "trigger": dispatch.as_ref().and_then(|p| p["trigger"].as_str()),
+            "trigger": dispatch.as_ref().and_then(|p| p["trigger"].as_str().or(p["purpose"].as_str())),
             "line": dispatch.as_ref().and_then(|p| p["line"].as_str()),
             "cache_write": dispatch.as_ref().is_some_and(|p| p["cache"]["write"] == true),
             "tests": "skipped",
             "steps": {}
         })
+    };
+    let selected = match suites {
+        Some("failed") => Some(failed_suites(&report)?),
+        other => other.map(str::to_owned),
     };
     let start = std::time::Instant::now();
     let run_stages = (|| -> Result {
@@ -231,17 +306,19 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                     Ok(())
                 })(),
                 Stage::Compile => compile(root, &upstream, platform, mode, &mut report),
-                Stage::Test | Stage::Package
+                Stage::Test | Stage::Smoke | Stage::Package
                     if report["steps"]["compile"]["status"] != "passed" =>
                 {
                     Err("需要先成功执行 compile 阶段".into())
                 }
                 Stage::Test => {
-                    let result = test(root, platform, mode).and_then(|()| {
-                        if dispatch
-                            .as_ref()
-                            .is_some_and(|p| p["inject_failure"] == "test")
-                        {
+                    let result = programs::run(root, platform).and_then(|()| {
+                        if dispatch.as_ref().is_some_and(|p| {
+                            p["inject_failure"] == "test"
+                                || (p["schema"] == 2
+                                    && p["purpose"] == "manual"
+                                    && p["suites"] == json!(["artifact-probe"]))
+                        }) {
                             return Err("派发计划要求在 test 阶段注入失败".into());
                         }
                         Ok(())
@@ -249,8 +326,25 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                     report["tests"] = json!(if result.is_ok() { "passed" } else { "failed" });
                     result
                 }
+                Stage::Smoke if report["steps"]["test"]["status"] != "passed" => {
+                    Err("需要先成功执行 test 阶段".into())
+                }
+                Stage::Smoke => smoke(root, &upstream, platform, selected.as_deref(), &mut report),
+                Stage::Package
+                    if report["steps"]["smoke"]["status"] != "passed"
+                        || report["debug_suites"] == true =>
+                {
+                    Err("打包前必须取得本次 smoke 通过的证据".into())
+                }
                 Stage::Package => package(root, &upstream, platform),
-                Stage::Report => super::cache::record_worker(root, dispatch.as_ref(), &mut report),
+                Stage::Report => (|| -> Result {
+                    if let Some(plan) = dispatch.as_ref()
+                        && plan["schema"] == 2
+                    {
+                        artifacts::annotate(&mut report, plan)?;
+                    }
+                    super::cache::record_worker(root, dispatch.as_ref(), &mut report)
+                })(),
             };
             report["steps"][stage.name()] = json!({
                 "status": if result.is_ok() { "passed" } else { "failed" },
@@ -275,17 +369,26 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
 fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
     if matches!(stage, Stage::Compile | Stage::Test) {
         report["tests"] = json!("skipped");
-        if let Some(steps) = report["steps"].as_object_mut() {
-            steps.remove("package");
-            steps.remove("report");
-            if stage == Stage::Compile {
-                steps.remove("test");
-            }
+    }
+    if matches!(stage, Stage::Compile | Stage::Test | Stage::Smoke)
+        && let Some(fields) = report.as_object_mut()
+    {
+        fields.remove("suites");
+        fields.remove("debug_suites");
+    }
+    let order = stages(None)?;
+    let current = order.iter().position(|s| *s == stage).unwrap();
+    if let Some(steps) = report["steps"].as_object_mut() {
+        for stale in &order[current + 1..] {
+            steps.remove(stale.name());
         }
     }
     if stage == Stage::Compile
         && let Some(report) = report.as_object_mut()
     {
+        report.remove("compile_counts");
+        report.remove("programs");
+        report.remove("manifest_sha256");
         report.remove("sccache");
         report.remove("mbx");
     }
@@ -302,11 +405,28 @@ pub(super) fn save_report(root: &Path, report: &Value) -> Result {
     Ok(())
 }
 
-fn workspace_tests(root: &Path, platform: &Platform, mode: Cache) -> Command {
-    let mut cmd = mode.cargo(root, platform, root);
-    cmd.args(["test", "--workspace", "--locked"])
-        .env("CARGO_TARGET_DIR", root.join("target/ci-workspace"));
-    cmd
+fn finish_sccache(root: &Path, platform: &Platform, report: &mut Value) -> Result {
+    // 全量恢复不会启动 sccache，也没有本次编译统计。不能把服务器缺失当作测试失败。
+    if report["compile_counts"].as_object().is_some_and(|counts| {
+        counts.contains_key("host")
+            && counts
+                .iter()
+                .all(|(key, count)| count == 0 && report["programs"][key]["action"] == "restored")
+    }) {
+        report["sccache"] = json!({"status":"not_used","reason":"all_programs_restored"});
+        return Ok(());
+    }
+    let executable = tools::sccache(root, platform);
+    let mut sccache = command(root, &executable);
+    Cache::sccache_env(root, platform, &mut sccache);
+    let stats = capture(sccache.args(["--show-stats", "--stats-format", "json"]));
+    let mut stop = command(root, &executable);
+    Cache::sccache_env(root, platform, &mut stop);
+    let stopped = run_command(stop.arg("--stop-server"));
+    stats.and_then(|data| {
+        report["sccache"] = serde_json::from_slice(&data.stdout)?;
+        stopped
+    })
 }
 
 fn compile(
@@ -319,21 +439,11 @@ fn compile(
     let mbx_before = (mode == Cache::Mbx)
         .then(|| super::workers::mbx_compilations(upstream))
         .transpose()?;
-    let result = compile_binaries(root, upstream, platform, mode);
+    let result = programs::prepare(root, upstream, platform, mode, report);
     let stats = if let Some(before) = mbx_before {
         super::workers::mbx_run_stats(upstream, before).map(|stats| report["mbx"] = stats)
     } else if mode == Cache::Sccache {
-        let executable = tools::sccache(root, platform);
-        let mut sccache = command(root, &executable);
-        Cache::sccache_env(root, platform, &mut sccache);
-        let stats = capture(sccache.args(["--show-stats", "--stats-format", "json"]));
-        let mut stop = command(root, &executable);
-        Cache::sccache_env(root, platform, &mut stop);
-        let stopped = run_command(stop.arg("--stop-server"));
-        stats.and_then(|data| {
-            report["sccache"] = serde_json::from_slice(&data.stdout)?;
-            stopped
-        })
+        finish_sccache(root, platform, report)
     } else {
         Ok(())
     };
@@ -346,21 +456,31 @@ fn compile(
     result
 }
 
-fn compile_binaries(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
-    let toolchain = upstream_toolchain(upstream)?;
-    run_command(workspace_tests(root, platform, mode).arg("--no-run"))?;
+pub(super) fn quick_mods(root: &Path, platform: &Platform) -> Result {
+    compile_mods(root, platform, Cache::None)
+}
+
+fn compile_mods(root: &Path, platform: &Platform, mode: Cache) -> Result {
     for fixture in fs::read_dir(root.join("tests/mods"))? {
         let directory = fixture?.path();
         if directory.join("Cargo.toml").is_file() {
-            run_command(
-                mode.cargo(root, platform, &directory)
-                    .args(["build", "--lib", "--locked"])
-                    .env_remove("CARGO_BUILD_TARGET")
-                    .env("CARGO_TARGET_DIR", root.join(TEST_MODS)),
-            )?;
+            compile_mod(root, platform, mode, &directory)?;
         }
     }
+    Ok(())
+}
 
+fn compile_mod(root: &Path, platform: &Platform, mode: Cache, directory: &Path) -> Result {
+    run_command(
+        mode.cargo(root, platform, directory)
+            .args(["build", "--lib", "--locked"])
+            .env_remove("CARGO_BUILD_TARGET")
+            .env("CARGO_TARGET_DIR", root.join(TEST_MODS)),
+    )
+}
+
+fn compile_host(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
+    let toolchain = upstream_toolchain(upstream)?;
     let mut build = mode.cargo(root, platform, upstream);
     build.env("RUSTUP_TOOLCHAIN", toolchain);
     build.args([
@@ -391,53 +511,97 @@ fn windows_temp(root: &Path, platform: &Platform) -> Result<Option<tempfile::Tem
     Ok(Some(tempfile::tempdir_in(path)?))
 }
 
-fn test(root: &Path, platform: &Platform, mode: Cache) -> Result {
-    let mut cmd = workspace_tests(root, platform, mode);
-    cmd.env("CM_TEST_MODS_TARGET_DIR", root.join(TEST_MODS));
-    cmd.env("CM_HOST_FIXTURES_DIR", root.join("target/host-fixtures"));
-    let scratch = windows_temp(root, platform)?;
-    if let Some(scratch) = &scratch {
-        // Snapshot tests pin directories that other fixtures open for syncing.
-        cmd.env("RUST_TEST_THREADS", "1");
-        cmd.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
-    }
-    run_command(&mut cmd)
-}
-
-fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
-    let windows = platform.host.contains("windows");
-    let scratch = windows_temp(root, platform)?;
+fn host_binary(upstream: &Path, platform: &Platform) -> PathBuf {
     let target_dir = upstream.join("target");
-    let name = if windows { "cm.exe" } else { "cm" };
-    let binary = match platform.target() {
+    match platform.target() {
         Some(target) => target_dir.join(target),
         None => target_dir,
     }
     .join("release")
-    .join(name);
-    let output = root.join(OUTPUT);
-    fs::create_dir_all(&output)?;
-    let staging = tempfile::tempdir_in(&output)?;
-    let staged_binary = staging.path().join(name);
-    fs::copy(&binary, &staged_binary)?;
+    .join(if platform.host.contains("windows") {
+        "cm.exe"
+    } else {
+        "cm"
+    })
+}
+
+fn failed_suites(report: &Value) -> Result<String> {
+    let failed = report["suites"]
+        .as_object()
+        .ok_or("本轮还没有 smoke 报告")?
+        .iter()
+        .filter(|(_, row)| row["status"] == "failed")
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>();
+    if failed.is_empty() {
+        return Err("没有失败的套件".into());
+    }
+    Ok(failed.join(","))
+}
+
+fn smoke(
+    root: &Path,
+    upstream: &Path,
+    platform: &Platform,
+    selected: Option<&str>,
+    report: &mut Value,
+) -> Result {
+    let windows = platform.host.contains("windows");
+    let scratch = windows_temp(root, platform)?;
+    let binary = programs::load(root)?["host"].path(root)?;
+    if binary != host_binary(upstream, platform) {
+        return Err("Host 清单与目标架构不一致".into());
+    }
     if platform.image.is_some() {
-        verify_glibc(root, &staged_binary)?;
+        verify_glibc(root, &binary)?;
     }
 
     let mut smoke = command(root, if windows { "python" } else { "python3" });
     smoke
         .args([
-            "integration/codex/tests/host_smoke.py",
+            "-I",
+            "-B",
+            "xtask/src/ci/smoke.py",
             "--target",
             platform.reference,
         ])
         .arg("--fixtures")
         .arg(root.join("target/host-fixtures"))
-        .arg(&staged_binary);
+        .arg(&binary);
     if let Some(scratch) = &scratch {
         smoke.envs([("TEMP", scratch.path()), ("TMP", scratch.path())]);
     }
-    run_command(&mut smoke)?;
+    if let Some(list) = selected {
+        smoke.arg("--suites").arg(list);
+    }
+    report["debug_suites"] = json!(selected.is_some());
+    let path = root.join("target/ci-suites.json");
+    if path.try_exists()? {
+        fs::remove_file(&path)?;
+    }
+    let result = run_command(&mut smoke);
+    if path.is_file() {
+        report["suites"] = serde_json::from_slice(&fs::read(path)?)?;
+    }
+    result?;
+    if !report["suites"]
+        .as_object()
+        .is_some_and(|rows| !rows.is_empty() && rows.values().all(|r| r["status"] == "passed"))
+    {
+        return Err("smoke 缺少通过记录".into());
+    }
+    Ok(())
+}
+
+fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
+    let binary = programs::load(root)?["host"].path(root)?;
+    if binary != host_binary(upstream, platform) {
+        return Err("打包的 Host 路径不符".into());
+    }
+    let output = root.join(OUTPUT);
+    fs::create_dir_all(&output)?;
+    let staging = tempfile::tempdir_in(&output)?;
+    fs::copy(&binary, staging.path().join(binary.file_name().unwrap()))?;
 
     for document in ["LICENSE-APACHE", "LICENSE-MIT", "LICENSE-MPL", "NOTICE"] {
         fs::copy(root.join(document), staging.path().join(document))?;
@@ -457,7 +621,7 @@ fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
     Ok(())
 }
 
-fn upstream_toolchain(upstream: &Path) -> Result<String> {
+pub(super) fn upstream_toolchain(upstream: &Path) -> Result<String> {
     let file = fs::read_to_string(upstream.join("rust-toolchain.toml"))?;
     let table = toml::from_str::<toml::Table>(&file)?;
     table
@@ -514,11 +678,70 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn independent_smoke_cases_and_failures() {
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        super::run_command(super::command(root, python).args([
+            "-I",
+            "-B",
+            "xtask/src/ci/test_smoke.py",
+        ]))
+        .unwrap();
+        let report = json!({"suites": {
+            "translation": {"status": "failed"}, "budget": {"status": "passed"}
+        }});
+        assert_eq!(super::failed_suites(&report).unwrap(), "translation");
+        assert!(super::failed_suites(&json!({})).is_err());
+    }
+
+    #[test]
+    fn dispatched_stages_respect_test_only_package_and_warmup() {
+        use super::authorized_stages;
+        let platform = &PLATFORMS[0];
+        let sha = "a".repeat(40);
+        for stages in [
+            "setup,compile,report",
+            "setup,compile,test,smoke,report",
+            "setup,compile,test,smoke,package,report",
+        ] {
+            let plan = json!({"schema":2, "source": {"sha":sha}, "platform":platform.name, "pipeline":"standard",
+                    "worker":{"branch":"ci-test"}, "cache":{"write":false}, "stages":stages.split(',').collect::<Vec<_>>()});
+            let select = |s| authorized_stages(s, Some(&plan), &sha, platform, Cache::Sccache);
+            assert_eq!(select(None).unwrap(), super::stages(Some(stages)).unwrap());
+            assert_eq!(select(Some("package")).is_ok(), stages.contains("package"));
+            assert_eq!(select(Some("smoke")).is_ok(), stages.contains("smoke"));
+            for invalid in [
+                "smoke,test",
+                "compile,setup",
+                "smoke,smoke",
+                "unknown",
+                "test,report,package",
+            ] {
+                assert!(select(Some(invalid)).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn glibc_symbol_limit() {
         assert!(glibc_symbols("DF *UND* (GLIBC_2.28) statx\nDF *UND* (GLIBC_2.2.5) free").is_ok());
         assert!(glibc_symbols("DF *UND* (GLIBC_2.34) pthread_create").is_err());
         assert!(glibc_symbols("DF *UND* (GLIBC_PRIVATE) symbol").is_err());
         assert!(glibc_symbols("no version").is_err());
+    }
+
+    #[test]
+    fn complete_restore_needs_no_sccache_server() {
+        let root = tempfile::tempdir().unwrap();
+        let platform = &PLATFORMS[0];
+        let mut report = json!({"compile_counts":{"host":0,"test-xtask":0},
+            "programs":{"host":{"action":"restored"},"test-xtask":{"action":"restored"}}});
+        super::finish_sccache(root.path(), platform, &mut report).unwrap();
+        assert_eq!(report["sccache"]["status"], "not_used");
+        report["programs"]["test-xtask"]["action"] = json!("compiled");
+        report["compile_counts"]["test-xtask"] = json!(1);
+        assert!(super::finish_sccache(root.path(), platform, &mut report).is_err());
+        assert!(super::finish_sccache(root.path(), platform, &mut json!({})).is_err());
     }
 
     #[test]
@@ -555,6 +778,92 @@ mod tests {
     }
 
     #[test]
+    fn production_fixtures_keep_the_original_contract_and_one_smoke() {
+        use super::authorized_stages;
+        use crate::ci::{plan, workers::Kind};
+        let repo = crate::ci::plan_fixture();
+        let platform = &PLATFORMS[0];
+        for (trigger, reference, kind, mode) in [
+            ("push", "refs/heads/main", Kind::Standard, Cache::Sccache),
+            (
+                "push",
+                "refs/heads/release/0.175",
+                Kind::Standard,
+                Cache::Sccache,
+            ),
+            ("tag", "refs/tags/v1.0.0", Kind::Standard, Cache::Sccache),
+            (
+                "backfill",
+                "refs/tags/v1.0.0",
+                Kind::Standard,
+                Cache::Sccache,
+            ),
+            ("warmup", "refs/heads/main", Kind::Standard, Cache::Sccache),
+            ("push", "refs/heads/main", Kind::Mbx, Cache::Mbx),
+            ("warmup", "refs/heads/main", Kind::Mbx, Cache::Mbx),
+        ] {
+            let options = plan::Options::parse(&[
+                "--trigger".into(),
+                trigger.into(),
+                "--ref".into(),
+                reference.into(),
+            ])
+            .unwrap();
+            let p =
+                serde_json::to_value(plan::make(repo.path(), platform, kind, &options).unwrap())
+                    .unwrap();
+            assert_eq!(p["schema"], 1);
+            assert_eq!(p["platform"], platform.name);
+            assert_eq!(p["pipeline"], mode.name());
+            assert_eq!(
+                p["trigger"],
+                if trigger == "backfill" {
+                    "tag"
+                } else {
+                    trigger
+                }
+            );
+            assert!(p.get("source").is_none() && p.get("reuse").is_none());
+            if matches!(trigger, "tag" | "backfill") {
+                assert_eq!(p["cache"]["write"], false);
+            }
+            let warmup = trigger == "warmup";
+            let stages = if warmup {
+                json!(["setup", "compile"])
+            } else {
+                json!(["setup", "compile", "test", "package", "report"])
+            };
+            assert_eq!(p["stages"], stages);
+            let sha = p["sha"].as_str().unwrap();
+            let select = |arg: &str| authorized_stages(Some(arg), Some(&p), sha, platform, mode);
+            let mut executed = select("setup,compile").unwrap();
+            if warmup {
+                assert!(select("test").is_err());
+                assert!(select("package").is_err());
+            } else {
+                executed.extend(select("test").unwrap());
+                executed.extend(select("package").unwrap());
+            }
+            executed.extend(select("report").unwrap());
+            assert_eq!(
+                executed.iter().filter(|s| **s == Stage::Smoke).count(),
+                usize::from(!warmup)
+            );
+            if !warmup {
+                assert_eq!(executed, super::stages(None).unwrap());
+            }
+        }
+        let options = plan::Options::parse(&[
+            "--trigger".into(),
+            "backfill".into(),
+            "--ref".into(),
+            "refs/tags/v2.0.0".into(),
+        ])
+        .unwrap();
+        assert!(plan::make(repo.path(), platform, Kind::Standard, &options).is_err());
+    }
+
+    #[test]
     fn interrupted_compile_cannot_reuse_a_previous_pass() {
         let root = tempfile::tempdir().unwrap();
         let mut report = json!({
@@ -563,6 +872,7 @@ mod tests {
             "steps": {
                 "compile": {"status": "passed"},
                 "test": {"status": "passed"},
+                "smoke": {"status": "passed"},
                 "package": {"status": "passed"}
             }
         });
@@ -572,6 +882,7 @@ mod tests {
         assert_eq!(report["steps"]["compile"]["status"], "running");
         assert_eq!(report["tests"], "skipped");
         assert!(report["steps"]["test"].is_null());
+        assert!(report["steps"]["smoke"].is_null());
         assert!(report["steps"]["package"].is_null());
         assert!(report["sccache"].is_null());
     }

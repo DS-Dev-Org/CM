@@ -16,25 +16,3 @@ jobs:
     uses: ./.github/workflows/cm-quick.yml
     with:
       base: ${{ github.event.pull_request.base.sha }}
-
-  host:
-    needs: quick
-    if: "!cancelled() && needs.quick.outputs.host == 'true'"
-    runs-on: ubuntu-26.04
-    timeout-minutes: 100
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: 构建并验证 Linux x64 Host
-        env:
-          CARGO_BUILD_JOBS: "4"
-          CM_CI_DOCKER_MEMORY: 16g
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          free -h
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
-          cargo xtask ci linux-x64
-      - name: 检查内核 OOM 记录
-        if: failure()
-        run: sudo dmesg | grep -Ei 'oom-kill|out of memory|killed process' || true

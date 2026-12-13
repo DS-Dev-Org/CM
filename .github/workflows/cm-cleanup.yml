@@ -1,0 +1,44 @@
+name: CM 清理未完成的 PR 任务
+run-name: 清理调度 ${{ github.event.workflow_run.id }}
+
+on:
+  workflow_run:
+    workflows: ['CM PR 验收调度']
+    types: [completed]
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  cleanup:
+    if: >-
+      github.repository == 'DS-Dev-Org/CM' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.path == '.github/workflows/cm-acceptance.yml' &&
+      github.event.workflow_run.event == 'workflow_run'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: 读取默认分支的标准库名单
+        id: workers
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          echo "names=$(cargo xtask ci worker-names standard)" >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: CM,${{ steps.workers.outputs.names }}
+          permission-actions: write
+          permission-contents: read
+      - name: 核对并清理调度批次
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: cargo xtask ci cancel-tests

@@ -3,7 +3,14 @@ set -euo pipefail
 
 rust_host=$1
 shift
-if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
+if [[ ${CM_TEST_COLD:-} == true ]]; then
+  export CARGO_HOME="${RUNNER_TEMP:?}/cm-cold-cargo"
+  if [[ ${RUNNER_OS:-} == Windows ]]; then
+    export CARGO_HOME=C:/cmc-cold CARGO_NET_GIT_FETCH_WITH_CLI=true
+    printf '%s\n' "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
+  fi
+  printf '%s\n' "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   export CARGO_HOME=C:/cmc CARGO_NET_GIT_FETCH_WITH_CLI=true
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
 fi

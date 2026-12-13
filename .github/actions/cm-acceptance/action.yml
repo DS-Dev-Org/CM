@@ -1,0 +1,39 @@
+name: CM PR 验收
+description: 从受信任的调度提交运行一次核对或延续已经保存的批次
+inputs:
+  client-id:
+    description: 组织应用标识
+    required: true
+  private-key:
+    description: 仅由应用令牌生成步骤使用
+    required: true
+  repositories:
+    description: 主仓库与标准库
+    required: true
+  resume:
+    description: 是否延续本次调度
+    required: true
+outputs:
+  pending:
+    description: 仍有任务未完成
+    value: ${{ steps.watch.outputs.pending }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      id: app
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: ${{ inputs.repositories }}
+        permission-actions: write
+        permission-contents: read
+        permission-pull-requests: read
+    - id: watch
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.app.outputs.token }}
+        CM_STATUS_TOKEN: ${{ github.token }}
+        CM_RESUME: ${{ inputs.resume }}
+      run: cargo xtask ci schedule pr

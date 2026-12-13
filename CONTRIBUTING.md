@@ -23,13 +23,14 @@ cargo xtask gen --check
 cargo xtask upstream check
 ```
 
-PR 修改 `upstream.toml`、`integration/`、`crates/cm-codex/` 或 `crates/cm-runtime/src/ui/` 时，追加 Linux x64 的 Host 构建与测试。在 Linux x64 上安装 Rust 和 Docker 后运行 `cargo xtask ci linux-x64`。命令进入 manylinux_2_28 容器，构建同版本的集成 Host，校验 glibc 符号、版本、CLI 与共享目录，打包到 `target/ci-output/`。其他平台在对应的 runner 或本机执行 `cargo xtask ci <平台>`。
+主仓库 PR 只在低权限工作流中执行快速检查。默认分支的受信任调度器按合并差异选择构建库，Host 在构建库运行。在 Linux x64 上安装 Rust 和 Docker 后运行 `cargo xtask ci linux-x64`。命令进入 manylinux_2_28 容器，构建同版本的集成 Host，校验 glibc 符号、版本、CLI 与共享目录，打包到 `target/ci-output/`。其他平台在对应的 runner 或本机执行 `cargo xtask ci <平台>`。
 
-在同一 checkout 中可以分开准备、编译、测试、打包和查看报告。测试与打包使用编译阶段产生的程序和测试夹具。
+在同一 checkout 中可以分开准备、编译、测试、冒烟、打包和查看报告。打包检查本轮冒烟结果，重新编译或测试会清除旧的下游结果。
 
 ```sh
 cargo xtask ci linux-x64 --stage setup,compile --cache sccache
 cargo xtask ci linux-x64 --stage test --cache sccache
+cargo xtask ci linux-x64 --stage smoke --cache sccache
 cargo xtask ci linux-x64 --stage package,report --cache sccache
 ```
 
@@ -37,7 +38,7 @@ cargo xtask ci linux-x64 --stage package,report --cache sccache
 
 用 `cargo xtask ci dispatch-plan linux-x64 sccache --trigger push --ref refs/heads/main` 查看指定平台的计划，其中包含提交 SHA、缓存键、恢复顺序和写入许可。省略 `--trigger` 时生成只读手动计划。
 
-把 `dispatch-plan` 换成 `dispatch` 即可派发当前提交。派发前设置 `GITHUB_REPOSITORY` 为主仓库的 `组织/仓库`，把组织 App 的安装令牌交给 `GH_TOKEN`。手动排查可加 `--write` 启用保存，或加 `--inject-failure test` 验证测试失败时的缓存行为。
+正式派发由主仓库的受信任任务执行。正式计划沿用第一版协议，`main`、维护分支、`v*` 标签、原标签补发和预热分别沿用各自的缓存权限。单平台补发在原始标签对应的提交运行 `dispatch-plan <平台> standard --trigger backfill --ref refs/tags/<原标签>`，计划投影为只读的标签构建。第一版入口执行 test 成功后，xtask 自动运行一次独立的 smoke，package 只打包。预热只跑 setup、compile。
 
 ### 维护构建库
 
@@ -45,13 +46,122 @@ cargo xtask ci linux-x64 --stage package,report --cache sccache
 
 在主仓库启用自动合并，并将 PR 快速通道设为合入检查。同一大版本的 mbx 升级通过六平台对照后进入自动合并。
 
-构建库的默认分支为 `main`。把下面的输出存为对应构建库的 `.github/workflows/build.yml`。mbx 库使用同一命令，末尾参数改为 `mbx`。
+### 固定入口和协议
+
+六个平台各有标准库与 mbx 对照库。每库的 `main` 与 `ci-test` 都只用 `.github/workflows/build.yml`，唯一输入为 `plan`。默认分支 `main` 接收第一版正式计划。测试分支 `ci-test` 接收第二版计划，使用只读缓存并禁止写 Git。新套件在 CM 的 `xtask/src/ci/suites.txt` 登记，入口从调度提交读取名单，构建库不需要为每个套件更新模板。
+
+用 `cargo xtask ci dispatch-plan linux-x64 standard --test request.json` 生成测试计划。请求包含用途 `purpose`、源码 `source`、调度来源 `dispatch`、预期入口提交 `worker_sha`、有序阶段 `stages`、套件列表 `suites` 和复用模式 `reuse`。源码提交指向 CM 的完整 SHA，PR 使用实际目标分支与来源生成的模拟合并提交。调度提交负责决定范围。入口提交指向构建库的 `ci-test`，与前两个提交分别核对。缓存路径、平台和目标库由 xtask 填充，测试请求不能覆盖它们或传入命令。测试计划不能投递给正式入口。
+
+### 审批、路由与专项测试
+
+用 `cargo xtask ci preflight <PR 号>` 查询实际目标、来源身份及模拟合并 SHA。调度器只在可信 checkout 中运行，要求合并提交的两个父提交依次匹配最新目标和来源。目标分支可以是另一条 PR 分支。发生冲突时先解决冲突。目标前移时重新计算差异和合并提交。
+
+同仓库中有写权限的作者可自动派发。对于 Fork 或其他需审批的来源，维护者核对差异后提交 GitHub 的批准审阅，正文单独写一行 `/cm approve <实际目标分支> <40 位来源 SHA>`，审阅本身也要指向这个来源提交。调度器记录审阅 ID、批准者、来源 SHA 和目标分支。来源提交或目标分支名变化后重新批准。只移动同一目标分支的头部可以沿用批准。标签、普通评论和已撤销的审阅均不能授权。
+
+在本地已有目标和模拟合并对象时，用 `cargo xtask ci host-plan <目标 SHA> <合并 SHA>` 预览必需项。文档及普通运行时改动只跑快速检查。补丁、Host、界面与通用集成测试默认追加 Linux x64。仅改模型输入输出断言时选择 `model-io`。平台专用路径选择对应架构，跨平台或不明确的依赖覆盖全部目标。删除和重命名同时考虑移出的路径。macOS 实机验收尚待运行时支持。
+
+以下命令只预览测试选择。将 `main` 换成要验证的分支名、`refs/tags/...` 或已取得的完整 SHA。
 
 ```sh
-repository='实际组织/CM'
-cargo xtask ci render-shell "$repository" linux-x64 standard
-cargo xtask ci check-shells "$repository"
+cargo xtask ci manual --ref main --platforms linux-x64 --pipeline standard --stages smoke --suites model-io --reuse auto
+cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard --stages smoke --suites cli,extensions --reuse rebuild
 ```
+
+部署后由维护者在默认分支运行 **CM 手动 Host 测试**，选择相同参数。多个平台用逗号分隔。先查看解析出的提交，再按固定提交派发。阶段选择会补齐之前的步骤，默认执行到 smoke。显式选择 package 只验证测试包。对照流水线使用 `mbx` 并选择重编模式。专项选择只产生手动测试结果，不能传入 PR 身份、修改自动路由、写缓存或发布。完整 PR 检查仍须覆盖全部必需项。
+
+### PR 批次与证据
+
+用 `git fetch --no-tags origin refs/pull/<编号>/merge` 取得当前模拟合并提交后，可以执行 `cargo xtask ci pr-plan <编号> <CM PR 快速检查运行号>`。预检只读。它检查快速检查所属仓库、来源提交、目标分支、基线、工作流和尝试号，按合并差异给出平台、必需套件、暂缓原因和入口提交。发现模板漂移先看 `workers diff`，解决差异后重新预检。
+
+受信任的调度任务使用 `cargo xtask ci schedule pr`，清理任务使用 `cargo xtask ci cancel-tests`。两者都限于默认分支的指定工作流。低权限的快速检查和构建库不持有 App 凭据。[GitHub 的 workflow_run 事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) 需要在默认分支上存在相应工作流。部署后，自动调度在快速检查进入运行状态时启动，`CM Acceptance` 只回传给本次来源提交。部署前的固定计划试跑保留独立记录。需要补充批准的 PR 在审阅后重跑快速检查，由调度器重新取得审阅与合并身份。
+
+[GitHub App 安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) 的有效期是一小时。调度器每 45 分钟交还等待控制权，从同一作业内保存的批次继续，并且重新核验身份。续期不增加派发次数或重试预算。
+
+`target/ci-test-runs.json` 按批次保存预检结果和每次实际派发。排障时先看这些字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `batch.candidate.source` | PR、目标分支、base、head 及本次模拟合并 SHA |
+| `batch.dispatch`、`batch.quick` | 调度与快速检查各自的运行和尝试号 |
+| `results[].plan.worker` | 构建库、固定路径、分支、提交和模板摘要 |
+| `attempts[]` | 原运行、作业链接、每次结论与重试原因。只有确认的运行器失联、临时网络和服务中断允许额外一次派发 |
+| `attempts[].seconds` | 排队、实际作业、总时长和逐步骤秒数，含下载、缓存恢复与上传 |
+| `report.programs`、`report.compile_counts` | 每个程序的输入指纹、内容摘要、原始运行与实际编译次数。直接复用不进入热编译中位数 |
+| `report.restore`、`report.cache_policy` | 缓存命中、只读策略和降级原因 |
+| `report.steps`、`report.suites` | 各阶段耗时、独立测试结论与继承来源 |
+
+报告或尝试号不一致时停止采信。清理按构建库、PR、调度运行和尝试号匹配实际作业，只处理未结束的测试。要核对重试，保留首次错误的链接，不能只看最后一次的绿色状态。
+
+### 独立运行 Host 套件
+
+同一 checkout 先完成 `setup,compile` 和 `test`。工作区测试直接执行 `target/ci-programs.json` 里的程序，在所属包目录运行并从预编译动态库导出 `target/host-fixtures/`。恢复或编译丢失的程序需回到准备阶段。冒烟不会调用 Cargo 编译 Host 或 mod。
+
+在 Linux x64 上分别验证翻译和预算，也可以合并执行。在一次调用中，即使前一个套件失败，后面的套件仍会执行，最终进程返回失败。以下命令中的 `--cache` 要和同次准备保持一致。
+
+```sh
+cargo xtask ci linux-x64 --stage smoke --cache sccache --suites translation
+cargo xtask ci linux-x64 --stage smoke --cache sccache --suites budget
+cargo xtask ci linux-x64 --stage smoke --cache sccache --suites translation,budget
+```
+
+若最后一次冒烟有失败项，执行 `cargo xtask ci linux-x64 --stage smoke --cache sccache --suites failed` 仅复验失败项。单项调试不允许打包。需要打包时，先在相同 checkout 执行不带 `--suites` 的完整 smoke。派发任务只读取固定计划，不能用命令行覆盖它。
+
+| 套件 | 检查及依赖 |
+| --- | --- |
+| `cli` | 使用 `host_smoke.py` 对照上游版本、帮助、诊断及 home 目录 |
+| `extensions` | 扩展点、命令、工具及搜索替代，POSIX 上也使用共享 PTY |
+| `model-io` | `resume` 和 `tools` 验证会话恢复及工具历史，POSIX 上另运行 `translation` 和 `budget` |
+| `translation`、`budget` | 可分别验证翻译切换及预算耗尽后的恢复，均依赖共享 PTY |
+
+检查 `target/cache-report.json` 的 `steps.smoke` 和 `suites`。每项的 `status`、`seconds`、`error` 标记结果、耗时与失败原因。用 `inputs` 比对当前脚本、共享函数、夹具、执行环境、目标参数和二进制 SHA-256。`action=executed` 表示本次执行，`reused` 可沿 `source.url`、`run`、`attempt`、`id` 和 `digest` 追溯到执行记录。
+
+同一 PR 的标准库 `auto` 计划只继承相同目标分支、工作流提交和输入指纹的通过项。按新到旧核对至多 8 次已完成运行，失败、缺项、报告过期或找不到原始执行记录都会触发重跑。修改共享 PTY 会使所有使用它的套件重新执行。手动选择或强制重编始终运行选定项。
+
+### 编译单元和复用
+
+`cargo xtask ci fingerprints windows-x64` 预览当前机器的输入清单。平台名应与实际机器相符。未准备上游时 Host 会标记为不可复用。`cargo xtask ci verify-preparation windows-x64` 在临时目录用小型 Cargo 工程实测各单元的编译次数，恢复并执行测试程序。它不承担真实 Codex Host 的平台验收。
+
+| 编译单元 | 需要重新编译的输入举例 |
+| --- | --- |
+| Host | 上游固定提交、补丁内容与顺序、Host 及 cm-cli、cm-runtime、ABI 的源码和构建输入、上游锁文件 |
+| 单个测试 mod | 自身源码、独立锁文件、SDK、ABI、mod 专用编译配置 |
+| 工作区测试程序 | 所属包、测试与夹具、依赖闭包、工作区锁文件、编译时嵌入的文件 |
+
+共同输入包括目标架构、运行环境、工具链、特性、编译参数、流水线及指纹版本。无法确认输入范围时重编。只改 Host 验收脚本里的 Python 断言不改变这些程序的编译输入，验收使用新脚本。测试用程序以本轮运行编号、尝试号和 `cm-units` 标识。清单中每项记录独立指纹与 SHA-256。调度端核对工作流分支、提交、PR、目标分支和产物来源后才允许使用。普通未命中、过期和服务暂时不可用时回退。权限错误、来源不符或摘要错误会终止恢复。
+
+| 模式 | 测试程序 | 编译缓存 | 依赖缓存 |
+| --- | --- | --- | --- |
+| `auto` | 同一 PR 及可信范围内的合格程序 | 可恢复 | 可恢复 |
+| `rebuild` | 重编 | 可恢复 | 可恢复 |
+| `clean` | 重编 | 跳过 | 可恢复 |
+| `cold` | 从空目录重编 | 跳过 | 跳过 |
+
+测试程序与测试报告保留 7 天。测试程序上传失败会失去复用资格，当前独立验收证据完整时仍按实际测试结论判定。反向演练可在手动入口选择 `artifact-probe` 和 `rebuild`，它在测试阶段故意失败。核对测试程序在测试前完成上传，报告中有 ID 和摘要，且没有正式包。正式推送包保留 14 天，缓存报告保留 90 天。正式任务独立编译和验收，禁止使用 PR 产物或旧的通过记录。标准库必交包上传失败或缺失时对应平台失败。
+
+### 检查和维护模板
+
+在已登录且能读取组织仓库的环境运行以下只读命令。两种渲染命令只输出 YAML，`workers` 的三条命令使用同一套模板检查全部 24 个入口。
+
+```sh
+cargo xtask ci render-shell DS-Dev-Org/CM linux-x64 standard
+cargo xtask ci render-shell DS-Dev-Org/CM linux-x64 standard --test
+cargo xtask ci workers status
+cargo xtask ci workers diff
+cargo xtask ci workers check
+```
+
+每行显示仓库、分支、实际提交、文件路径、协议版本、预期版本、预期模板 SHA-256 和状态。未创建的分支标为 `missing-branch`，提交显示 `-`。`diff` 显示远端文件到本地模板的差异。分支或文件缺失、内容漂移或额外工作流都会让 `check` 返回非零。只在所有入口均为 `ok` 时视为部署一致。
+
+维护者先审阅差异，再从可信的本地 checkout 用有工作流写权限的身份执行 `cargo xtask ci workers sync --test`。首次同步以匹配的正式模板提交为父提交，仅创建测试分支。正式模板维护单独执行 `cargo xtask ci workers sync --production`。普通 PR 和工作流不能运行同步。重复同步相同文件不会创建提交。同步后再运行 `workers check` 并核对另一分支的 SHA 保持不变。
+
+### 切换前验证与回退
+
+1. 保存 `workers status` 的 24 行基线，按上节同步测试入口。先向各测试库派发仅含 report 的 protocol 计划。检查路由中的源码、调度、工作流提交和只读标志。检查不应检出源码、恢复缓存或编译。
+2. 在标准 linux-x64 用固定 PR 合并提交跑完整验收，按需显式检查 package。用手动 `artifact-probe` 单独验证上传后失败。对同一 PR 重跑时逐项检查复用来源与编译次数，再验证 linux-arm64、windows-x64、windows-arm64。检查标准库与 mbx 的缓存写入均被禁止。只按核对过的运行号取消当前演练，保留失败和取消记录。
+3. 用 `cargo xtask lint --host-ci` 列出主仓库工作流通向直接编译的路径。常规 `cargo xtask lint` 也执行这项检查。切换时同时移除旧调用、启用调度、清理和合入检查，复查主仓库直接编译次数与每平台派发次数。
+4. 若模板或入口提交变化，暂停受影响的派发。比对 `workers diff` 与保存的提交，从已审阅的兼容版本恢复调度和测试模板。只同步 `--test`，重新核对正式分支头、协议检查及原 PR 范围。没有可用的兼容版本时保留未通过状态和诊断，不在主仓库补编 Host。
+
+### 正式构建与缓存维护
 
 主仓库的 main、`release/*` 和 `v*` tag 触发六个标准库，main 同时运行 mbx。每次派发前核对构建库模板，构建库读取同一份派发计划。main 与配置的最新维护分支允许写缓存。标准构建产物保留 14 天，缓存报告保留 90 天。
 
