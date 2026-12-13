@@ -349,11 +349,11 @@ fn table(batches: &[Batch]) -> Result {
     writeln!(summary, "CM 源码 `{}` · {}\n", first.sha, first.trigger)?;
     writeln!(
         summary,
-        "| 平台 | 流水线 | 运行 | Worker SHA | 结果 | 总秒数 | 编译秒数 | 命中 / 未命中 / 绕过 | 恢复 | 保存 | 测试 | 库用量（字节） |"
+        "| 平台 | 流水线 | 运行 | Worker SHA | 作业 | 总秒数 | 编译秒数 | 命中 / 未命中 / 绕过 | 恢复 | 保存 | 工作区测试 | Host 冒烟 | 库用量（字节） |"
     )?;
     writeln!(
         summary,
-        "| --- | --- | --- | --- | --- | ---: | ---: | --- | --- | --- | --- | ---: |"
+        "| --- | --- | --- | --- | --- | ---: | ---: | --- | --- | --- | --- | --- | ---: |"
     )?;
     for platform in PLATFORMS {
         for batch in batches {
@@ -406,7 +406,7 @@ fn table(batches: &[Batch]) -> Result {
             );
             writeln!(
                 summary,
-                "| {} | {cache_tool} | {link} | `{}` | {} | {} | {} | {} / {} / {} | {} | {} | {} | {bytes} |",
+                "| {} | {cache_tool} | {link} | `{}` | {} | {} | {} | {} / {} / {} | {} | {} | {} | {} | {bytes} |",
                 run.platform,
                 run.worker_sha.as_deref().unwrap_or("–"),
                 run.conclusion.as_deref().unwrap_or("等待超时"),
@@ -423,6 +423,7 @@ fn table(batches: &[Batch]) -> Result {
                     .unwrap_or("–"),
                 report["save"][pipeline]["status"].as_str().unwrap_or("–"),
                 report["tests"].as_str().unwrap_or("–"),
+                report["steps"]["smoke"]["status"].as_str().unwrap_or("–"),
             )?;
         }
     }
@@ -469,6 +470,18 @@ fn warm_seconds(rows: &[&RunResult], pipeline: &str) -> Option<f64> {
     )
 }
 
+fn tests_passed(row: Option<&RunResult>) -> Option<bool> {
+    let report = row?.report.as_ref()?;
+    let smoke = report["steps"]["smoke"]["status"].as_str();
+    match (report["tests"].as_str(), smoke) {
+        (Some("failed"), _) | (_, Some("failed")) => Some(false),
+        (Some("passed"), Some("passed")) => Some(true),
+        // 拆分冒烟前的旧报告没有程序清单和独立的 smoke 字段。
+        (Some("passed"), None) if report.get("manifest_sha256").is_none() => Some(true),
+        _ => None,
+    }
+}
+
 fn compare_pushes(pushes: &[[Batch; 2]]) -> Vec<Value> {
     PLATFORMS.iter().map(|platform| {
         let mut standard = Vec::new();
@@ -483,12 +496,7 @@ fn compare_pushes(pushes: &[[Batch; 2]]) -> Vec<Value> {
             let right = right.runs.iter().find(|row| row.worker.platform == platform.name);
             standard.extend(left);
             mbx.extend(right);
-            let tests = |row: Option<&RunResult>| match row.and_then(|row| row.report.as_ref()) {
-                Some(report) if report["tests"] == "passed" => Some(true),
-                Some(report) if report["tests"] == "failed" => Some(false),
-                _ => None,
-            };
-            if let (Some(left), Some(right)) = (tests(left), tests(right)) {
+            if let (Some(left), Some(right)) = (tests_passed(left), tests_passed(right)) {
                 paired += 1;
                 matched += usize::from(left == right);
             }
@@ -614,6 +622,21 @@ mod tests {
         assert_eq!(row["mbx_max_cache_bytes"], 2100);
         assert_eq!(row["tests_matched"], 1);
         assert_eq!(row["tests_paired"], 2);
+    }
+
+    #[test]
+    fn successful_mbx_job_with_failed_smoke_does_not_match_a_passing_build() {
+        let mut standard = fixture("sccache", "push", 120.0, "passed", 1200);
+        let mut mbx = fixture("mbx", "push", 60.0, "passed", 2000);
+        standard.runs[0].report.as_mut().unwrap()["steps"]["smoke"] = json!({"status":"passed"});
+        mbx.runs[0].worker.conclusion = Some("success".into());
+        mbx.runs[0].report.as_mut().unwrap()["manifest_sha256"] = json!("a".repeat(64));
+        assert_eq!(tests_passed(mbx.runs.first()), None);
+        mbx.runs[0].report.as_mut().unwrap()["steps"]["smoke"] = json!({"status":"failed"});
+        assert_eq!(tests_passed(mbx.runs.first()), Some(false));
+        let row = &compare_pushes(&[[standard, mbx]])[0];
+        assert_eq!(row["tests_paired"], 1);
+        assert_eq!(row["tests_matched"], 0);
     }
 
     #[test]
