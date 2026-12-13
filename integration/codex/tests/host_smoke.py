@@ -147,10 +147,31 @@ def main():
         verify_cli(args.cm.resolve(), official, cm_version, upstream_version)
 
 
-def fetch_reference(directory, tag, target):
-    windows = target.endswith("-windows-msvc")
-    binary = f"codex-{target}{'.exe' if windows else ''}"
-    asset_name = binary if windows else f"{binary}.tar.gz"
+# 来自 openai/codex 的同名发行资产。锁定版本不再消耗共享 runner 的匿名 API 配额。
+# 此表与 CLI 用例一起计入脚本指纹，更新摘要会触发重新验收。
+REFERENCE_DIGESTS = {
+    "rust-v0.175.0": {
+        "codex-x86_64-unknown-linux-musl.tar.gz":
+            "sha256:9ed2110b4f0a2792faa7ee5a6bec2c56c14204470affbdef0f03c4c184299c42",
+        "codex-aarch64-unknown-linux-musl.tar.gz":
+            "sha256:c0a23098ae235cb4336e04fe86a19dc0ffc81bcbcc07f7c1cc5e39dc88e11bad",
+        "codex-x86_64-pc-windows-msvc.exe":
+            "sha256:69d0b85808aac67e80670ac1ef90f608957f8fb0460ecbb3c88c16d100c39403",
+        "codex-aarch64-pc-windows-msvc.exe":
+            "sha256:db572c5dc7f3a45e53c6db7a88eabfde4190ca8af586e03e89ad99c484c5afa2",
+        "codex-x86_64-apple-darwin.tar.gz":
+            "sha256:35674209c472b04fb458ca4d02f46652b29de25d537cd7eea3cf21b8031e3356",
+        "codex-aarch64-apple-darwin.tar.gz":
+            "sha256:256570f8e2078e860bf28b03edd0f4494f30423a7ac87dfd6c4ea1263b263c3d",
+    },
+}
+
+
+def reference_digest(tag, asset_name):
+    if tag in REFERENCE_DIGESTS:
+        return REFERENCE_DIGESTS[tag][asset_name]
+
+    # 上游升级到新标签时仍按对应发行记录核对，不跨版本沿用旧摘要。
     api = Request(
         f"https://api.github.com/repos/openai/codex/releases/tags/{tag}",
         headers={"Accept": "application/vnd.github+json"},
@@ -160,7 +181,14 @@ def fetch_reference(directory, tag, target):
     with urlopen(api, timeout=30) as response:
         release = json.load(response)
     asset = next(asset for asset in release["assets"] if asset["name"] == asset_name)
-    digest = asset["digest"]
+    return asset["digest"]
+
+
+def fetch_reference(directory, tag, target):
+    windows = target.endswith("-windows-msvc")
+    binary = f"codex-{target}{'.exe' if windows else ''}"
+    asset_name = binary if windows else f"{binary}.tar.gz"
+    digest = reference_digest(tag, asset_name)
     url = f"https://github.com/openai/codex/releases/download/{tag}/{asset_name}"
     archive = directory / asset_name
     with urlopen(url, timeout=60) as response, archive.open("wb") as output:
