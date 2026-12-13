@@ -196,6 +196,16 @@ pub(super) fn trusted_checkout(root: &Path) -> Result {
     Ok(())
 }
 
+fn verify_base(pull: &Value, tip: &Value) -> Result {
+    let name = field(pull, "/base/ref")?;
+    if tip["ref"] != format!("refs/heads/{name}")
+        || commit(tip, "/object/sha")? != commit(pull, "/base/sha")?
+    {
+        return Err("目标分支已变化，等待 GitHub 更新 PR 的模拟合并提交后重试".into());
+    }
+    Ok(())
+}
+
 pub(super) fn inspect(root: &Path, number: u64) -> Result<Candidate> {
     trusted_checkout(root)?;
     let path = format!("repos/{REPOSITORY}/pulls/{number}");
@@ -208,6 +218,14 @@ pub(super) fn inspect(root: &Path, number: u64) -> Result<Candidate> {
         pull = api(root, &path)?;
     }
     let sha = open_merge(&pull, number)?;
+    // PR 基线和模拟合并可能一起滞后，即使两者彼此匹配也须核对实际分支头。
+    let branch = field(&pull, "/base/ref")?
+        .replace('%', "%25")
+        .replace('#', "%23")
+        .replace('{', "%7B")
+        .replace('}', "%7D");
+    let tip = api(root, &format!("repos/{REPOSITORY}/git/ref/heads/{branch}"))?;
+    verify_base(&pull, &tip)?;
     let merge = api(root, &format!("repos/{REPOSITORY}/git/commits/{sha}"))?;
     let mut candidate = resolve(number, &pull, &merge, |author| writer(root, author))?;
     if !candidate.authorized {
@@ -265,6 +283,18 @@ mod tests {
         pr["head"]["sha"] = json!("f".repeat(40));
         merge["parents"][1]["sha"] = pr["head"]["sha"].clone();
         assert!(!check(&pr, &merge, valid, true).authorized);
+    }
+
+    #[test]
+    fn coherent_but_obsolete_merge_cannot_hide_a_moved_base() {
+        let (pull, _) = example();
+        let mut tip = json!({"ref":"refs/heads/refactor/m1-04","object":{"sha":"a".repeat(40)}});
+        verify_base(&pull, &tip).unwrap();
+        tip["ref"] = json!("refs/heads/main");
+        assert!(verify_base(&pull, &tip).is_err());
+        tip["ref"] = json!("refs/heads/refactor/m1-04");
+        tip["object"]["sha"] = json!("d".repeat(40));
+        assert!(verify_base(&pull, &tip).is_err());
     }
 
     #[test]

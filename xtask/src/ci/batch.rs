@@ -34,6 +34,19 @@ fn verify_quick(pr: &Value, run: &Value, id: u64) -> Result {
     {
         return Err("快速检查不属于当前 PR 的来源和目标，不能沿用".into());
     }
+    // pull_requests 反映当前关联，复用工作流的 SHA 才是当次快速检查的合并提交。
+    let merge = source["sha"].as_str().ok_or("缺少模拟合并提交")?;
+    let number = source["pr"].as_u64().ok_or("缺少 PR 编号")?;
+    let path = format!("{REPOSITORY}/.github/workflows/cm-quick.yml@{merge}");
+    let reference = format!("refs/pull/{number}/merge");
+    let matches = run["referenced_workflows"].as_array().is_some_and(|flows| {
+        flows
+            .iter()
+            .any(|flow| flow["path"] == path && flow["ref"] == reference && flow["sha"] == merge)
+    });
+    if !matches {
+        return Err("快速检查实际使用的合并提交已过时或无法确认，请重新触发 PR 检查".into());
+    }
     Ok(())
 }
 
@@ -230,13 +243,23 @@ mod tests {
         assert!(targets(&docs, true).is_empty());
         assert!(targets(&host, false).is_empty());
         assert_eq!(targets(&host, true), ["linux-x64"]);
-        let pr = json!({"source":{"pr":13,"head_sha":"h","base_sha":"b","base_ref":"stacked"},"head_repo":REPOSITORY});
+        let pr = json!({"source":{"pr":13,"head_sha":"h","base_sha":"b","base_ref":"stacked",
+            "sha":"c".repeat(40)},"head_repo":REPOSITORY});
         let quick = json!({"id":8,"event":"pull_request","run_attempt":1,
             "pull_requests":[{"number":13,"head":{"sha":"h"},"base":{"ref":"stacked","sha":"b"}}],
+            "referenced_workflows":[{"ref":"refs/pull/13/merge","sha":"c".repeat(40),
+                "path":format!("{REPOSITORY}/.github/workflows/cm-quick.yml@{}", "c".repeat(40))}],
             "repository":{"full_name":REPOSITORY},"head_repository":{"full_name":REPOSITORY},
             "head_sha":"h","path":".github/workflows/cm-pr.yml"});
         verify_quick(&pr, &quick, 8).unwrap();
+        // 基线前移后，GitHub 会把旧运行的 pull_requests 也改成新基线。
+        let mut previous = quick.clone();
+        previous["referenced_workflows"][0]["sha"] = json!("a".repeat(40));
+        assert!(verify_quick(&pr, &previous, 8).is_err());
         for pointer in [
+            "/referenced_workflows",
+            "/referenced_workflows/0/ref",
+            "/referenced_workflows/0/path",
             "/pull_requests/0/base/sha",
             "/pull_requests/0/head/sha",
             "/pull_requests/0/number",

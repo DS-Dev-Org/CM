@@ -71,7 +71,7 @@ cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard -
 
 ### PR 批次与证据
 
-用 `git fetch --no-tags origin refs/pull/<编号>/merge` 取得当前模拟合并提交后，可以执行 `cargo xtask ci pr-plan <编号> <CM PR 快速检查运行号>`。预检只读。它检查快速检查所属仓库、来源提交、目标分支、基线、工作流和尝试号，按合并差异给出平台、必需套件、暂缓原因和入口提交。发现模板漂移先看 `workers diff`，解决差异后重新预检。
+用 `git fetch --no-tags origin refs/pull/<编号>/merge` 取得当前模拟合并提交后，可以执行 `cargo xtask ci pr-plan <编号> <CM PR 快速检查运行号>`。预检只读。它检查快速检查所属仓库、来源提交、目标分支、基线、工作流和尝试号，按合并差异给出平台、必需套件、暂缓原因和入口提交。调度器还会核对目标分支当前的提交与快速检查当时使用的模拟合并 SHA。基线前移后，等 GitHub 更新模拟合并提交，再触发新的 PR 检查。发现模板漂移先看 `workers diff`，解决差异后重新预检。
 
 受信任的调度任务使用 `cargo xtask ci schedule pr`，清理任务使用 `cargo xtask ci cancel-tests`。两者都限于默认分支的指定工作流。低权限的快速检查和构建库不持有 App 凭据。[GitHub 的 workflow_run 事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) 需要在默认分支上存在相应工作流。部署后，自动调度在快速检查进入运行状态时启动，`CM Acceptance` 只回传给本次来源提交。部署前的固定计划试跑保留独立记录。需要补充批准的 PR 在审阅后重跑快速检查，由调度器重新取得审阅与合并身份。
 
@@ -167,7 +167,7 @@ cargo xtask ci workers check
 
 在 Actions 里从 main 手动运行 **CM 六平台构建** 即可预热，也可以执行 `gh workflow run cm-build.yml --ref main`。预热只准备环境和编译。工作流每周一和周四 UTC 03:13 自动预热。
 
-主仓库运行的 **summary** 作业按平台并排列出两条流水线的编译耗时、命中、恢复和保存结果、测试状态及构建库用量。超过 9 GB 的库会显示提示。每个构建库也上传自己的 `cache-report.json`。
+主仓库运行的 **summary** 作业按平台并排列出两条流水线的编译耗时、命中、恢复和保存结果及构建库用量，并分别列出作业结论、工作区测试和 Host 冒烟。mbx 对照可能在冒烟失败后仍返回作业成功，对照统计会把这次验收计为失败。超过 9 GB 的库会显示提示。每个构建库也上传自己的 `cache-report.json`。
 
 用包含 Actions 权限的组织 App 安装令牌运行以下命令。设置 `GITHUB_REPOSITORY` 和 `GH_TOKEN` 的方法与手动派发相同。
 
