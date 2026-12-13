@@ -140,7 +140,8 @@ def collect(api, entry, actor):
         return
     try:
         entry.update(verify_results(api, plan, run, actor))
-        entry["verified"] = api(f"repos/{repo}/git/ref/heads/ci-test")["object"]["sha"] == run["head_sha"]
+        require(api(f"repos/{repo}/git/ref/heads/ci-test")["object"]["sha"] == run["head_sha"], "测试入口变化")
+        entry["verified"] = True
     except (KeyError, ValueError, TypeError) as error:
         entry.update(verified=False, error=str(error))
 
@@ -152,13 +153,42 @@ def persist(state):
     temp.replace(LEDGER)
 
 
+def host_reason(plan, report):
+    host = report["programs"]["host"]
+    if host["action"] == "restored":
+        return "来源、输入和程序摘要均已核对"
+    if plan["purpose"] != "pr" or plan["reuse"] != "auto":
+        return "本次计划要求实编"
+    if host.get("unknown"):
+        return "存在无法确定的编译输入"
+    reason = report.get("binary_restore", {}).get("reason")
+    if isinstance(reason, str) and reason.startswith("artifact service unavailable"):
+        return "工件服务暂不可用"
+    return "没有匹配当前输入的合格程序"
+
+
+def outcome(entry):
+    if entry.get("verified"):
+        return "通过"
+    if entry["attempts"][-1].get("conclusion") != "success":
+        return "未取得成功作业"
+    # 只报告校验器的固定诊断，避免把原始异常或候选内容直接写入 Markdown。
+    error = entry.get("error")
+    if error in ("实际测试失败", "阶段未通过", "必需套件不完整", "套件失败或指纹不符", "测试入口变化"):
+        return error
+    return "报告或来源核验失败"
+
+
 def describe(entry, output):
     report = entry["report"]
     host = report["programs"]["host"]
-    print(f"* Host 编译 {report['compile_counts']['host']} 次 · 报告 {entry['artifact_id']} {entry['digest']}", file=output)
-    print(f"* Host SHA-256 {host['sha256']} · 输入 {host['fingerprint']}", file=output)
     plan = entry["plan"]
-    for name, row in [("Host", host), *report["suites"].items()]:
+    print(f"* Host 编译 {report['compile_counts']['host']} 次 · {host_reason(plan, report)}", file=output)
+    print(f"* 报告 {entry['artifact_id']} {entry['digest']}", file=output)
+    if "test" in plan["stages"]:
+        print("* 工作区测试通过", file=output)
+    print(f"* Host SHA-256 {host['sha256']} · 输入 {host['fingerprint']}", file=output)
+    for name, row in [("Host", host), *report.get("suites", {}).items()]:
         source = row.get("source")
         note = ""
         if source:
@@ -186,15 +216,20 @@ def final_summary(state, result):
         print(f"## CM Acceptance · {result}", file=output)
         batch = state["batch"]
         source = batch["candidate"]["source"]
-        print(f"PR #{source['pr']} · head {source['head_sha']} · merge {source['sha']}", file=output)
-        print(f"[Quick](https://github.com/{CM}/actions/runs/{batch['quick']['id']})", file=output)
+        print(f"PR #{source['pr']} · head {source['head_sha']} · base {source['base_sha']}", file=output)
+        print(f"合并候选 {source['sha']} · 调度提交 {batch['dispatch']['sha']}", file=output)
+        quick = batch["quick"]
+        link = f"https://github.com/{CM}/actions/runs/{quick['id']}/attempts/{quick['attempt']}"
+        print(f"[Quick {quick['id']}/{quick['attempt']}]({link}) · {state['quick_result']}", file=output)
+        if batch["route"]["targets"] and not batch["candidate"]["authorized"]:
+            print("* 等待维护者批准当前来源提交和目标分支", file=output)
         for target in batch["route"]["targets"]:
             if target["blocked_by"]:
                 print(f"* {target['platform']} 等待 {target['blocked_by']}", file=output)
         for entry in state["results"]:
             plan = entry["plan"]
             worker = plan["worker"]
-            print(f"### {plan['platform']} · {plan['pipeline']} · {entry.get('verified', False)}", file=output)
+            print(f"### {plan['platform']} · {plan['pipeline']} · {plan['purpose']} · {outcome(entry)}", file=output)
             print(f"{worker['repository']} · ci-test · {worker['sha']}", file=output)
             for item in entry["attempts"]:
                 print(f"* [{item['id']}/{item['attempt']}]({item.get('job', item['url'])}) "
@@ -232,7 +267,9 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
                 cancel(api, repo, entry["attempts"][-1]["id"], actor, *key)
 
     def quick():
-        return api(f"repos/{CM}/actions/runs/{batch['quick']['id']}")
+        run = api(f"repos/{CM}/actions/runs/{batch['quick']['id']}")
+        state["quick_result"] = run["conclusion"] or run["status"]
+        return run
 
     try:
         require(current() == batch["candidate"], "候选已变化")
@@ -259,6 +296,7 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
                 final = quick()
                 result = decision(batch, current(), final, state["results"])
                 if result == "success" and not verify_quick_jobs(api, final):
+                    state["quick_result"] = "缺少已通过的必需快速检查作业"
                     result = "failure"
                 break
             if time.monotonic() >= deadline:

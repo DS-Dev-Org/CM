@@ -104,9 +104,17 @@ def validate_report(plan, run, report):
     require("host" in programs and all(sha256(v["sha256"]) and sha256(v["fingerprint"])
             for v in programs.values()), "编译输入或二进制摘要")
     counts = report["compile_counts"]
-    require(counts.keys() == programs.keys() and all(
-            (counts[k], v["action"]) in ((0, "restored"), (1, "compiled")) for k, v in programs.items()),
-            "实际编译次数")
+    require(counts.keys() == programs.keys(), "实际编译清单")
+    for key, program in programs.items():
+        count = counts[key]
+        require(type(count) is int and (count, program["action"]) in ((0, "restored"), (1, "compiled")),
+                "实际编译次数")
+        if count:
+            require("source" not in program, "实编程序不能标注恢复来源")
+        else:
+            require(plan["purpose"] == "pr" and plan["reuse"] == "auto"
+                    and plan["pipeline"] == "standard" and isinstance(program.get("source"), dict),
+                    "未核对的程序来源")
     if plan["reuse"] != "auto" or plan["pipeline"] == "mbx":
         require(all(n == 1 for n in counts.values()), "要求实编译")
     require(report["required_stages_passed"] is True and all(report["steps"][s]["status"] == "passed"

@@ -4,12 +4,15 @@ from datetime import datetime, timezone
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
+from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from monitor import CONTROL, CM, collect, supervise, sweep, verify_quick_jobs
+from monitor import CONTROL, CM, collect, final_summary, supervise, sweep, verify_quick_jobs
 from proof import artifact, check_upload, decode
 from review import decision, digest, infrastructure, matches, retry_allowed, validate_report
 
@@ -107,8 +110,23 @@ def failed_quick():
     resumed = supervise(batch,actor,[repo],lambda:candidate,api,lambda _:None,previous=state)
     assert resumed["decision"] == "failure" and calls == ["dispatch","cancel"]
     docs = dict(batch,plans=[],route=dict(targets=[],reasons=["workspace"]))
+    unapproved = dict(batch, plans=[], candidate=dict(candidate, authorized=False))
+    jobs = [{"name": name, "conclusion": "success"} for name in ("quick / quick", "quick / abi-layout-windows")]
+
+    def no_dispatch(path, body=None):
+        assert body is None
+        if path.endswith("/jobs"):
+            return dict(jobs=jobs)
+        return api(path, body)
+
+    calls.clear()
+    for request, expected in ((docs, "success"), (unapproved, "pending")):
+        polls.extend([dict(quick, status="in_progress", conclusion=None), quick, quick])
+        state = supervise(request, actor, [repo], lambda: request["candidate"], no_dispatch,
+                          lambda _: None, lambda _: None)
+        assert state["decision"] == expected and not calls and not state["results"]
+        polls.clear()
     assert decision(docs,candidate,quick,[]) == "success"
-    jobs = [{"name": name, "conclusion":"success"} for name in ("quick / quick", "quick / abi-layout-windows")]
     assert verify_quick_jobs(lambda path:dict(jobs=jobs),quick)
     assert not verify_quick_jobs(lambda path:dict(jobs=jobs[:1]),quick)
     assert decision(docs,candidate,dict(quick,conclusion="failure"),[]) == "failure"
@@ -167,6 +185,10 @@ def evidence():
     assert not matches(plan,dispatched,actor) and not matches(manual,current,actor)
     assert not matches(manual,dispatched,actor+1)
     validate_report(plan,current,report)
+    reject(lambda:validate_report(plan,current,dict(report,compile_counts={"host":True})))
+    misleading = dict(report, programs=dict(host=dict(report["programs"]["host"], source=dict(run=9))))
+    reject(lambda:validate_report(plan,current,misleading))
+    summary(report)
     for key, value in (("attempt",2),("worker",{}),("suites",{}),("tests","failed"),("compile_counts",{})):
         reject(lambda:validate_report(plan,current,{**report,key:value}))
     other = dict(plan, pipeline="mbx",purpose="mbx-upgrade",reuse="rebuild")
@@ -208,6 +230,34 @@ def evidence():
     reject(lambda:decode(data+b"x",item,"cache-report.json"))
     reject(lambda:artifact([item,item],current,"test-report",now))
     reject(lambda:artifact([dict(item,expired=True)],current,"test-report",now))
+
+
+def summary(report):
+    attempt = dict(id=40, attempt=1, url="worker", conclusion="success")
+    item = dict(plan=plan, attempts=[attempt], verified=True, report=report,
+                digest="sha256:"+"4"*64, artifact_id=7)
+    state = dict(batch=batch, results=[item], quick_result="success")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "summary.md"
+
+        def render(result):
+            path.write_text("", encoding="utf-8")
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(path)):
+                final_summary(state, result)
+            return path.read_text(encoding="utf-8")
+
+        text = render("success")
+        assert source["base_sha"] in text and control["sha"] in text
+        assert "工作区测试通过" in text and "cli executed" in text and "没有匹配" in text
+        assert "40/1" in text and item["digest"] in text
+        item["plan"] = dict(plan, purpose="mbx-upgrade", pipeline="mbx")
+        item.update(verified=False, error="实际测试失败")
+        text = render("failure")
+        assert "mbx-upgrade · 实际测试失败" in text and "工作区测试通过" not in text
+        item["error"] = "候选文本不应进入汇总"
+        assert item["error"] not in render("failure")
+        state.update(results=[], batch=dict(batch, candidate=dict(candidate, authorized=False)))
+        assert "等待维护者批准" in render("pending")
 
 
 simulate()
