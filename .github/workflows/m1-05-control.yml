@@ -1,5 +1,5 @@
 name: M1-05 fixed validation
-run-name: M1-05 manual 1 workers a865f427a2
+run-name: M1-05 cancel 49081464831 1 workers a865f427a2
 on:
   push:
     branches: [validation/m1-05-control]
@@ -59,17 +59,9 @@ jobs:
               check(plan)
           for plan in plans:
               worker = plan['worker']['repository']
-              plan['dispatch'] = dict(sha=os.environ['GITHUB_SHA'], run_id=int(os.environ['GITHUB_RUN_ID']),
-                                      attempt=int(os.environ['GITHUB_RUN_ATTEMPT']))
-              body = dict(ref='ci-test', return_run_details=True,
-                          inputs=dict(plan=json.dumps(plan, separators=(',', ':'))))
-              result = call('repos/' + worker + '/actions/workflows/build.yml/dispatches', body)
-              run = int(result['workflow_run_id'])
-              print(f"DISPATCH {worker} {run} {plan['worker']['sha']}", flush=True)
-              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
-                  print(f"* [{worker} #{run}](https://github.com/{worker}/actions/runs/{run})", file=output)
-              check(plan)
-              # 只允许取消上面刚返回的那一个手动演练。在任何身份不符时停止。
+              plan['dispatch'] = dict(sha='18a0b284810044658651f3acde83908b1794a6f7', run_id=49081452342, attempt=1)
+              run = 49081464831
+              # 只允许取消已断言的手动演练。在任何身份不符时停止。
               path = f'repos/{worker}/actions/runs/{run}'
               current = call(path)
               expected = f"CM test {plan['platform']} {plan['dispatch']['run_id']}-{plan['dispatch']['attempt']} {plan['source']['sha']} PR"
@@ -80,5 +72,7 @@ jobs:
                       or current['actor']['id'] != 367684286 or current['head_branch'] != 'ci-test'
                       or current['path'] != plan['worker']['path'] or current['head_sha'] != plan['worker']['sha']):
                   raise RuntimeError('unexpected run')
+              if current['status'] == 'completed':
+                  raise RuntimeError('already completed')
               subprocess.run(['gh', 'api', '--silent', '--method', 'POST', path + '/cancel'], check=True)
               print(f"CANCEL {worker} {run}", flush=True)
