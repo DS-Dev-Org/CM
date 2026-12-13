@@ -1,4 +1,5 @@
 """按固定套件运行本次检出的 Host 检查。可复用的只有同一 PR 的执行证据。"""
+from contextlib import contextmanager
 import argparse
 import ast
 import hashlib
@@ -6,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
+import tempfile
 import sys
 import time
 import traceback
@@ -147,6 +150,23 @@ def execute(cases, current, history, force, invoke):
     return results
 
 
+@contextmanager
+def executable(binary, expected, windows):
+    # Cargo 的 Windows 发布路径可能仍与 deps 共享文件。按打包方式从独立副本启动，
+    # 保持 Cargo 的输出和已经恢复的单链接程序原样。
+    links = binary.stat().st_nlink
+    if not windows or links == 1:
+        yield binary
+        return
+    with tempfile.TemporaryDirectory(prefix="cm-host-", dir=binary.parent) as tmp:
+        copy = Path(tmp) / binary.name
+        shutil.copyfile(binary, copy)
+        if copy.stat().st_nlink != 1 or file_hash(copy) != expected:
+            raise ValueError("Windows 执行副本与程序清单不一致")
+        print(f"Host links={links}, running verified copy sha256={expected}", flush=True)
+        yield copy
+
+
 def run_case(case, cm, target, fixtures):
     if case == "cli":
         subprocess.run([sys.executable, "-X", "utf8", "-I", str(TESTS / "host_smoke.py"),
@@ -194,8 +214,9 @@ def main():
             force.update(names)
     programs = json.loads((ROOT / "target/ci-programs.json").read_text(encoding="utf-8"))
     ctx = context(args.target, programs, args.fixtures)
-    results = execute(cases, lambda case: inputs(case, ctx), history, force,
-                      lambda case: run_case(case, args.cm.resolve(), args.target, args.fixtures))
+    with executable(args.cm.resolve(), ctx["binaries"]["host"], os.name == "nt") as cm:
+        results = execute(cases, lambda case: inputs(case, ctx), history, force,
+                          lambda case: run_case(case, cm, args.target, args.fixtures))
     output.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
     return int(any(v["status"] != "passed" for v in results.values()))
 

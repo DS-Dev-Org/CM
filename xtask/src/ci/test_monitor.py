@@ -11,7 +11,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from monitor import CONTROL, CM, collect, supervise, sweep, verify_quick_jobs
 from proof import artifact, check_upload, decode
-from review import decision, digest, infrastructure, retry_allowed, validate_report
+from review import decision, digest, infrastructure, matches, retry_allowed, validate_report
 
 actor = 77
 repo = CM + "-build-linux-x64"
@@ -161,6 +161,11 @@ def evidence():
                   suites=dict(cli=dict(action="executed",fingerprint=digest(record),inputs=record,status="passed")),
                   compile_counts=dict(host=1),steps={s:dict(status="passed",seconds=1.5) for s in plan["stages"]})
     current = run(40,103)
+    manual = dict(plan,purpose="manual",source=dict(source,pr=None))
+    dispatched = dict(current,display_title=current["display_title"][:-2])
+    assert matches(manual,dispatched,actor)
+    assert not matches(plan,dispatched,actor) and not matches(manual,current,actor)
+    assert not matches(manual,dispatched,actor+1)
     validate_report(plan,current,report)
     for key, value in (("attempt",2),("worker",{}),("suites",{}),("tests","failed"),("compile_counts",{})):
         reject(lambda:validate_report(plan,current,{**report,key:value}))

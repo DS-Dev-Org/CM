@@ -38,10 +38,14 @@ def binding(run, repository, actor):
 
 def matches(plan, run, actor):
     worker, source, dispatch = (plan[k] for k in ("worker", "source", "dispatch"))
-    return (plan["purpose"] == "pr" and plan["pipeline"] == "standard"
-            and worker["branch"] == "ci-test" and worker["sha"] == run["head_sha"]
-            and binding(run, worker["repository"], actor)
-            == (source["pr"], dispatch["run_id"], dispatch["attempt"], source["sha"]))
+    if worker["branch"] != "ci-test" or worker["sha"] != run["head_sha"]:
+        return False
+    if plan["purpose"] == "pr":
+        return (plan["pipeline"] == "standard" and binding(run, worker["repository"], actor)
+                == (source["pr"], dispatch["run_id"], dispatch["attempt"], source["sha"]))
+    title = f"CM test {plan['platform']} {dispatch['run_id']}-{dispatch['attempt']} {source['sha']} PR"
+    return (plan["purpose"] in ("manual", "compare", "mbx-upgrade") and source["pr"] is None
+            and worker_identity(run, worker["repository"], actor) and run["display_title"] == title)
 
 
 def cancel_target(run, repository, actor, number, control, attempt, include_older=False):

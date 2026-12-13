@@ -106,6 +106,22 @@ with tempfile.TemporaryDirectory() as tmp:
     directory = Path(tmp)
     for filename in ("host_smoke.py", "model_io.py", "extensions.py"):
         shutil.copyfile(driver["TESTS"] / filename, directory / filename)
+    binary = directory / "cm.exe"
+    binary.write_bytes(b"program")
+    expected = driver["file_hash"](binary)
+    launch = driver["executable"]
+    with launch(binary, expected, True) as original:
+        assert original == binary
+    os.link(binary, directory / "cargo-deps.exe")
+    with contextlib.redirect_stdout(io.StringIO()), launch(binary, expected, True) as copy:
+        assert not binary.samefile(copy) and copy.read_bytes() == b"program"
+        assert copy.stat().st_nlink == 1 and binary.stat().st_nlink == 2
+    assert not copy.exists()
+    try:
+        with launch(binary, "0" * 64, True):
+            raise AssertionError("接受了不同的程序")
+    except ValueError:
+        pass
     # 隔离故障注入输出，真实 smoke 日志只显示本次 Host 的结果。
     with contextlib.redirect_stdout(io.StringIO()):
         exercise(directory)
