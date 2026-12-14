@@ -41,6 +41,24 @@ pub const MODULES: &[Module] = &[
         timing: Timing::Immediate,
     },
     Module {
+        id: "mcp",
+        description: "MCP 连接",
+        operations: &[],
+        timing: Timing::Restart,
+    },
+    Module {
+        id: "login",
+        description: "登录",
+        operations: &[],
+        timing: Timing::Restart,
+    },
+    Module {
+        id: "sandbox",
+        description: "沙箱",
+        operations: &[],
+        timing: Timing::Restart,
+    },
+    Module {
         id: "updates",
         description: "更新检查",
         operations: &["disable"],

@@ -21,7 +21,7 @@ class Process(ct.Structure):
                 ("pid", w.DWORD), ("tid", w.DWORD)]
 
 
-def check(binary, expected):
+def check(binary, expected, args=("--no-daemon", "--no-alt-screen")):
     kernel = ct.WinDLL("kernel32", use_last_error=True)
     kernel.InitializeProcThreadAttributeList.argtypes = (w.LPVOID, w.DWORD, w.DWORD, w.LPVOID)
     kernel.UpdateProcThreadAttribute.argtypes = (w.LPVOID, w.DWORD, ct.c_size_t, w.LPVOID,
@@ -74,12 +74,14 @@ def check(binary, expected):
                                                 ct.sizeof(console), None, None):
             raise ct.WinError(ct.get_last_error())
         command = ct.create_unicode_buffer(subprocess.list2cmdline(
-            [binary, "--no-daemon", "--no-alt-screen"]))
+            [binary, *args]))
         if not kernel.CreateProcessW(binary, command, None, None, False, 0x80000, None,
                                      None, ct.byref(startup), ct.byref(child)):
             raise ct.WinError(ct.get_last_error())
         deadline = time.monotonic() + 45
         while not seen.wait(.1):
+            if kernel.WaitForSingleObject(child.process, 0) == 0 and seen.wait(1):
+                break
             if time.monotonic() > deadline or kernel.WaitForSingleObject(child.process, 0) == 0:
                 raise AssertionError(f"未看到 {expected!r}，最后一屏 {display()[-1400:]}")
     finally:
@@ -102,4 +104,4 @@ def check(binary, expected):
 
 
 if __name__ == "__main__":
-    check(*sys.argv[1:])
+    check(sys.argv[1], sys.argv[2], [*sys.argv[3:], "--no-daemon", "--no-alt-screen"])

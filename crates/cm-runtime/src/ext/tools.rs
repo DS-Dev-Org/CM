@@ -120,7 +120,11 @@ impl Call {
         let mut value = self.result;
         for b in self.entered.into_iter().rev() {
             let msg = json!({"phase":"after","tool":b.resource(),"arguments":self.arguments,"result":value.as_ref().unwrap_or(&original)});
-            match self.turn.invoke(&b, msg).await? {
+            let action = self.turn.invoke(&b, msg).await;
+            if self.turn.disabled(&b.owner) {
+                continue;
+            }
+            match action? {
                 Action::Continue => {}
                 Action::Replace { result } => value = Some(result),
                 Action::Cancel { reason } => {
@@ -155,7 +159,11 @@ impl Hub {
         };
         for b in ext.at("tool.wrap", name) {
             let msg = json!({"phase":"before","tool":name,"arguments":call.arguments});
-            match call.turn.invoke(b, msg).await? {
+            let action = call.turn.invoke(b, msg).await;
+            if call.turn.disabled(&b.owner) {
+                continue;
+            }
+            match action? {
                 Action::Continue => {}
                 Action::Rewrite { arguments } => call.arguments = arguments,
                 Action::Replace { result } => {

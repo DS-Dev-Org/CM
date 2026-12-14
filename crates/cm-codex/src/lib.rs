@@ -28,6 +28,12 @@ pub fn configure_cli(command: clap::Command) -> clap::Command {
     commands::decorate(command)
         .name(binary_name())
         .bin_name(binary_name())
+        .arg(
+            clap::Arg::new("cm_safe_mode")
+                .long("safe-mode")
+                .help("Start without any mods. Use as the first argument.")
+                .action(clap::ArgAction::SetTrue),
+        )
         .version(version)
         .long_version(version)
         .override_usage("cm [OPTIONS] [PROMPT]\n       cm [OPTIONS] <COMMAND> [ARGS]")

@@ -1070,7 +1070,7 @@ pub async fn run(
                     "Host, configuration or resolved plan differs",
                 ));
             }
-            transaction.commit_checked(options, |current| {
+            transaction.commit_mod(options, |current| {
                 cache.revalidate()?;
                 host_pin.revalidate()?;
                 if let Some(pin) = &plan_pin {

@@ -16,8 +16,6 @@ pub(crate) mod dl;
 pub(crate) use crate::fs::Information;
 use crate::fs::entries;
 pub(crate) use crate::fs::information;
-#[cfg(windows)]
-pub(crate) use crate::fs::open_lock;
 pub(crate) use crate::fs::{
     Handle, Identity, Pin as InputPin, hash, identity, open_at, open_directory, read_input,
     try_lock,
@@ -40,25 +38,37 @@ pub(crate) use dl::{CPU, TARGET};
 pub(crate) struct Inventory {
     pub packages: BTreeMap<String, Identity>,
     root: Option<Identity>,
+    dev: Option<Identity>,
 }
 
 pub(crate) fn inventory(home: &Path) -> Result<Inventory, String> {
     if !home.is_absolute() {
         return Err("CM profile must be absolute".into());
     }
-    let root = home.join("mods");
+    let mut packages = BTreeMap::new();
+    let root = inventory_dir(home, "mods", &mut packages)?;
+    let dev = inventory_dir(home, "dev", &mut packages)?;
+    Ok(Inventory {
+        packages,
+        root,
+        dev,
+    })
+}
+
+fn inventory_dir(
+    home: &Path,
+    subdir: &str,
+    packages: &mut BTreeMap<String, Identity>,
+) -> Result<Option<Identity>, String> {
+    let root = home.join(subdir);
     match fs::symlink_metadata(&root) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Inventory {
-                packages: BTreeMap::new(),
-                root: None,
-            });
+            return Ok(None);
         }
         Err(e) => return Err(e.to_string()),
         Ok(_) => {}
     }
     let directory = open_directory(&root)?;
-    let mut packages = BTreeMap::new();
     for entry in entries(&directory)? {
         let name = entry?
             .into_string()
@@ -71,12 +81,9 @@ pub(crate) fn inventory(home: &Path) -> Result<Inventory, String> {
         if !name.ends_with(".cmod") || !metadata.regular || metadata.links != 1 {
             return Err(".cmod must be a regular file with one link".into());
         }
-        packages.insert(name, metadata.identity);
+        packages.insert(format!("{subdir}/{name}"), metadata.identity);
     }
-    Ok(Inventory {
-        packages,
-        root: Some(identity(&directory)?),
-    })
+    Ok(Some(identity(&directory)?))
 }
 
 pub(crate) fn payload_path(package: &Path, relative: &str) -> Result<PathBuf, String> {

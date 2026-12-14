@@ -42,6 +42,9 @@
 | `tools` | 工具 | disable, replace, wrap | 立即 |
 | `tool.schedule` | 工具调度 | replace | 立即 |
 | `model.request` | 发给模型的请求（系统指令、模型与推理参数） | wrap | 立即 |
+| `mcp` | MCP 连接 |  | 下次启动 |
+| `login` | 登录 |  | 下次启动 |
+| `sandbox` | 沙箱 |  | 下次启动 |
 | `updates` | 更新检查 | disable | 下次启动 |
 | `banner` | 启动提示 | disable | 下次启动 |
 | `telemetry` | 遥测 | disable | 下次启动 |

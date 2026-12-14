@@ -6,15 +6,12 @@
 //! Owned file state is separate from the ABI's process-local scope values.
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-#[cfg(not(windows))]
-use std::ffi::CString;
+mod checkpoint;
+mod gc;
+pub(crate) use gc::{after_switch, before_switch, retain_previous};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
-#[cfg(not(windows))]
-use std::os::fd::{AsRawFd, FromRawFd};
-#[cfg(not(windows))]
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -143,13 +140,11 @@ pub(crate) struct View {
     tree: String,
     owners: BTreeMap<String, Owner>,
     cleanups: BTreeMap<String, Cleanup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<gc::Point>,
 }
 
 impl View {
-    pub(crate) fn contains_owner(&self, id: &str) -> bool {
-        self.owners.contains_key(id)
-    }
-
     pub(crate) fn validate(&self) -> Result<()> {
         if self.schema_version != 1
             || self.domain != "cm.file-state.v1"
@@ -157,6 +152,7 @@ impl View {
             || !loader::digest(&self.tree)
             || self.owners.len() > 4096
             || self.cleanups.len() > 4096
+            || !gc::valid(&self.history)
             || self
                 .owners
                 .iter()
@@ -322,38 +318,9 @@ impl Store {
                 "refusing to adopt an unmarked state namespace",
             ));
         }
-        #[cfg(not(windows))]
-        let lease = {
-            let fd = unsafe {
-                libc::openat(
-                    root.file.as_raw_fd(),
-                    c".lease".as_ptr(),
-                    libc::O_RDWR
-                        | libc::O_NONBLOCK
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC
-                        | if initialize { libc::O_CREAT } else { 0 },
-                    0o600,
-                )
-            };
-            if fd < 0 {
-                return Err(failure("state_ownership", "unsafe state lease"));
-            }
-            let lease = unsafe { File::from_raw_fd(fd) };
-            let metadata = lease.metadata().map_err(io)?;
-            if !metadata.is_file()
-                || metadata.nlink() != 1
-                || metadata.uid() != unsafe { libc::geteuid() }
-                || metadata.mode() & 0o7077 != 0
-            {
-                return Err(failure("state_ownership", "unsafe state lease"));
-            }
-            lease
-        };
-        #[cfg(windows)]
         let lease =
-            loader::open_lock(&root.file, OsStr::new(".lease"), initialize).map_err(|error| {
-                if error.raw_os_error() == Some(32) {
+            crate::fs::open_lock(&root.file, OsStr::new(".lease"), initialize).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::WouldBlock || e.raw_os_error() == Some(32) {
                     failure("state_busy", "state lease is in use")
                 } else {
                     failure("state_ownership", "unsafe state lease")
@@ -433,10 +400,7 @@ impl Store {
         self.identity
             .revalidate_metadata()
             .map_err(|_| failure("input_drift", "state home identity changed"))?;
-        #[cfg(not(windows))]
-        let current = regular(&self.root, ".lease")?;
-        #[cfg(windows)]
-        let current = loader::open_lock(&self.root.file, OsStr::new(".lease"), false)
+        let current = crate::fs::open_lock(&self.root.file, OsStr::new(".lease"), false)
             .map_err(|_| failure("input_drift", "state lease changed"))?;
         let identity = |file: &File| loader::identity(file).map_err(|e| failure("input_drift", &e));
         if identity(&self.lease)? != identity(&current)? {
@@ -478,9 +442,21 @@ fn read_marker(parent: &Directory, name: &str, limit: u64) -> Result<(Vec<u8>, P
 pub(crate) struct Guard {
     store: Store,
     pins: Vec<Pin>,
+    writers: Vec<File>,
 }
 
 impl Guard {
+    fn lock_owner(&mut self, id: &str) -> Result<()> {
+        let lock_name = format!(".writer-{}", loader::hash(id.as_bytes()));
+        let writer = crate::fs::open_lock(&self.store.root.file, OsStr::new(&lock_name), true)
+            .map_err(|_| failure("state_ownership", "unsafe mod writer lease").owner(id, None))?;
+        crate::fs::try_lock(&writer, true).map_err(|_| {
+            failure("state_busy", "another CM process owns this mod's state").owner(id, None)
+        })?;
+        self.writers.push(writer);
+
+        Ok(())
+    }
     pub(crate) fn state_dir(&self, view: &View, id: &str) -> Result<Option<PathBuf>> {
         let Some(owner) = view.owners.get(id) else {
             return Ok(None);
@@ -528,7 +504,11 @@ impl UpgradeState {
             .transpose()?
             .unwrap_or_default();
         let result = Self {
-            guard: Guard { store, pins },
+            guard: Guard {
+                store,
+                pins,
+                writers: Vec::new(),
+            },
             view: view.cloned(),
         };
         result.revalidate()?;
@@ -596,7 +576,6 @@ impl UpgradeState {
             target.revalidate()?;
             fault(1)?;
             let tree = random_id()?;
-            #[cfg(windows)]
             drop(stage);
             if !target
                 .store
@@ -631,28 +610,14 @@ fn unlink(parent: &Directory, name: &str, directory: bool) -> Result<()> {
     parent
         .check()
         .map_err(|_| failure("input_drift", "unlink parent changed"))?;
-    #[cfg(windows)]
-    {
-        let file = loader::open_at(&parent.file, OsStr::new(name), directory)
-            .map_err(|_| failure("state_ownership", "unsafe unlink target"))?;
-        file.check_private()
-            .map_err(|_| failure("state_ownership", "unlink target is not private"))?;
-        let expected = loader::identity(&file).map_err(|e| profile::failure(&e))?;
-        drop(file);
-        parent
-            .remove(OsStr::new(name), expected, directory)
-            .map_err(|e| profile::failure(&e))
-    }
-    #[cfg(not(windows))]
-    {
-        let name =
-            CString::new(name).map_err(|_| failure("state_ownership", "invalid unlink name"))?;
-        let flags = if directory { libc::AT_REMOVEDIR } else { 0 };
-        if unsafe { libc::unlinkat(parent.file.as_raw_fd(), name.as_ptr(), flags) } != 0 {
-            return Err(io(std::io::Error::last_os_error()));
-        }
-        parent.file.sync_all().map_err(io)
-    }
+    let name = OsStr::new(name);
+    let file = crate::fs::open_at(&parent.file, name, directory)
+        .map_err(|e| failure("state_ownership", &e))?;
+    let expected = crate::fs::identity(&file).map_err(|e| profile::failure(&e))?;
+    drop(file);
+    parent
+        .remove_entry(name, expected, directory, false)
+        .map_err(|e| profile::failure(&e))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -670,6 +635,7 @@ struct Record {
 #[derive(Default)]
 struct Capture {
     entries: BTreeMap<String, Record>,
+    files: checkpoint::Files,
     pins: Vec<Pin>,
 }
 
@@ -705,35 +671,18 @@ fn copy_file(
     budget: &mut Budget,
     capture: &mut Capture,
 ) -> Result<()> {
-    let mut input = regular(source, name)?;
+    let mut input = capture.files.open(source, name, relative)?;
     let before = file_metadata(&input)?;
     if before.len() > MAX_BYTES.saturating_sub(budget.bytes) {
         return Err(failure("state_budget", "state owner exceeds 1 GiB"));
     }
-    #[cfg(not(windows))]
-    let mut output = if let Some(destination) = destination {
-        let name =
-            CString::new(name).map_err(|_| failure("state_ownership", "invalid copy name"))?;
-        let fd = unsafe {
-            libc::openat(
-                destination.file.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600,
-            )
-        };
-        if fd < 0 {
-            return Err(io(std::io::Error::last_os_error()));
-        }
-        Some(unsafe { File::from_raw_fd(fd) })
+    let mut output = if let Some(dest) = destination {
+        capture
+            .files
+            .output(&input, dest, name, relative, before.len())?
     } else {
         None
     };
-    #[cfg(windows)]
-    let mut output = destination
-        .map(|destination| destination.create_output(name))
-        .transpose()
-        .map_err(|e| profile::failure(&e))?;
     let mut digest = Sha256::new();
     let mut bytes = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
@@ -756,17 +705,7 @@ fn copy_file(
         return Err(failure("input_drift", "state file changed while copying"));
     }
     if let Some(output) = &output {
-        #[cfg(not(windows))]
-        {
-            if unsafe { libc::fchmod(output.as_raw_fd(), before.record_mode()) } != 0 {
-                return Err(io(std::io::Error::last_os_error()));
-            }
-            output.sync_all().map_err(io)?;
-        }
-        #[cfg(windows)]
-        output
-            .copy_metadata(&input)
-            .map_err(|e| profile::failure(&e))?;
+        crate::fs::copy_metadata(output, &input).map_err(|e| profile::failure(&e))?;
     }
     budget.bytes += bytes;
     record(
@@ -832,17 +771,7 @@ fn walk(
         ));
     }
     if let Some(destination) = destination {
-        #[cfg(not(windows))]
-        {
-            if unsafe { libc::fchmod(destination.file.as_raw_fd(), before.record_mode()) } != 0 {
-                return Err(io(std::io::Error::last_os_error()));
-            }
-            destination.file.sync_all().map_err(io)?;
-        }
-        #[cfg(windows)]
-        destination
-            .file
-            .copy_metadata(&source.file)
+        crate::fs::copy_metadata(&destination.file, &source.file)
             .map_err(|e| profile::failure(&e))?;
     }
     capture
@@ -928,31 +857,31 @@ fn capture_owner(
         ] {
             let old = Directory::open(&state_path(&root.path, &relative))
                 .map_err(|_| failure("state_ownership", "unsafe state header"))?;
-            #[cfg(not(windows))]
-            {
-                let mode = old.file.metadata().map_err(io)?.mode() & 0o777;
-                if unsafe { libc::fchmod(new.file.as_raw_fd(), mode) } != 0 {
-                    return Err(io(std::io::Error::last_os_error()));
-                }
-                new.file.sync_all().map_err(io)?;
-            }
-            #[cfg(windows)]
-            new.file
-                .copy_metadata(&old.file)
-                .map_err(|e| profile::failure(&e))?;
+            crate::fs::copy_metadata(&new.file, &old.file).map_err(|e| profile::failure(&e))?;
         }
     }
     Ok(())
 }
 
 fn capture_tree(root: &Directory, owners: &BTreeMap<String, Owner>) -> Result<Capture> {
+    capture_with(root, owners, checkpoint::Files::default())
+}
+
+fn capture_with(
+    root: &Directory,
+    owners: &BTreeMap<String, Owner>,
+    files: checkpoint::Files,
+) -> Result<Capture> {
     if names(root)? != owners.keys().cloned().collect() {
         return Err(failure(
             "state_ownership",
             "working tree contains unowned entries",
         ));
     }
-    let mut capture = Capture::default();
+    let mut capture = Capture {
+        files,
+        ..Default::default()
+    };
     for (id, owner) in owners {
         capture_owner(root, None, id, owner, &mut capture)?;
     }
@@ -982,12 +911,14 @@ fn new_view(store: &Store) -> Result<View> {
         tree: random_id()?,
         owners: BTreeMap::new(),
         cleanups: BTreeMap::new(),
+        history: Vec::new(),
     })
 }
 
 fn guard(home: &Path, exclusive: bool) -> Result<Guard> {
     Ok(Guard {
         store: Store::open(home, exclusive)?,
+        writers: Vec::new(),
         pins: Vec::new(),
     })
 }
@@ -1141,7 +1072,6 @@ pub(crate) fn reconcile(
             }
             held.revalidate()?;
             let id = random_id()?;
-            #[cfg(windows)]
             drop(stage);
             if !held
                 .store
@@ -1186,6 +1116,10 @@ pub(crate) fn acquire_runtime(
         }
         return Ok(None);
     };
+    if !selected.iter().any(|id| contracts.contains_key(id)) {
+        snapshot.revalidate()?;
+        return Ok(None);
+    }
     let mut held = guard(home, false)?;
     let current = profile::snapshot_for(home, false)?
         .ok_or_else(|| failure("state_ownership", "managed profile disappeared"))?;
@@ -1220,6 +1154,7 @@ pub(crate) fn acquire_runtime(
                 ));
             }
             let owned = owner_directory(&tree, id, owner)?;
+            held.lock_owner(id)?;
             // Mutable payloads are deliberately not pinned across a business session.
             held.pins.push(Pin::from_metadata(
                 owned.path,
@@ -1289,11 +1224,6 @@ fn checkpoint(mut transaction: Transaction, options: &Options) -> Result<Value> 
     exclusive(&mut transaction)?;
     let current = profile::snapshot_for(&transaction.root.path, false)?
         .ok_or_else(|| failure("state_checkpoint", "no committed managed profile"))?;
-    let view = current
-        .generation
-        .state
-        .as_ref()
-        .ok_or_else(|| failure("state_checkpoint", "no managed file state to checkpoint"))?;
     let prepared = crate::runtime_plan::prepare_managed(
         &transaction.root.path,
         options,
@@ -1304,9 +1234,75 @@ fn checkpoint(mut transaction: Transaction, options: &Options) -> Result<Value> 
         )?,
     )?;
     prepared.revalidate()?;
-    let held = transaction.state_guard.as_mut().expect("checkpoint guard");
+    let held = transaction.state_guard.as_ref().expect("checkpoint guard");
+    let id = save_checkpoint(held, &current, || prepared.revalidate())?;
+    gc::collect(
+        &transaction,
+        current.generation.state.as_ref().expect("verified state"),
+        Some(&id),
+    )?;
+    transaction.revalidate()?;
+    let view = current.generation.state.as_ref().expect("verified state");
+    Ok(
+        json!({"schema_version":1, "checkpoint":id, "generation":current.generation_id,
+        "complete":true, "owners":view.owners.keys().collect::<Vec<_>>(),
+        "active_changed":false,"already_native_executed":false}),
+    )
+}
+
+fn save_checkpoint(
+    held: &Guard,
+    current: &Snapshot,
+    check: impl Fn() -> Result<()>,
+) -> Result<String> {
+    let view = current
+        .generation
+        .state
+        .as_ref()
+        .ok_or_else(|| failure("state_checkpoint", "no managed file state to checkpoint"))?;
     let source = held.store.tree(view)?;
     let expected = capture_tree(&source, &view.owners)?;
+    let checkpoint = Checkpoint {
+        schema_version: 1,
+        domain: "cm.state-checkpoint.v1".into(),
+        home_id: held.store.home_id.clone(),
+        host: current.host.clone(),
+        generation: current.generation_id.clone(),
+        config_sha256: current.generation.config_sha256.clone(),
+        owners: view.owners.clone(),
+        entries: expected.entries,
+    };
+    let bytes = profile::canonical(&checkpoint);
+    if bytes.len() as u64 > MAX_CHECKPOINT {
+        return Err(failure(
+            "state_budget",
+            "checkpoint manifest exceeds 16 MiB",
+        ));
+    }
+    let id = loader::hash(&bytes);
+    let matches = checkpoint::peers(&held.store, &checkpoint.entries, Some(&id))?;
+    if present(&held.store.checkpoints.path.join(&id))? {
+        let existing = open_child(&held.store.checkpoints, &id)?;
+        let (old, _) = read_marker(&existing, "checkpoint.json", MAX_CHECKPOINT)?;
+        if names(&existing)? != BTreeSet::from(["checkpoint.json".into(), "data".into()])
+            || old != bytes
+            || checkpoint::capture(&open_child(&existing, "data")?, &view.owners, matches)?.entries
+                != checkpoint.entries
+        {
+            return Err(failure(
+                "state_checkpoint",
+                "existing checkpoint content differs",
+            ));
+        }
+        for pin in expected.pins {
+            pin.revalidate_metadata()
+                .map_err(|e| failure("input_drift", &e))?
+        }
+        current.revalidate()?;
+        check()?;
+        held.revalidate()?;
+        return Ok(id);
+    }
     let temporary = profile::temporary("checkpoint");
     let stage = held
         .store
@@ -1319,32 +1315,16 @@ fn checkpoint(mut transaction: Transaction, options: &Options) -> Result<Value> 
             .child("data")
             .map_err(|_| failure("state_checkpoint", "cannot prepare checkpoint data"))?;
         let mut copied = Capture::default();
+        copied.files.matches = matches.clone();
         for (id, owner) in &view.owners {
             capture_owner(&source, Some(&data), id, owner, &mut copied)?;
         }
-        if copied.entries != expected.entries
-            || capture_tree(&data, &view.owners)?.entries != expected.entries
+        if copied.entries != checkpoint.entries
+            || checkpoint::capture(&data, &view.owners, matches)?.entries != checkpoint.entries
         {
             return Err(failure(
                 "state_checkpoint",
                 "checkpoint copy differs from source",
-            ));
-        }
-        let checkpoint = Checkpoint {
-            schema_version: 1,
-            domain: "cm.state-checkpoint.v1".into(),
-            home_id: held.store.home_id.clone(),
-            host: transaction.host.clone(),
-            generation: current.generation_id.clone(),
-            config_sha256: current.generation.config_sha256.clone(),
-            owners: view.owners.clone(),
-            entries: copied.entries,
-        };
-        let bytes = profile::canonical(&checkpoint);
-        if bytes.len() as u64 > MAX_CHECKPOINT {
-            return Err(failure(
-                "state_budget",
-                "checkpoint manifest exceeds 16 MiB",
             ));
         }
         stage
@@ -1361,12 +1341,9 @@ fn checkpoint(mut transaction: Transaction, options: &Options) -> Result<Value> 
                 .map_err(|error| failure("input_drift", &error))?;
         }
         current.revalidate()?;
-        prepared.revalidate()?;
+        check()?;
         held.revalidate()?;
-        let id = loader::hash(&bytes);
-        #[cfg(windows)]
         drop(data);
-        #[cfg(windows)]
         drop(stage);
         if !held
             .store
@@ -1374,32 +1351,16 @@ fn checkpoint(mut transaction: Transaction, options: &Options) -> Result<Value> 
             .publish(&temporary, &id)
             .map_err(|_| failure("state_checkpoint", "cannot publish checkpoint"))?
         {
-            let existing = open_child(&held.store.checkpoints, &id)?;
-            let (old, _) = read_marker(&existing, "checkpoint.json", MAX_CHECKPOINT)
-                .map_err(|_| failure("state_checkpoint", "unsafe existing checkpoint"))?;
-            if names(&existing)? != BTreeSet::from(["checkpoint.json".into(), "data".into()])
-                || old != bytes
-                || capture_tree(&open_child(&existing, "data")?, &view.owners)?.entries
-                    != checkpoint.entries
-            {
-                return Err(failure(
-                    "state_checkpoint",
-                    "existing checkpoint content differs",
-                ));
-            }
-            profile::discard(&held.store.checkpoints, &temporary, stage_identity)
-                .map_err(|_| failure("state_checkpoint", "cannot discard duplicate checkpoint"))?;
+            return Err(failure(
+                "state_checkpoint",
+                "concurrent checkpoint publication",
+            ));
         }
-        Ok(
-            json!({"schema_version":1, "checkpoint":id, "generation":current.generation_id,
-            "complete":true, "owners":view.owners.keys().collect::<Vec<_>>(),
-            "active_changed":false, "already_native_executed":false}),
-        )
+        Ok(id)
     })();
     if result.is_err() {
-        let _ = profile::discard(&held.store.checkpoints, &temporary, stage_identity);
+        let _ = checkpoint::discard(&held.store.checkpoints, &temporary, stage_identity);
     }
-    transaction.revalidate()?;
     result
 }
 
@@ -1451,7 +1412,8 @@ fn restore(
         ));
     }
     let data = open_child(&checkpoint_dir, "data")?;
-    let captured = capture_tree(&data, &checkpoint.owners)?;
+    let matches = checkpoint::peers(&held.store, &checkpoint.entries, Some(id))?;
+    let captured = checkpoint::capture(&data, &checkpoint.owners, matches.clone())?;
     if captured.entries != checkpoint.entries {
         return Err(failure(
             "state_checkpoint",
@@ -1500,6 +1462,12 @@ fn restore(
                     .ok_or_else(|| failure("state_checkpoint", "missing retained owner tree"))?
             };
             let mut copied = Capture::default();
+            if checkpoint.owners.contains_key(id) {
+                copied.files = checkpoint::Files {
+                    reading: true,
+                    matches: matches.clone(),
+                };
+            }
             capture_owner(source, Some(&stage), id, owner, &mut copied)?;
             pins.extend(copied.pins);
         }
@@ -1523,7 +1491,6 @@ fn restore(
             .map_err(|_| failure("input_drift", "checkpoint manifest replaced"))?;
         fault(1)?;
         let tree = random_id()?;
-        #[cfg(windows)]
         drop(stage);
         if !held
             .store
@@ -1560,9 +1527,23 @@ fn rollback(
 ) -> Result<Value> {
     let (target, pin) = read_generation(&transaction, generation)?;
     exclusive(&mut transaction)?;
+    let retained = transaction
+        .next
+        .state
+        .as_ref()
+        .and_then(|v| v.history.iter().find(|p| p.generation == generation))
+        .map(|p| p.checkpoint.clone());
+    let checkpoint = checkpoint.or(retained.as_deref());
     if let Some(checkpoint) = checkpoint {
+        gc::save_previous(&mut transaction)?;
         restore(&mut transaction, &target, generation, checkpoint)?;
+    } else if target.state.as_ref().is_some_and(|v| !v.owners.is_empty()) {
+        return Err(failure(
+            "state_checkpoint",
+            "no retained checkpoint for that generation",
+        ));
     }
+    transaction.next.installation_order = target.installation_order;
     transaction.next.installed = target.installed;
     transaction.next.enabled = target.enabled;
     transaction.next.provenance = target.provenance;
@@ -1592,16 +1573,11 @@ fn remove_tree(parent: &Directory, name: &str) -> Result<()> {
     directory
         .check()
         .map_err(|_| failure("input_drift", "cleanup directory replaced"))?;
-    #[cfg(windows)]
-    {
-        let expected = loader::identity(&directory.file).map_err(|e| profile::failure(&e))?;
-        drop(directory);
-        parent
-            .remove(OsStr::new(name), expected, true)
-            .map_err(|e| profile::failure(&e))
-    }
-    #[cfg(not(windows))]
-    unlink(parent, name, true)
+    let expected = loader::identity(&directory.file).map_err(|e| profile::failure(&e))?;
+    drop(directory);
+    parent
+        .remove_entry(OsStr::new(name), expected, true, false)
+        .map_err(|e| profile::failure(&e))
 }
 
 fn cleanup(tree: &Directory, id: &str, owner: &Owner) -> Result<()> {
@@ -1683,7 +1659,7 @@ fn clean(
         return Ok(
             json!({"schema_version":1,"committed":true, "cleanup_operation":operation.operation,
             "cleanup_pending":result.is_err(), "current_working_state_removed":result.is_ok(),
-            "checkpoints_preserved":true, "historical_working_trees_preserved":true,
+            "checkpoints_preserved":true, "history_limit":gc::KEEP,
             "retry":true, "restart_required":true, "already_native_executed":false}),
         );
     };
@@ -1722,7 +1698,6 @@ fn clean(
         }
         held.revalidate()?;
         let tree = random_id()?;
-        #[cfg(windows)]
         drop(stage);
         if !held
             .store
@@ -1756,8 +1731,53 @@ fn clean(
     receipt["cleanup_pending"] = json!(result.is_err());
     receipt["current_working_state_removed"] = json!(result.is_ok());
     receipt["checkpoints_preserved"] = json!(true);
-    receipt["historical_working_trees_preserved"] = json!(true);
+    receipt["history_limit"] = json!(gc::KEEP);
     Ok(receipt)
+}
+
+/// 通过现有私有目录句柄发布一个普通状态文件。调用方持有该 owner 的写租约。
+pub(crate) fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    if !component(name) || name.contains(['/', '\\']) || bytes.len() as u64 > MAX_BYTES {
+        return Err(failure("state_ownership", "invalid state file"));
+    }
+    let dir = Directory::open(directory).map_err(|e| failure("state_ownership", &e))?;
+    let old = if present(&directory.join(name))? {
+        Some(crate::fs::identity(&regular(&dir, name)?).map_err(|e| profile::failure(&e))?)
+    } else {
+        None
+    };
+    let staging = profile::temporary("state-write");
+    let mut staged = crate::fs::StagedFile::write(&dir.file, &staging, bytes)
+        .map_err(|e| profile::failure(&e))?;
+    dir.check().map_err(|e| profile::failure(&e))?;
+    if !staged
+        .publish(name, old)
+        .map_err(|e| profile::failure(&e))?
+    {
+        return Err(failure(
+            "input_drift",
+            "state file appeared during publication",
+        ));
+    }
+    dir.sync().map_err(|e| failure("committed_durability", &e))
+}
+
+/// 在没有活动实例时原子写入已分配的状态文件，沿用管理操作的独占租约。
+pub fn write(home: &Path, id: &str, name: &str, bytes: &[u8]) -> Result<()> {
+    let held = guard(home, true)?;
+    let current = profile::snapshot_for(home, false)?
+        .ok_or_else(|| failure("state_ownership", "missing managed generation"))?;
+    let view = current
+        .generation
+        .state
+        .as_ref()
+        .ok_or_else(|| failure("state_ownership", "missing state view"))?;
+    let path = held
+        .state_dir(view, id)?
+        .ok_or_else(|| failure("state_ownership", "unallocated owner"))?;
+    current.revalidate()?;
+    held.revalidate()?;
+    write_atomic(&path, name, bytes)
 }
 
 pub fn run(home: &Path, command: Command<'_>, options: &Options) -> Result<Value> {
@@ -1789,7 +1809,8 @@ pub fn run(home: &Path, command: Command<'_>, options: &Options) -> Result<Value
             &bytes,
             &home_directory,
             &namespace,
-            &regular(&namespace, ".lease")?,
+            &crate::fs::open_lock(&namespace.file, OsStr::new(".lease"), false)
+                .map_err(|_| failure("state_ownership", "unsafe state lease"))?,
         )?;
         if identity.home_id != view.home_id {
             return Err(failure(
@@ -1841,11 +1862,13 @@ fn fault(point: u8) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(windows))]
+    use std::ffi::CString;
     use std::io::{BufRead, BufReader};
     #[cfg(not(windows))]
     use std::os::unix::ffi::OsStrExt;
     #[cfg(not(windows))]
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+    use std::os::unix::fs::{DirBuilderExt, symlink};
     use std::process::{Command as Process, Stdio};
 
     struct Home(PathBuf);
@@ -2163,23 +2186,27 @@ mod tests {
         let view = fixture(&held.store);
         let tree = held.store.tree(&view).unwrap();
         let own = owner_directory(&tree, "example-tool", &owner(1)).unwrap();
-        let large = own.path.join("large");
-        #[cfg(not(windows))]
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&large)
-            .unwrap()
-            .set_len(MAX_BYTES + 1)
-            .unwrap();
-        #[cfg(windows)]
-        own.create_output("large")
-            .unwrap()
-            .set_len(MAX_BYTES + 1)
-            .unwrap();
-        assert!(capture_tree(&tree, &view.owners).is_err());
-        fs::remove_file(large).unwrap();
+        // 从同一 owner 已写入的累计值出发，精确覆盖等于上限与超出一个字节。
+        let mut budget = Budget {
+            entries: 0,
+            bytes: MAX_BYTES - b"example-tool".len() as u64,
+        };
+        copy_file(
+            &own,
+            None,
+            "value",
+            "value",
+            &mut budget,
+            &mut Capture::default(),
+        )
+        .unwrap();
+        assert_eq!(budget.bytes, MAX_BYTES);
+        budget.bytes = MAX_BYTES - b"example-tool".len() as u64 + 1;
+        let mut rejected = Capture::default();
+        let error =
+            copy_file(&own, None, "value", "value", &mut budget, &mut rejected).unwrap_err();
+        assert_eq!(error.code, "state_budget");
+        assert!(rejected.entries.is_empty());
         let capture = capture_tree(&tree, &view.owners).unwrap();
         let path = own.path.join("value");
         #[cfg(windows)]
@@ -2286,6 +2313,128 @@ mod tests {
             fs::read(root.path.join("other/notes/1/value")).unwrap(),
             b"other"
         );
+    }
+
+    #[test]
+    fn single_writer_is_scoped_to_owner_and_ends_with_lease() {
+        let home = Home::new();
+        let mut first = guard(&home.0, false).unwrap();
+        let mut second = guard(&home.0, false).unwrap();
+        first.lock_owner("notes").unwrap();
+        assert_eq!(second.lock_owner("notes").unwrap_err().code, "state_busy");
+        second.lock_owner("other").unwrap();
+        drop(first);
+        second.lock_owner("notes").unwrap();
+    }
+
+    #[test]
+    fn snapshot_links_never_share_active_bytes_or_accept_external_aliases() {
+        let home = Home::new();
+        let (tx, mut generation, _, first) = restore_fixture(&home);
+        let held = tx.state_guard.as_ref().unwrap();
+        let path = state_path(Path::new(""), "example-tool/notes/1/value");
+        generation.lock_sha256 = "d".repeat(64);
+        let snap = Snapshot::candidate(&home.0, tx.host.clone(), generation.clone()).unwrap();
+        FAULT.set(4);
+        let next = save_checkpoint(held, &snap, || Ok(())).unwrap();
+        FAULT.set(0);
+        assert_ne!(next, first);
+        assert_eq!(save_checkpoint(held, &snap, || Ok(())).unwrap(), next);
+        let a = held
+            .store
+            .checkpoints
+            .path
+            .join(first)
+            .join("data")
+            .join(&path);
+        let b = held
+            .store
+            .checkpoints
+            .path
+            .join(&next)
+            .join("data")
+            .join(&path);
+        let same = |p: &Path| {
+            let d = Directory::open(p.parent().unwrap()).unwrap();
+            crate::fs::identity(&crate::fs::snapshot_file(&d.file, OsStr::new("value")).unwrap())
+                .unwrap()
+        };
+        assert_eq!(same(&a), same(&b));
+        let active = held
+            .store
+            .tree(generation.state.as_ref().unwrap())
+            .unwrap()
+            .path
+            .join(&path);
+        assert_ne!(same(&a), same(&active));
+        fs::write(&active, b"updated").unwrap();
+        assert_eq!(fs::read(&b).unwrap(), b"example-tool");
+        let other = home.0.join("outside");
+        fs::hard_link(&b, &other).unwrap();
+        let cp = checkpoint::read(&held.store, &next).unwrap();
+        let data = Directory::open(&held.store.checkpoints.path.join(&next).join("data")).unwrap();
+        let peers = checkpoint::peers(&held.store, &cp.entries, Some(&next)).unwrap();
+        assert!(checkpoint::capture(&data, &cp.owners, peers).is_err());
+        fs::remove_file(other).unwrap();
+        drop(data);
+        let mut tx = tx;
+        restore(&mut tx, &generation, &snap.generation_id, &next).unwrap();
+        let restored = tx
+            .state_guard
+            .as_ref()
+            .unwrap()
+            .store
+            .tree(tx.next.state.as_ref().unwrap())
+            .unwrap()
+            .path
+            .join(&path);
+        assert_ne!(same(&restored), same(&b));
+        assert_eq!(fs::read(&restored).unwrap(), b"example-tool");
+    }
+
+    #[test]
+    fn retention_removes_only_superseded_unreferenced_snapshots_and_trees() {
+        let home = Home::new();
+        let (mut tx, mut generation, _, first) = restore_fixture(&home);
+        let mut history = Vec::new();
+        let mut old_tree = None;
+        for i in 0..gc::KEEP + 2 {
+            let view = generation.state.as_mut().unwrap();
+            let store = &tx.state_guard.as_ref().unwrap().store;
+            let prev = view.tree.clone();
+            let tree = store.tree(view).unwrap();
+            let newer = fixture(store);
+            if i == 0 {
+                old_tree = Some(tree.path.clone())
+            }
+            generation.lock_sha256 = loader::hash(&i.to_le_bytes());
+            let current =
+                Snapshot::candidate(&home.0, tx.host.clone(), generation.clone()).unwrap();
+            tx.generations
+                .create_file(&current.generation_id, &profile::canonical(&generation))
+                .unwrap();
+            tx.base = Some(current);
+            tx.next = generation.clone();
+            tx.next.state.as_mut().unwrap().tree = newer.tree;
+            tx.saved_checkpoint = None;
+            before_switch(&mut tx).unwrap();
+            retain_previous(&mut tx);
+            generation = tx.next.clone();
+            let current = generation.state.as_ref().unwrap();
+            assert_eq!(current.history.first().unwrap().tree, prev);
+            history.push(tx.saved_checkpoint.clone().unwrap());
+            after_switch(&tx).unwrap();
+            let store = &tx.state_guard.as_ref().unwrap().store;
+            let kept = names(&store.checkpoints).unwrap();
+            assert!(kept.len() <= gc::KEEP);
+            assert!(current.history.iter().all(|p| kept.contains(&p.checkpoint)));
+            assert!(store.tree(current).is_ok());
+        }
+        let store = &tx.state_guard.as_ref().unwrap().store;
+        assert!(!store.checkpoints.path.join(first).exists());
+        assert!(!store.checkpoints.path.join(&history[0]).exists());
+        assert!(!old_tree.unwrap().exists());
+        assert_eq!(names(&store.trees).unwrap().len(), gc::KEEP + 1);
     }
 
     fn restore_fixture(home: &Home) -> (Transaction, Generation, String, String) {

@@ -12,15 +12,17 @@ mod windows;
 
 #[cfg(not(windows))]
 pub(crate) use linux::{
-    Handle, adopt_private_directory, check_private_directory, discard, entries, entry_is_dir,
-    information, open_at, open_directory, private_metadata, private_regular, try_lock,
+    Handle, adopt_private_directory, check_private_directory, copy_metadata, discard, entries,
+    entry_is_dir, information, open_at, open_directory, open_lock, private_metadata,
+    private_regular, reflink, snapshot_file, try_lock,
 };
 #[cfg(not(windows))]
 pub(super) use linux::{discard_file, rename, write_file};
 #[cfg(windows)]
 pub(crate) use windows::{
-    Handle, adopt_private_directory, check_private_directory, discard, entries, entry_is_dir,
-    information, open_at, open_directory, open_lock, private_metadata, private_regular, try_lock,
+    Handle, adopt_private_directory, check_private_directory, copy_metadata, discard, entries,
+    entry_is_dir, information, open_at, open_directory, open_lock, private_metadata,
+    private_regular, reflink, snapshot_file, try_lock,
 };
 
 #[cfg(not(windows))]
@@ -91,6 +93,10 @@ pub(crate) struct PrivateMetadata {
 }
 
 impl PrivateMetadata {
+    pub(crate) fn links(&self) -> u64 {
+        self.information.links
+    }
+
     pub(crate) fn len(&self) -> u64 {
         self.information.size
     }

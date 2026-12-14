@@ -570,6 +570,23 @@ pub(crate) fn prepare_upgrade(
     )
 }
 
+pub(crate) fn prepare_latest(
+    home: &Path,
+    options: &crate::config::Options,
+) -> Result<PreparedPlan, LoadError> {
+    let executable = loader::current_executable()
+        .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
+    prepare_selection(
+        home,
+        &executable,
+        options,
+        crate::profile::snapshot_for(home, false)?,
+        &BTreeMap::new(),
+        None,
+        true,
+    )
+}
+
 pub(crate) fn prepare_startup(
     home: &Path,
     options: &crate::config::Options,
@@ -664,7 +681,7 @@ fn prepare_selection(
             .expect("unmanaged inventory")
             .packages
             .keys()
-            .map(|slot| (slot.clone(), home.join("mods").join(slot), None))
+            .map(|slot| (slot.clone(), home.join(slot), None))
             .collect()
     };
     let mut candidates = BTreeMap::new();
@@ -734,7 +751,11 @@ fn prepare_selection(
     } else {
         (
             {
-                let mut ids: Vec<_> = candidates.keys().cloned().collect();
+                let mut ids: Vec<_> = candidates
+                    .keys()
+                    .filter(|id| !candidates[*id].path.starts_with(home.join("dev")))
+                    .cloned()
+                    .collect();
                 ids.sort_by_key(|id| candidates[id].pins.first().map(|p| p.modified()));
                 crate::config::absent(ids)
             },

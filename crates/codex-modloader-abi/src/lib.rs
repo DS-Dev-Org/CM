@@ -16,6 +16,8 @@ pub const ABI_MAJOR: u32 = 1;
 pub const ABI_MINOR: u32 = 0;
 pub const MAX_RESOURCE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_CONTRIBUTION_NAME_BYTES: usize = 64;
+/// Failed 的保留载荷，表示 SDK 捕获到 panic。入口还没有请求句柄，使用 0。
+pub const PANIC_REPORT: &[u8] = b"cm.panic.v1";
 
 /// 跨 FFI 传递原始 `u32`，接收端再用 `TryFrom` 检查。
 #[repr(u32)]

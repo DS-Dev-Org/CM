@@ -17,6 +17,7 @@ use serde::Serialize;
 
 pub use ext::commands;
 pub mod config;
+mod crash;
 mod diagnostics;
 pub mod ext;
 mod fs;

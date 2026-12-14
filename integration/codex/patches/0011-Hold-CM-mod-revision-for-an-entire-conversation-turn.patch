@@ -1,0 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM Integration <cm-integration@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 22:33:12 +0800
+Subject: [PATCH] Hold CM mod revision for an entire conversation turn
+
+
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+index e60fd1e24f4761ef58a763be84bdf6167f3bd63e..e8015e5c8840c1b192738cd47bd088b3672a8a50 100644
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -233,6 +233,7 @@ pub(crate) async fn run_turn(
+     prewarmed_client_session: Option<ModelClientSession>,
+     cancellation_token: CancellationToken,
+ ) -> CodexResult<Option<String>> {
++    let _cm_conversation = cm_codex::commands::begin_turn().await;
+     let model_info = turn_context.capture_current_model_info();
+     if !model_info.input_modalities.contains(&InputModality::Audio)
+         && input.iter().any(turn_input_has_uploaded_audio_file)

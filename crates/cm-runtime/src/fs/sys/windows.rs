@@ -38,6 +38,21 @@ pub(crate) fn adopt_private_directory(file: &Handle) -> Result<(), String> {
 }
 
 impl Directory {
+    pub(crate) fn remove_entry(
+        &self,
+        name: &OsStr,
+        expected: super::Identity,
+        directory: bool,
+        snapshot: bool,
+    ) -> Result<(), String> {
+        if !snapshot || directory {
+            return self.remove(name, expected, directory);
+        }
+        self.check()?;
+        self.file.remove_kind(name, expected, 2)?;
+        self.sync()
+    }
+
     pub(crate) fn snapshots() -> Result<Self, String> {
         let file = crate::fs::Handle::snapshot_root()?;
         let path = file.path().to_owned();
@@ -212,6 +227,7 @@ unsafe extern "C" {
         name: *const u16,
         directory: i32,
     ) -> *mut std::ffi::c_void;
+    fn cm_windows_checkpoint_open(parent: *const c_void, name: *const u16) -> *mut c_void;
     fn cm_windows_file_information(
         pin: *const std::ffi::c_void,
         info: *mut NativeInformation,
@@ -440,6 +456,15 @@ impl Handle {
         expected: super::Identity,
         directory: bool,
     ) -> Result<(), String> {
+        self.remove_kind(name, expected, i32::from(directory))
+    }
+
+    fn remove_kind(
+        &self,
+        name: &OsStr,
+        expected: super::Identity,
+        kind: i32,
+    ) -> Result<(), String> {
         let name = wide(name)?;
         match unsafe {
             cm_windows_private_remove(
@@ -447,7 +472,7 @@ impl Handle {
                 name.as_ptr(),
                 expected.0,
                 expected.1.as_ptr(),
-                i32::from(directory),
+                kind,
             )
         } {
             1 => Ok(()),
@@ -599,6 +624,48 @@ pub(crate) fn private_metadata(file: &Handle) -> io::Result<PrivateMetadata> {
         information,
         descriptor,
     })
+}
+
+pub(crate) fn snapshot_file(parent: &Handle, name: &OsStr) -> Result<Handle, String> {
+    let name = wide(name)?;
+    let file =
+        Handle::take(unsafe { cm_windows_checkpoint_open(parent.pin.0.as_ptr(), name.as_ptr()) })?;
+    file.check_private()?;
+    Ok(file)
+}
+
+pub(crate) fn copy_metadata(dst: &Handle, src: &Handle) -> Result<(), String> {
+    dst.copy_metadata(src)
+}
+
+pub(crate) fn reflink(src: &Handle, dst: &Handle, size: u64) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::{
+        IO::DeviceIoControl,
+        Ioctl::{DUPLICATE_EXTENTS_DATA, FSCTL_DUPLICATE_EXTENTS_TO_FILE},
+    };
+    if size == 0 || dst.set_len(size).is_err() {
+        return false;
+    }
+    let request = DUPLICATE_EXTENTS_DATA {
+        FileHandle: src.as_raw_handle(),
+        SourceFileOffset: 0,
+        TargetFileOffset: 0,
+        ByteCount: size as i64,
+    };
+    let mut returned = 0;
+    unsafe {
+        DeviceIoControl(
+            dst.as_raw_handle(),
+            FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+            std::ptr::from_ref(&request).cast(),
+            std::mem::size_of_val(&request) as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        ) != 0
+    }
 }
 
 pub(crate) fn private_regular(parent: &Handle, name: &OsStr) -> Result<Handle, String> {

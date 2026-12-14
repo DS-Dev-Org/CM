@@ -323,6 +323,7 @@ pub fn capabilities() -> Vec<String> {
     POINTS
         .iter()
         .map(|p| p.capability)
+        .chain(std::iter::once(crate::state::CAPABILITY))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .map(str::to_owned)
@@ -344,7 +345,10 @@ pub(crate) fn name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
 }
 pub fn protected(s: &str) -> bool {
-    matches!(s, "help" | "mod" | "self" | "cm mod" | "cm self")
+    matches!(
+        s,
+        "cm" | "/cm" | "help" | "mod" | "self" | "cm mod" | "cm self"
+    )
 }
 
 impl ExtPoint {

@@ -19,6 +19,7 @@ use crate::manifest::Contribution;
 const MAX_REQUESTS: usize = 1024;
 
 struct Pending {
+    event: Event,
     scope: Option<Scope>,
     reply: oneshot::Sender<Response>,
     terminal: oneshot::Sender<bool>,
@@ -38,6 +39,7 @@ struct Job {
 pub(super) type Services = BTreeMap<String, (Weak<Instance>, String)>;
 
 pub(super) struct Instance {
+    pub context: crate::crash::Context,
     pub services: Services,
     pub targets: BTreeMap<String, &'static crate::ext::ExtPoint>,
     pub callbacks: OnceLock<Callbacks>,
@@ -48,18 +50,23 @@ pub(super) struct Instance {
     pending: Mutex<BTreeMap<u64, Pending>>,
     queue: mpsc::Sender<Job>,
     gate: Semaphore,
-    _state: Option<Arc<crate::state::Guard>>,
+    parallelism: u32,
+    state: Mutex<Option<Arc<crate::state::Guard>>>,
+    state_dir: Option<std::path::PathBuf>,
 }
 
 impl Instance {
     pub fn new(
+        context: crate::crash::Context,
         declarations: &[Contribution],
         reentrant: bool,
         state: Option<Arc<crate::state::Guard>>,
         services: Services,
+        state_dir: Option<&std::path::Path>,
     ) -> Arc<Self> {
         let (queue, mut receiver) = mpsc::channel(MAX_REQUESTS);
         let instance = Arc::new(Self {
+            context,
             services,
             targets: declarations
                 .iter()
@@ -73,7 +80,9 @@ impl Instance {
             pending: Mutex::new(BTreeMap::new()),
             queue,
             gate: Semaphore::new(if reentrant { 4 } else { 1 }),
-            _state: state,
+            parallelism: if reentrant { 4 } else { 1 },
+            state: Mutex::new(state),
+            state_dir: state_dir.map(ToOwned::to_owned),
         });
         let weak = Arc::downgrade(&instance);
         WORKERS.spawn(async move {
@@ -89,6 +98,12 @@ impl Instance {
             }
         });
         instance
+    }
+
+    pub fn panic(&self) {
+        self.context.panic();
+        self.closed.store(true, Ordering::Release);
+        self.cancel_closed();
     }
 
     pub fn has_load(&self) -> bool {
@@ -148,6 +163,7 @@ impl Instance {
         pending.insert(
             handle,
             Pending {
+                event,
                 scope,
                 reply,
                 terminal,
@@ -204,6 +220,34 @@ impl Instance {
         for handle in handles {
             self.finish(handle, Err(DispatchError::Cancelled));
         }
+    }
+
+    /// 先停止接单，等所有已进入原生代码的回调退出，再传递写租约。
+    pub async fn retire(self: &Arc<Self>) -> Result<(), DispatchError> {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        self.cancel_closed();
+        let drain = || async {
+            let _all = self
+                .gate
+                .acquire_many(self.parallelism)
+                .await
+                .expect("instance gate");
+        };
+        drain().await;
+        let result = if self
+            .callbacks
+            .get()
+            .is_some_and(|table| table.on_unload.is_some())
+        {
+            self.lifecycle(Event::Unload).await
+        } else {
+            Ok(())
+        };
+        drain().await;
+        self.state.lock().unwrap().take();
+        result
     }
 
     pub fn shutdown(self: &Arc<Self>) {
@@ -270,14 +314,28 @@ impl Instance {
                     return;
                 }
                 request.started = true;
-            } else if event == Event::Complete && instance.closed.load(Ordering::Acquire) {
+            } else if instance.closed.load(Ordering::Acquire)
+                && !(event == Event::Complete && instance.unloading(handle))
+            {
                 return;
             }
-            instance
-                .callbacks
-                .get()
-                .expect("initialized instance")
-                .call(event, handle, status, &target, &data);
+            let name = match event {
+                Event::Load => "on_load".to_owned(),
+                Event::Unload => "on_unload".to_owned(),
+                Event::Cancel => "cancel".to_owned(),
+                Event::Complete => "complete".to_owned(),
+                _ => instance
+                    .targets
+                    .get(target.rsplit('/').next().unwrap_or_default())
+                    .map_or_else(|| "dispatch".to_owned(), |p| format!("{} ({target})", p.id)),
+            };
+            instance.context.call(&name, || {
+                instance
+                    .callbacks
+                    .get()
+                    .expect("initialized instance")
+                    .call(event, handle, status, &target, &data)
+            });
         });
         if invocation.await.is_err() && !matches!(event, Event::Cancel | Event::Complete) {
             self.finish(handle, Err(DispatchError::InvalidReply));
@@ -294,13 +352,54 @@ impl Instance {
         })
     }
 
+    fn unloading(&self, handle: u64) -> bool {
+        self.pending
+            .lock()
+            .unwrap()
+            .get(&handle)
+            .is_some_and(|p| p.started && p.event == Event::Unload)
+    }
+
+    pub fn write_state(self: &Arc<Self>, handle: u64, name: String, bytes: Vec<u8>) {
+        let dir = self.state_dir.clone();
+        let lease = self.state.lock().unwrap().clone();
+        self.respond_inner(handle, true, async move {
+            let Some(lease) = lease else {
+                return (Status::Unavailable, vec![]);
+            };
+            let Some(dir) = dir else {
+                return (Status::Unavailable, vec![]);
+            };
+            let result = WORKERS
+                .spawn_blocking(move || {
+                    lease.revalidate()?;
+                    crate::state::write_atomic(&dir, &name, &bytes)
+                })
+                .await;
+            let status = if matches!(result, Ok(Ok(()))) {
+                Status::Ok
+            } else {
+                Status::Failed
+            };
+            (status, vec![])
+        })
+    }
+
     pub fn respond(
         self: &Arc<Self>,
         handle: u64,
         job: impl Future<Output = (Status, Vec<u8>)> + Send + 'static,
     ) {
+        self.respond_inner(handle, false, job)
+    }
+    fn respond_inner(
+        self: &Arc<Self>,
+        handle: u64,
+        state_write: bool,
+        job: impl Future<Output = (Status, Vec<u8>)> + Send + 'static,
+    ) {
         let mut tasks = self.host_tasks.lock().unwrap();
-        if self.closed.load(Ordering::Acquire)
+        if (self.closed.load(Ordering::Acquire) && !(state_write && self.unloading(handle)))
             || tasks.len() >= MAX_REQUESTS
             || !tasks.insert(handle)
         {

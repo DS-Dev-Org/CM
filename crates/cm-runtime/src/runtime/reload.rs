@@ -1,0 +1,287 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+//! 对话持有读租约。仅在没有进行中的对话时，工作线程才能换代。
+use super::*;
+use std::{collections::BTreeSet, path::PathBuf};
+use tokio::sync::{OwnedRwLockReadGuard, RwLock as AsyncLock};
+
+#[must_use]
+pub struct Conversation(#[allow(dead_code)] OwnedRwLockReadGuard<()>);
+
+#[derive(Clone)]
+pub(super) struct Revision {
+    pub order: Vec<String>,
+    fingerprints: BTreeMap<String, (String, String)>,
+    edges: Vec<(String, String)>,
+    state: BTreeSet<String>,
+    restart: BTreeSet<String>,
+    dev: BTreeSet<String>,
+}
+
+impl Revision {
+    pub fn of(p: &plan::PreparedPlan) -> Self {
+        let mut fingerprints = BTreeMap::new();
+        for (id, m) in &p.selected {
+            fingerprints.insert(
+                id.clone(),
+                (
+                    m.content_sha256.clone(),
+                    loader::hash(p.config_bytes.get(id).map_or(&[], Vec::as_slice)),
+                ),
+            );
+        }
+        let mut restart: BTreeSet<_> = p
+            .selected
+            .iter()
+            .filter(|(_, m)| m.manifest.reload == crate::manifest::Reload::Restart)
+            .map(|(id, _)| id.clone())
+            .collect();
+        restart.extend(
+            p.plan()
+                .extensions
+                .bindings
+                .iter()
+                .filter(|b| b.active && matches!(b.point, "security.sandbox" | "security.approval"))
+                .map(|b| b.owner.clone()),
+        );
+        let dev = p
+            .selected
+            .iter()
+            .filter(|(_, m)| m.path.starts_with(p.home.join("dev")))
+            .map(|(id, _)| id.clone())
+            .collect();
+        Self {
+            order: p.plan().initialization_order.clone(),
+            fingerprints,
+            restart,
+            dev,
+            edges: p.plan().dependency_edges.clone(),
+            state: p.state_contracts().keys().cloned().collect(),
+        }
+    }
+
+    fn changed(&self, next: &Self, pending: bool) -> BTreeSet<String> {
+        let mut dirty: BTreeSet<_> = self
+            .order
+            .iter()
+            .chain(&next.order)
+            .filter(|id| self.fingerprints.get(*id) != next.fingerprints.get(*id))
+            .cloned()
+            .collect();
+        if pending {
+            dirty.extend(self.state.iter().cloned());
+        }
+        // 服务通过弱引用绑定到提供者，提供者换代时消费者也必须重新绑定。
+        loop {
+            let count = dirty.len();
+            for (dependency, owner) in self.edges.iter().chain(&next.edges) {
+                if dirty.contains(dependency) {
+                    dirty.insert(owner.clone());
+                }
+            }
+            if dirty.len() == count {
+                return dirty;
+            }
+        }
+    }
+}
+
+pub(super) struct Lifecycle {
+    home: PathBuf,
+    options: config::Options,
+    pub live: RwLock<Live>,
+    manual: AtomicBool,
+    retired: std::sync::atomic::AtomicUsize,
+    notice: RwLock<String>,
+    pub gate: Arc<AsyncLock<()>>,
+}
+
+pub(super) fn preserve_startup(
+    old: &plan::Extensions,
+    ext: &mut plan::Extensions,
+) -> Vec<&'static str> {
+    let mut restart = Vec::new();
+    for module in crate::modules::MODULES
+        .iter()
+        .filter(|m| m.timing == crate::modules::Timing::Restart)
+    {
+        let before = old.disabled.get(module.id);
+        if before != ext.disabled.get(module.id) {
+            restart.push(module.id);
+            ext.disabled.remove(module.id);
+            if let Some(owners) = before {
+                ext.disabled.insert(module.id.to_owned(), owners.clone());
+            }
+        }
+    }
+    restart
+}
+impl Lifecycle {
+    pub fn new(home: &Path, options: &config::Options, live: Live) -> Self {
+        Self {
+            manual: AtomicBool::new(false),
+            retired: Default::default(),
+            notice: Default::default(),
+            home: home.to_owned(),
+            options: options.clone(),
+            live: RwLock::new(live),
+            gate: Arc::new(AsyncLock::new(())),
+        }
+    }
+
+    async fn prepare(&self, apply: bool) -> Result<(plan::PreparedPlan, bool), LoadError> {
+        let home = self.home.clone();
+        let options = self.options.clone();
+        WORKERS
+            .spawn_blocking(move || {
+                profile::validate_environment(&home)?;
+                if apply {
+                    profile::apply_pending(&home, &options)?;
+                } else if let Some(p) = profile::pending_plan(&home, &options)? {
+                    validate_load(&p)?;
+                    return Ok((p, true));
+                }
+                let p = plan::prepare_latest(&home, &options)?;
+                validate_load(&p)?;
+                Ok((p, false))
+            })
+            .await
+            .map_err(worker_error)?
+    }
+
+    async fn switch(&self) -> Result<(), LoadError> {
+        let manual = self.manual.swap(false, Ordering::AcqRel);
+        let old = self.live.read().unwrap().clone();
+        let inputs = old.inputs.clone();
+        let unchanged = WORKERS
+            .spawn_blocking(move || {
+                !inputs.home.join(".cm-pending.json").exists() && inputs.revalidate_inputs().is_ok()
+            })
+            .await
+            .map_err(worker_error)?;
+        if unchanged
+            && !old
+                .instances
+                .values()
+                .any(|i| i.closed.load(Ordering::Acquire))
+        {
+            return Ok(());
+        }
+        let (mut plan, pending) = self.prepare(false).await?;
+        let next = Revision::of(&plan);
+        let mut dirty = old.revision.changed(&next, pending);
+        dirty.extend(
+            old.instances
+                .iter()
+                .filter(|(_, i)| i.closed.load(Ordering::Acquire))
+                .map(|(id, _)| id.clone()),
+        );
+        if let Some(id) = dirty
+            .iter()
+            .find(|id| old.revision.restart.contains(*id) || next.restart.contains(*id))
+        {
+            *self.notice.write().unwrap() = format!("{id}: restart required");
+            return Ok(());
+        }
+        if !manual
+            && let Some(id) = dirty
+                .iter()
+                .find(|id| old.revision.dev.contains(*id) || next.dev.contains(*id))
+        {
+            *self.notice.write().unwrap() = format!("{id}: update available /cm reload");
+            return Ok(());
+        }
+        let mut keep = (*old.instances).clone();
+        for id in old
+            .revision
+            .order
+            .iter()
+            .rev()
+            .filter(|id| dirty.contains(*id))
+        {
+            if let Some(instance) = keep.remove(id) {
+                if !instance.closed.load(Ordering::Acquire) {
+                    self.retired.fetch_add(1, Ordering::Relaxed);
+                }
+                let result = instance.retire().await;
+                if old.session.disabled(id) {
+                    continue;
+                }
+                result.map_err(|e| {
+                    LoadError::new("on_unload", true, &format!("on_unload: {e:?}")).owner(id, None)
+                })?;
+            }
+        }
+        if pending {
+            let expected = plan.plan().sha256();
+            plan = self.prepare(true).await?.0;
+            if plan.plan().sha256() != expected {
+                return Err(profile::failure("turn-boundary plan changed"));
+            }
+        }
+        let mut next = Live::build(plan, keep, old.session.clone()).await?;
+        let ext = Arc::make_mut(&mut next.extensions);
+        let restart = preserve_startup(&old.extensions, ext);
+        *self.notice.write().unwrap() = if restart.is_empty() {
+            String::new()
+        } else {
+            format!("{}: restart required", restart.join(", "))
+        };
+        *self.live.write().unwrap() = next;
+        Ok(())
+    }
+}
+
+impl Hub {
+    pub async fn finish(&self) {
+        let _gate = self.lifecycle.gate.write().await;
+        let live = self.lifecycle.live.read().unwrap().clone();
+        for id in live.revision.order.iter().rev() {
+            if let Some(instance) = live.instances.get(id)
+                && let Err(e) = instance.retire().await
+            {
+                tracing::warn!(?e, "on_unload failed");
+            }
+        }
+        live.session.clean();
+    }
+    pub fn request_reload(&self) {
+        self.lifecycle.manual.store(true, Ordering::Release)
+    }
+    pub fn retired_count(&self) -> usize {
+        self.lifecycle.retired.load(Ordering::Relaxed)
+    }
+    pub fn lifecycle_status(&self) -> String {
+        let mut parts = self.lifecycle.live.read().unwrap().session.status();
+        let count = self.retired_count();
+        if count != 0 {
+            parts.push(format!("{count} old version(s) resident"))
+        }
+        let note = self.lifecycle.notice.read().unwrap().clone();
+        if !note.is_empty() {
+            parts.push(note)
+        }
+        parts.join(" | ")
+    }
+    /// 同一时刻的多个对话共享当前版本。切换操作即使调用方取消也会完成。
+    pub async fn begin_turn(&self) -> Conversation {
+        let lifecycle = self.lifecycle.clone();
+        let Ok(writer) = lifecycle.gate.clone().try_write_owned() else {
+            return Conversation(lifecycle.gate.clone().read_owned().await);
+        };
+        let lease = WORKERS
+            .spawn(async move {
+                if let Err(error) = lifecycle.switch().await {
+                    *lifecycle.notice.write().unwrap() = format!("Reload failed ({})", error.code);
+                    tracing::warn!("CM reload: {error}");
+                }
+                writer.downgrade()
+            })
+            .await
+            .expect("CM turn worker");
+        Conversation(lease)
+    }
+}

@@ -36,7 +36,7 @@ pub fn run(home: &Path, command: Command, options: &Options) -> Result<Value, Lo
                 .map_err(|e| LoadError::input("inventory", "", &e))?
                 .packages
                 .keys()
-                .map(|slot| (slot.clone(), home.join("mods").join(slot), None))
+                .map(|slot| (slot.clone(), home.join(slot), None))
                 .collect()
         };
         let mut mods = BTreeMap::new();

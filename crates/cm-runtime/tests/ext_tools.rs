@@ -440,6 +440,37 @@ fn security_modes_and_rules() {
     });
 }
 
+fn lifecycle_fixtures(root: &std::path::Path) {
+    let p = package();
+    install(
+        &p,
+        "panicker",
+        json!([{"id":"panic-wrap","kind":"tool_around","resource":"greet"}]),
+        "",
+    );
+    install(
+        &p,
+        "faulty",
+        json!([{"id":"fault-test","kind":"cli_command","resource":"faultprobe","description":"Run crash fixture"}]),
+        "",
+    );
+    for (version, id) in [("1.0.0", "version-one"), ("1.1.0", "version-two")] {
+        install(
+            &p,
+            "timeline",
+            json!([{"id":id,"kind":"tool","resource":"greet","description":"Return current revision.",
+            "parameters":{"type":"object","properties":{},"additionalProperties":false}}]),
+            &format!("version='{version}'"),
+        );
+    }
+    for entry in fs::read_dir(p.home.join("mods"))
+        .unwrap()
+        .map(Result::unwrap)
+    {
+        fs::copy(entry.path(), root.join(entry.file_name())).unwrap();
+    }
+}
+
 #[test]
 fn three_mod_host_fixture() {
     run("three_mod_host_fixture", async {
@@ -490,6 +521,7 @@ fn three_mod_host_fixture() {
             fs::copy(p.home.join("cm-runtime.toml"), root.join("cm-runtime.toml")).unwrap();
             install(&p, "searcher", search_provider(), "");
             install(&p, "filter", search_wrapper(), "");
+            lifecycle_fixtures(&root);
             security_fixtures(&p);
             for entry in fs::read_dir(p.home.join("mods"))
                 .unwrap()

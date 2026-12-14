@@ -111,6 +111,14 @@ unsafe extern "C" fn complete(context: *mut c_void, handle: u64, status: u32, da
     let Some(instance) = (unsafe { active(context) }) else {
         return;
     };
+    if status == Status::Failed as u32
+        && data.len == cm_abi::PANIC_REPORT.len()
+        && unsafe { copy(data, cm_abi::PANIC_REPORT.len()) }.as_deref()
+            == Some(cm_abi::PANIC_REPORT)
+    {
+        instance.panic();
+        return;
+    }
     let result = match Status::try_from(status) {
         Ok(Status::Ok) => {
             unsafe { copy(data, loader::MAX_RESOURCE as usize) }.ok_or(DispatchError::InvalidReply)
@@ -165,6 +173,10 @@ unsafe extern "C" fn request(context: *mut c_void, raw: *const Request) {
         }
         (Ok(Event::Service), Some(name), Some(bytes)) => {
             let name = std::str::from_utf8(name).unwrap_or_default();
+            if let Some(file) = name.strip_prefix("cm/state/write/") {
+                instance.write_state(request.handle, file.to_owned(), bytes);
+                return;
+            }
             if let Some((provider, target)) = instance.services.get(name)
                 && let Some(provider) = provider.upgrade()
             {
@@ -222,6 +234,7 @@ fn verify_registration(expected: &[Contribution], actual: Vec<Contribution>) -> 
 }
 
 pub(super) fn initialize(
+    mut context: crate::crash::Context,
     home: &Path,
     candidate: loader::Candidate,
     config: &[u8],
@@ -231,10 +244,18 @@ pub(super) fn initialize(
 ) -> Result<Arc<Instance>, LoadError> {
     let manifest = &candidate.manifest;
     let id = &manifest.id;
-    let entry = candidate
-        .entry(home)
+    let entry = context
+        .call("library_init", || candidate.entry(home))
         .map_err(|msg| LoadError::input("native_load", id, &msg))?;
-    let instance = Instance::new(&manifest.contributions, manifest.reentrant, lease, services);
+    context.register(entry as usize);
+    let instance = Instance::new(
+        context,
+        &manifest.contributions,
+        manifest.reentrant,
+        lease,
+        services,
+        state_dir,
+    );
     let host = Box::leak(Box::new(HostApi {
         abi_major: cm_abi::ABI_MAJOR,
         abi_minor: cm_abi::ABI_MINOR,
@@ -261,7 +282,9 @@ pub(super) fn initialize(
         resource_count: resources.len(),
     };
     let mut table = std::ptr::null();
-    let status = unsafe { entry(host, &init, &mut table) };
+    let status = instance
+        .context
+        .call("cm_mod_entry", || unsafe { entry(host, &init, &mut table) });
     let failed = |message: String| LoadError::new("registration", true, &message).owner(id, None);
     if status != Status::Ok as u32 {
         let mut error = failed(format!("cm_mod_entry: status {status}"));

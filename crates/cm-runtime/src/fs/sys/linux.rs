@@ -61,33 +61,95 @@ impl Directory {
         Ok(result)
     }
 
-    pub(crate) fn writer_file(&self, create: bool) -> Result<crate::fs::Handle, String> {
+    pub(crate) fn writer_file(&self, create: bool) -> Result<Handle, String> {
+        open_lock(&self.file, OsStr::new(".cm-write.lock"), create).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn create_output(&self, name: &str) -> Result<Handle, String> {
+        self.check()?;
+        let name = component(OsStr::new(name))?;
         let fd = unsafe {
             libc::openat(
                 self.file.as_raw_fd(),
-                c".cm-write.lock".as_ptr(),
-                libc::O_RDWR
-                    | libc::O_NONBLOCK
-                    | libc::O_NOFOLLOW
-                    | libc::O_CLOEXEC
-                    | if create { libc::O_CREAT } else { 0 },
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 0o600,
             )
         };
         if fd < 0 {
-            return Err("profile write lock is absent or unsafe".into());
+            return Err(std::io::Error::last_os_error().to_string());
         }
-        let file = unsafe { Handle::from_raw_fd(fd) };
-        let metadata = file.metadata().map_err(|e| e.to_string())?;
-        if !metadata.is_file()
-            || metadata.nlink() != 1
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
-        {
-            return Err("profile write lock is busy or unsafe".into());
-        }
-        Ok(file)
+        Ok(unsafe { Handle::from_raw_fd(fd) })
     }
+
+    pub(crate) fn remove_entry(
+        &self,
+        name: &OsStr,
+        expected: Identity,
+        directory: bool,
+        _snapshot: bool,
+    ) -> Result<(), String> {
+        self.check()?;
+        if !directory {
+            discard_file(&self.file, name, expected)?;
+        } else {
+            if super::identity(&open_at(&self.file, name, true)?)? != expected {
+                return Err("state directory replaced".into());
+            }
+            let name = component(name)?;
+            if unsafe { libc::unlinkat(self.file.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }
+                != 0
+            {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+        }
+        self.sync()
+    }
+}
+
+pub(crate) fn open_lock(parent: &Handle, name: &OsStr, create: bool) -> std::io::Result<Handle> {
+    let name = component(name).map_err(std::io::Error::other)?;
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDWR
+                | libc::O_NONBLOCK
+                | libc::O_NOFOLLOW
+                | libc::O_CLOEXEC
+                | if create { libc::O_CREAT } else { 0 },
+            0o600,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let file = unsafe { Handle::from_raw_fd(fd) };
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.mode() & 0o7077 != 0
+    {
+        return Err(std::io::Error::other("unsafe private lock"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn copy_metadata(dst: &Handle, src: &Handle) -> Result<(), String> {
+    let mode = private_metadata(src)
+        .map_err(|e| e.to_string())?
+        .record_mode();
+    if unsafe { libc::fchmod(dst.as_raw_fd(), mode) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    dst.sync_all().map_err(|e| e.to_string())
+}
+
+pub(crate) fn reflink(src: &Handle, dst: &Handle, _size: u64) -> bool {
+    // Linux UAPI _IOW(0x94, 9, int), identical on the two supported GNU targets.
+    const FICLONE: libc::c_ulong = 0x4004_9409;
+    unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE, src.as_raw_fd()) == 0 }
 }
 
 /// Removes only this operation's private, never-published staging tree.
@@ -196,10 +258,17 @@ pub(crate) fn private_metadata(file: &Handle) -> std::io::Result<PrivateMetadata
 }
 
 pub(crate) fn private_regular(parent: &Handle, name: &OsStr) -> Result<Handle, String> {
+    let file = snapshot_file(parent, name)?;
+    if information(&file)?.links != 1 {
+        return Err("state must be a private regular file with one link".into());
+    }
+    Ok(file)
+}
+
+pub(crate) fn snapshot_file(parent: &Handle, name: &OsStr) -> Result<Handle, String> {
     let file = open_at(parent, name, false)?;
     let metadata = private_metadata(&file).map_err(|e| e.to_string())?;
     if !metadata.information.regular
-        || metadata.information.links != 1
         || metadata.owner != unsafe { libc::geteuid() }
         || metadata.mode & 0o7077 != 0
     {

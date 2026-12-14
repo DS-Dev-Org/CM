@@ -33,6 +33,7 @@ pub fn supervise_windows() -> Result<(), LoadError> {
 
 pub fn launch(home: &Path, args: &[OsString], options: &Options) -> Result<(), LoadError> {
     profile::validate_environment(home)?;
+    profile::apply_pending(home, options)?;
     let value = mod_install::run(home, mod_install::Command::Scan, options)?;
     let generation = value["generation"]
         .as_str()
