@@ -8,3 +8,4 @@
 0008-Use-submitted-text-for-CM-automatic-titles.patch
 0009-Record-the-Linux-OpenSSL-dependency-for-cm-codex.patch
 0010-Connect-CM-security-settings-and-protect-runtime-pat.patch
+0011-Hold-CM-mod-revision-for-an-entire-conversation-turn.patch

@@ -15,6 +15,9 @@ struct State {
     cancelled: AtomicU64,
     outstanding: AtomicU64,
     ticks: AtomicU64,
+    mode: Vec<u8>,
+    counter: AtomicU64,
+    directory: Option<std::path::PathBuf>,
 }
 
 fn view(bytes: &[u8]) -> Bytes {
@@ -36,6 +39,13 @@ fn send(host: &HostApi, handle: u64, target: &[u8], data: &[u8]) {
 }
 
 unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
+    unsafe {
+        codex_modloader::guard_callback((*context.cast::<State>()).host, raw, || {
+            dispatch_inner(context, raw)
+        })
+    }
+}
+unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
     let state = unsafe { &*context.cast::<State>() };
     let host = unsafe { &*state.host };
     let request = unsafe { &*raw };
@@ -43,6 +53,29 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
         host.complete.unwrap()(host.context, handle, status, view(data))
     };
     let ok = |data: &[u8]| finish(request.handle, Status::Ok as u32, data);
+    if let Some(directory) = &state.directory {
+        if request.event == Event::Load as u32 {
+            let count = match std::fs::read_to_string(directory.join("count")) {
+                Ok(s) => s.parse().unwrap(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(_) => return finish(request.handle, Status::Failed as u32, b""),
+            };
+            state.counter.store(count, Ordering::Relaxed);
+            return ok(b"");
+        }
+        if request.event == Event::Unload as u32 {
+            let count = state.counter.load(Ordering::Relaxed).to_string();
+            return send(
+                host,
+                request.handle,
+                b"cm/state/write/count",
+                count.as_bytes(),
+            );
+        }
+        if request.event == Event::Complete as u32 {
+            return finish(request.handle, request.status, b"");
+        }
+    }
     if request.event == Event::Cancel as u32 {
         state.cancelled.fetch_add(1, Ordering::Relaxed);
         // 故意迟到的成功结果，不能使已取消的请求恢复。
@@ -75,6 +108,18 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
     let bytes = unsafe { std::slice::from_raw_parts(request.data.data, request.data.len) };
     let target = unsafe { std::slice::from_raw_parts(request.target.data, request.target.len) };
     let id = target.rsplit(|c| *c == b'/').next().unwrap_or_default();
+    if id == b"fault-test" || (state.mode == b"fault-test" && bytes == b"trigger-test-fault") {
+        // 仅供崩溃测试的进程使用，访问未映射的页，由操作系统产生真正的同步故障。
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            std::arch::asm!("mov byte ptr [{addr}], 0",addr=in(reg) 0usize,options(nostack));
+            #[cfg(target_arch = "aarch64")]
+            std::arch::asm!("strb wzr, [{addr}]",addr=in(reg) 0usize,options(nostack));
+        }
+    }
+    if id == b"panic-wrap" {
+        panic!("test wrapper panic")
+    }
     if let Some(value) = translation::handle(id, bytes).or_else(|| security::handle(id, bytes)) {
         return ok(value.to_string().as_bytes());
     }
@@ -84,6 +129,8 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
         b"template"=>return ok(br#"{"input":"Review the following changes","notice":"Template ready","confirm":"Insert template?"}"#),
         b"status" | b"hello"=>return ok(br#"{"text":"CM extension active"}"#),
         b"after"=>return ok(br#"{"notice":"command finished"}"#),
+        b"version-one"=>return ok(br#"{"message":"CM-LIVE-ONE"}"#),
+        b"version-two"=>return ok(br#"{"message":"CM-LIVE-TWO"}"#),
         b"greet"=>return ok(br#"{"message":"Hello!"}"#),
         b"search" if bytes.windows(b"site:rust-lang.org".len()).any(|s|s==b"site:rust-lang.org")=>
             return ok(br#"{"result":"provider-hit"}"#),
@@ -106,6 +153,18 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
         _=>{}
     }
     match bytes {
+        b"revision" => ok(&state.mode),
+        b"increment" => {
+            state.counter.store(42, Ordering::Relaxed);
+            state.ticks.store(9, Ordering::Relaxed);
+            ok(b"done")
+        }
+        b"read-count" => ok(format!(
+            "{}/{}",
+            state.counter.load(Ordering::Relaxed),
+            state.ticks.load(Ordering::Relaxed)
+        )
+        .as_bytes()),
         b"hold" => {}
         b"slow" => {
             std::thread::sleep(Duration::from_millis(350));
@@ -148,6 +207,13 @@ unsafe extern "C" fn dispatch(context: *mut c_void, raw: *const Request) {
 }
 
 unsafe extern "C" fn load_error(context: *mut c_void, raw: *const Request) {
+    unsafe {
+        codex_modloader::guard_callback((*context.cast::<State>()).host, raw, || {
+            fail_load(context, raw)
+        })
+    }
+}
+unsafe fn fail_load(context: *mut c_void, raw: *const Request) {
     let state = unsafe { &*context.cast::<State>() };
     let host = unsafe { &*state.host };
     unsafe {
@@ -166,6 +232,9 @@ pub unsafe extern "C" fn cm_mod_entry(
     init: *const Init,
     output: *mut *const ModApi,
 ) -> u32 {
+    unsafe { codex_modloader::guard_entry(host, || register(host, init, output)) }
+}
+unsafe fn register(host: *const HostApi, init: *const Init, output: *mut *const ModApi) -> u32 {
     let init = unsafe { &*init };
     let mode = if init.resource_count > 0 {
         let data = unsafe { (*init.resources).data };
@@ -173,13 +242,34 @@ pub unsafe extern "C" fn cm_mod_entry(
     } else {
         b"".as_slice()
     };
+    if mode == b"panic-entry" {
+        panic!("test entry panic")
+    }
     if mode == b"init-fail" {
         return Status::Failed as u32;
     }
     if mode == b"null-table" {
         return Status::Ok as u32;
     }
+    let directory = mode.starts_with(b"state-").then(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(init.state_dir.data, init.state_dir.len) };
+        let path = if cfg!(windows) {
+            String::from_utf16(
+                &bytes
+                    .chunks_exact(2)
+                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+        } else {
+            std::str::from_utf8(bytes).unwrap().to_owned()
+        };
+        std::path::PathBuf::from(path)
+    });
     let state = Box::new(State {
+        directory,
+        mode: mode.into(),
+        counter: AtomicU64::new(0),
         host,
         cancelled: AtomicU64::new(0),
         outstanding: AtomicU64::new(0),
@@ -205,15 +295,22 @@ pub unsafe extern "C" fn cm_mod_entry(
         },
         on_load: if mode == b"load-error" {
             Some(load_error)
+        } else if mode.starts_with(b"state-") {
+            Some(dispatch)
         } else {
             None
         },
-        on_unload: None,
+        on_unload: if mode.starts_with(b"state-") {
+            Some(dispatch)
+        } else {
+            None
+        },
     };
     let many;
     let declaration;
     let registration = match mode {
         [b'[', ..] => mode,
+        b"panic-wrap"=>br#"[{"id":"panic-wrap","kind":"tool_around","resource":"view_image","capability":"tool.edit"}]"#,
         b"missing" => b"[]".as_slice(),
         b"duplicate-id" => br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"},{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1"}]"#,
         b"foreign" => br#"[{"id":"echo","kind":"tool","resource":"foreign__echo","capability":"runtime.tool.v1"}]"#,

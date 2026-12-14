@@ -5,6 +5,8 @@
 
 //! 实例、Thread、Turn 和 Request 共用一套调度与取消机制。
 mod native;
+mod reload;
+pub use reload::Conversation;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -89,8 +91,16 @@ pub fn create_home(home: &Path) -> Result<(), LoadError> {
 }
 
 pub struct Hub {
+    lifecycle: Arc<reload::Lifecycle>,
+}
+
+#[derive(Clone)]
+struct Live {
+    session: Arc<crate::crash::Session>,
+    revision: reload::Revision,
+    inputs: Arc<plan::PreparedPlan>,
     choices: Option<Arc<plan::Choices>>,
-    extensions: RwLock<Arc<plan::Extensions>>,
+    extensions: Arc<plan::Extensions>,
     instances: Arc<Instances>,
 }
 
@@ -107,12 +117,14 @@ impl Scope {
 }
 
 pub struct Thread {
+    session: Arc<crate::crash::Session>,
     extensions: Arc<plan::Extensions>,
     instances: Weak<Instances>,
     closed: Arc<AtomicBool>,
 }
 
 pub struct Turn {
+    session: Arc<crate::crash::Session>,
     extensions: Arc<plan::Extensions>,
     instances: Weak<Instances>,
     scope: Scope,
@@ -131,6 +143,7 @@ fn cancel_scope(instances: &Weak<Instances>, closed: &AtomicBool) {
 impl Thread {
     pub fn turn(&self) -> Turn {
         Turn {
+            session: self.session.clone(),
             extensions: self.extensions.clone(),
             instances: self.instances.clone(),
             scope: Scope {
@@ -152,6 +165,9 @@ impl Drop for Thread {
 }
 
 impl Turn {
+    pub(crate) fn disabled(&self, owner: &str) -> bool {
+        self.session.disabled(owner)
+    }
     pub(crate) fn extensions(&self) -> &plan::Extensions {
         &self.extensions
     }
@@ -226,34 +242,105 @@ impl Hub {
         startup: bool,
     ) -> Result<Self, LoadError> {
         crate::init_logging()?;
-        let home = home.to_path_buf();
-        let options = options.clone();
-        let (mut prepared, state) = WORKERS
+        let root = home.to_path_buf();
+        let opts = options.clone();
+        let prepared = WORKERS
             .spawn_blocking(move || {
-                profile::validate_environment(&home)?;
+                profile::validate_environment(&root)?;
+                if std::env::var_os("CM_MANAGED_GENERATION").is_none() {
+                    profile::apply_pending(&root, &opts)?;
+                }
                 let prepared = if startup {
-                    plan::prepare_startup(&home, &options)?
+                    plan::prepare_startup(&root, &opts)?
                 } else {
-                    plan::prepare_options(&home, &options)?
+                    plan::prepare_options(&root, &opts)?
                 };
                 validate_load(&prepared)?;
+                Ok::<_, LoadError>(prepared)
+            })
+            .await
+            .map_err(worker_error)??;
+        let live = Live::build(prepared, BTreeMap::new(), Arc::default()).await?;
+        Ok(Self {
+            lifecycle: Arc::new(reload::Lifecycle::new(home, options, live)),
+        })
+    }
+
+    pub fn extensions(&self) -> Arc<plan::Extensions> {
+        let live = self.lifecycle.live.read().unwrap();
+        live.session.filter(&live.extensions)
+    }
+
+    /// 独占项的选择可在步骤边界更新。实例仅在整轮之间切换。
+    pub async fn refresh(&self) -> Result<(), String> {
+        let _guard = self.lifecycle.gate.read().await;
+        let Some(choices) = self.lifecycle.live.read().unwrap().choices.clone() else {
+            return Ok(());
+        };
+        let mut next = WORKERS
+            .spawn_blocking(move || choices.read())
+            .await
+            .map_err(|e| e.to_string())??;
+        let mut live = self.lifecycle.live.write().unwrap();
+        reload::preserve_startup(&live.extensions, &mut next);
+        live.extensions = Arc::new(next);
+        Ok(())
+    }
+
+    pub fn thread(&self) -> Thread {
+        let live = self.lifecycle.live.read().unwrap();
+        Thread {
+            session: live.session.clone(),
+            extensions: live.session.filter(&live.extensions),
+            instances: Arc::downgrade(&live.instances),
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Live {
+    async fn build(
+        prepared: plan::PreparedPlan,
+        mut instances: Instances,
+        session: Arc<crate::crash::Session>,
+    ) -> Result<Self, LoadError> {
+        let guard = session.clone();
+        let existing: std::collections::BTreeSet<_> = instances.keys().cloned().collect();
+        let (mut prepared, state) = WORKERS
+            .spawn_blocking(move || {
+                prepared.revalidate()?;
+                if !prepared.selected.is_empty() || prepared.home.join("crash").exists() {
+                    guard.prepare(&prepared.home, &prepared.plan().initialization_order)?;
+                }
+                let load: Vec<_> = prepared
+                    .plan()
+                    .initialization_order
+                    .iter()
+                    .filter(|id| !existing.contains(*id) && !guard.disabled(id))
+                    .cloned()
+                    .collect();
                 let state = state::acquire_runtime(
                     &prepared.home,
                     prepared.managed.as_ref(),
                     prepared.state_contracts(),
-                    &prepared.plan().initialization_order,
+                    &load,
                 )?
                 .map(Arc::new);
                 Ok::<_, LoadError>((prepared, state))
             })
             .await
             .map_err(worker_error)??;
-        let mut hub = Hub {
-            choices: plan::Choices::new(&prepared)?.map(Arc::new),
-            extensions: RwLock::new(Arc::new(prepared.plan().extensions.clone())),
-            instances: Arc::new(BTreeMap::new()),
-        };
+        let generation = prepared
+            .managed
+            .as_ref()
+            .map_or_else(|| prepared.plan().sha256(), |s| s.generation_id.clone());
+        let revision = reload::Revision::of(&prepared);
+        let choices = plan::Choices::new(&prepared)?.map(Arc::new);
+        let extensions = Arc::new(prepared.plan().extensions.clone());
         for id in prepared.plan().initialization_order.clone() {
+            if instances.contains_key(&id) || session.disabled(&id) {
+                continue;
+            }
             let candidate = prepared.selected.remove(&id).expect("selected mod");
             let Some(binary) = &candidate.manifest.binary else {
                 continue;
@@ -275,8 +362,7 @@ impl Hub {
             };
             let config = prepared.config_bytes.remove(&id).unwrap_or_default();
             let home = prepared.home.clone();
-            let lease = state.clone();
-            let extensions = hub.extensions();
+            let lease = state_dir.as_ref().and(state.clone());
             let services = extensions
                 .bindings
                 .iter()
@@ -290,7 +376,7 @@ impl Hub {
                             .any(|dep| dep.id == b.owner)
                 })
                 .filter_map(|b| {
-                    let provider = hub.instances.get(&b.owner)?;
+                    let provider = instances.get(&b.owner)?;
                     Some((
                         b.resource().to_owned(),
                         (
@@ -300,9 +386,16 @@ impl Hub {
                     ))
                 })
                 .collect();
+            let context = crate::crash::Context {
+                session: session.clone(),
+                id: id.clone(),
+                generation: generation.clone(),
+                range: (0, 0),
+            };
             let instance = WORKERS
                 .spawn_blocking(move || {
                     native::initialize(
+                        context,
                         &home,
                         candidate,
                         &config,
@@ -315,44 +408,35 @@ impl Hub {
                 .map_err(worker_error)?
                 .map_err(|mut err| {
                     err.resource = Some(path);
-                    err.already_native_executed |= !hub.instances.is_empty();
+                    err.already_native_executed |= !instances.is_empty();
                     err.at(&prepared.home, &package)
-                })?;
+                });
+            if session.disabled(&id) {
+                continue;
+            }
+            let instance = instance?;
             if instance.has_load() {
-                instance.lifecycle(Event::Load).await.map_err(|error| {
+                let result = instance.lifecycle(Event::Load).await;
+                if session.disabled(&id) {
+                    continue;
+                }
+                result.map_err(|error| {
                     LoadError::new("on_load", true, &format!("on_load: {error:?}"))
                         .owner(&id, None)
                         .at(&prepared.home, &package)
                 })?;
             }
-            Arc::get_mut(&mut hub.instances)
-                .expect("private during initialization")
-                .insert(id, instance);
+            instances.insert(id, instance);
         }
-        Ok(hub)
-    }
-
-    pub fn extensions(&self) -> Arc<plan::Extensions> {
-        self.extensions.read().unwrap().clone()
-    }
-    /// 只在命令和采样步骤边界更新。旧 Turn 仍使用开始时的快照。
-    pub async fn refresh(&self) -> Result<(), String> {
-        let Some(choices) = self.choices.clone() else {
-            return Ok(());
-        };
-        let next = WORKERS
-            .spawn_blocking(move || choices.read())
-            .await
-            .map_err(|e| e.to_string())??;
-        *self.extensions.write().unwrap() = Arc::new(next);
-        Ok(())
-    }
-    pub fn thread(&self) -> Thread {
-        Thread {
-            extensions: self.extensions(),
-            instances: Arc::downgrade(&self.instances),
-            closed: Arc::new(AtomicBool::new(false)),
-        }
+        prepared.selected.clear();
+        Ok(Live {
+            session,
+            choices,
+            extensions,
+            instances: Arc::new(instances),
+            revision,
+            inputs: Arc::new(prepared),
+        })
     }
 }
 
@@ -365,7 +449,16 @@ fn validate_load(prepared: &plan::PreparedPlan) -> Result<(), LoadError> {
         let private = |err: String| LoadError::input("private_directory", "", &err);
         Directory::open(&prepared.home).map_err(private)?;
         if prepared.managed.is_none() {
-            Directory::open(&prepared.home.join("mods")).map_err(private)?;
+            for dir in ["mods", "dev"] {
+                let path = prepared.home.join(dir);
+                if prepared
+                    .selected
+                    .values()
+                    .any(|m| m.path.starts_with(&path))
+                {
+                    Directory::open(&path).map_err(private)?;
+                }
+            }
         } else {
             for module in prepared.selected.values() {
                 Directory::open(&profile::object_path(
@@ -400,10 +493,13 @@ fn validate_load(prepared: &plan::PreparedPlan) -> Result<(), LoadError> {
     prepared.revalidate()
 }
 
-impl Drop for Hub {
+impl Drop for reload::Lifecycle {
     fn drop(&mut self) {
-        for instance in self.instances.values() {
-            instance.shutdown();
+        let live = self.live.get_mut().unwrap();
+        for id in live.revision.order.iter().rev() {
+            if let Some(instance) = live.instances.get(id) {
+                instance.shutdown();
+            }
         }
     }
 }

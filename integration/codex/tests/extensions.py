@@ -92,7 +92,7 @@ def check_turn(requests):
         raise AssertionError(f"greet 未正确执行 {outputs}")
 
 
-def check_tui(binary, cwd, env, banner=False, scenario=None):
+def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False):
     import fcntl
     import pty
     import select
@@ -104,7 +104,8 @@ def check_tui(binary, cwd, env, banner=False, scenario=None):
     terminal = {**env, "TERM": "xterm-256color", "COLORTERM": "truecolor",
                 "CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT": "1"}
     terminal.pop("NO_COLOR", None)
-    proc = subprocess.Popen([binary, "--no-daemon", "--no-alt-screen"], cwd=cwd, env=terminal,
+    options = ["--safe-mode"] if safe_mode else []
+    proc = subprocess.Popen([binary, *options, "--no-daemon", "--no-alt-screen"], cwd=cwd, env=terminal,
                             stdin=slave, stdout=slave, stderr=slave)
     buf = bytearray()
     probes = {
@@ -249,6 +250,8 @@ supports_standalone_web_search = true
 
 def verify_extensions(binary, fixtures):
     from security_checks import check_security
+    from lifecycle import check_lifecycle
+    check_lifecycle(binary, fixtures)
     check_security(binary, fixtures)
     with tempfile.TemporaryDirectory(prefix="cm-extensions-") as directory, model_server() as (url, requests):
         root = Path(directory).resolve()

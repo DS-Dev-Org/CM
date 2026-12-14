@@ -40,6 +40,8 @@ impl ManagementCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ModCommand {
+    /// Re-enable a mod disabled after a crash.
+    Enable { id: String },
     /// List known packages.
     List,
     /// Show the resolved mod plan.
@@ -57,17 +59,22 @@ pub fn run(command: ManagementCommand, cm_home: &Path) -> Result<(), LoadError> 
     let ManagementCommand::Mod { command, json } = command else {
         return Ok(());
     };
-    let command = match command {
-        ModCommand::List => metadata::Command::List,
-        ModCommand::Plan => metadata::Command::Plan,
-        ModCommand::Doctor => metadata::Command::Doctor,
-    };
-    let value =
-        metadata::run(cm_home, command, &config::Options::default()).inspect_err(|error| {
-            if json {
-                println!("{}", error.json());
-            }
-        })?;
+    let options = config::Options::default();
+    let value = match command {
+        ModCommand::List => metadata::run(cm_home, metadata::Command::List, &options),
+        ModCommand::Plan => metadata::run(cm_home, metadata::Command::Plan, &options),
+        ModCommand::Doctor => metadata::run(cm_home, metadata::Command::Doctor, &options),
+        ModCommand::Enable { id } => cm_runtime::mod_install::run(
+            cm_home,
+            cm_runtime::mod_install::Command::Enable(&id),
+            &options,
+        ),
+    }
+    .inspect_err(|error| {
+        if json {
+            println!("{}", error.json());
+        }
+    })?;
     println!("{value}");
     Ok(())
 }

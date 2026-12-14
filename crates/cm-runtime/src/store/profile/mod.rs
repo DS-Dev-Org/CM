@@ -19,6 +19,9 @@ use crate::package::ManagedHost;
 
 pub(crate) use crate::fs::{Directory, discard};
 
+mod pending;
+pub(crate) use pending::{apply_pending, pending_plan};
+
 const LIMIT: u64 = 4 * 1024 * 1024;
 const OWNER: &[u8] = b"{\"schema_version\":1,\"domain\":\"cm.home.v1\"}\n";
 static TEMP: AtomicU64 = AtomicU64::new(0);
@@ -374,6 +377,8 @@ pub(crate) struct Transaction {
     old: Option<InputPin>,
     pinned_inputs: Vec<InputPin>,
     pinned_directories: Vec<Directory>,
+    pub(crate) base: Option<Snapshot>,
+    pub(crate) saved_checkpoint: Option<String>,
     pub(crate) state_guard: Option<crate::state::Guard>,
     pub(crate) install_notices: Vec<String>,
 }
@@ -479,9 +484,9 @@ impl Transaction {
                 old.revalidate()?;
             }
             let mut pinned_inputs = vec![owner_pin];
-            let next = if let Some(active) = active {
-                pinned_inputs.extend(active.pins);
-                active.generation
+            let next = if let Some(active) = &active {
+                pinned_inputs.extend(active.pins.clone());
+                active.generation.clone()
             } else {
                 Generation::default()
             };
@@ -495,6 +500,8 @@ impl Transaction {
                 next,
                 pinned_inputs,
                 pinned_directories: vec![store, inbox],
+                base: active,
+                saved_checkpoint: None,
                 state_guard: None,
                 install_notices: Vec::new(),
             })
@@ -550,9 +557,11 @@ impl Transaction {
         check: impl Fn(&crate::runtime_plan::PreparedPlan) -> Result<(), LoadError>,
     ) -> Result<serde_json::Value, LoadError> {
         let prepared = self.prepare(options)?;
+        self.next.lock_sha256 = loader::hash(&crate::mod_lock::canonical(prepared.plan()));
+        crate::state::before_switch(&mut self)?;
         crate::state::reconcile(&mut self, prepared.state_contracts())?;
-        let mut next = self.next.clone();
-        next.lock_sha256 = loader::hash(&crate::mod_lock::canonical(prepared.plan()));
+        crate::state::retain_previous(&mut self);
+        let next = self.next.clone();
         let bytes = canonical(&next);
         if bytes.len() as u64 > LIMIT {
             return Err(failure("generation exceeds byte limit"));
@@ -609,12 +618,20 @@ impl Transaction {
             .map_err(|_| {
                 failure("committed: active descriptor renamed; directory durability is uncertain")
             })?;
+        // 描述符与目录已同步。从此处起回收失败不能将已提交的更新报告为未提交。
+        let cleanup_pending = if let Err(e) = crate::state::after_switch(&self) {
+            tracing::warn!("State cleanup pending: {e}");
+            true
+        } else {
+            false
+        };
         for notice in self.install_notices {
             eprintln!("{notice}");
         }
         Ok(
             serde_json::json!({"schema_version":1, "committed":true, "generation":active.generation,
-            "installed":next.installed, "enabled":next.enabled, "restart_required":true,
+            "installed":next.installed, "enabled":next.enabled, "effective_at":"turn_boundary",
+                        "state_cleanup_pending":cleanup_pending, "state_checkpoint":self.saved_checkpoint,
             "data_preserved":true, "already_native_executed":false}),
         )
     }

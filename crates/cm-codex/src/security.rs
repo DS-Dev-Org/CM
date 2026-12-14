@@ -85,6 +85,15 @@ pub fn indicator(
     if let Some(setting) = reviewer {
         text.push_str(&format!(" by {}", setting.owner));
     }
+    if crate::commands::safe_mode() {
+        text.push_str("  |  Safe mode");
+    }
+    if let Some(hub) = crate::commands::hub() {
+        let status = hub.lifecycle_status();
+        if !status.is_empty() {
+            text.push_str(&format!("  |  {status}"));
+        }
+    }
     (text, sandbox == "danger-full-access")
 }
 

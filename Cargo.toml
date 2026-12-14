@@ -19,3 +19,7 @@ edition = "2024"
 [workspace.dependencies]
 serde_json = "=1.0.157"
 tempfile = "=3.27.0"
+
+# 生命周期测试反复核对整个宿主与包。只优化测试时的摘要计算，保留调试断言。
+[profile.test.package.sha2]
+opt-level = 3

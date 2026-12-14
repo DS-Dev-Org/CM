@@ -294,7 +294,7 @@ static CmWindowsPin *cm_windows_input_finish(CmWindowsPin *p, int directory, int
     CmWindowsFileInformation info;
     if (!cm_windows_file_information(p, &info)) goto failed;
     if ((directory >= 0 && !!(info.attributes & FILE_ATTRIBUTE_DIRECTORY) != !!directory)
-        || (!(info.attributes & FILE_ATTRIBUTE_DIRECTORY) && info.links != 1)) {
+        || (!(info.attributes & FILE_ATTRIBUTE_DIRECTORY) && !p->checkpoint_file && info.links != 1)) {
         SetLastError(ERROR_INVALID_DATA); goto failed;
     }
     if (!cm_windows_final_name_matches(p)) {
@@ -361,13 +361,14 @@ static int cm_windows_component(const CmWindowsPin *parent, const wchar_t *name)
     return 1;
 }
 
-static CmWindowsPin *cm_windows_child(const CmWindowsPin *parent, const wchar_t *name, int directory,
-    PSECURITY_DESCRIPTOR descriptor, int writable, int mutation, int *created) {
+static CmWindowsPin *cm_windows_child_mode(const CmWindowsPin *parent, const wchar_t *name, int directory,
+    PSECURITY_DESCRIPTOR descriptor, int writable, int mutation, int *created, BOOL checkpoint) {
     if (!cm_windows_component(parent, name)) return NULL;
     size_t length = wcslen(name);
     CmWindowsPin *p = (CmWindowsPin *)calloc(1, sizeof(*p));
     if (!p) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     p->file = INVALID_HANDLE_VALUE;
+    p->checkpoint_file = checkpoint;
     if (swprintf_s(p->path, 4096, L"%ls%ls%ls", parent->path,
         parent->path[wcslen(parent->path) - 1] == L'\\' ? L"" : L"\\", name) < 0) {
         SetLastError(ERROR_BUFFER_OVERFLOW); goto failed;
@@ -417,6 +418,16 @@ failed: {
     SetLastError(error);
     return NULL;
 }}
+
+static CmWindowsPin *cm_windows_child(const CmWindowsPin *parent, const wchar_t *name, int directory,
+    PSECURITY_DESCRIPTOR descriptor, int writable, int mutation, int *created) {
+    return cm_windows_child_mode(parent, name, directory, descriptor, writable, mutation, created, FALSE);
+}
+
+/* Only state snapshot readers may accept multiple links. Rust accounts for every alias. */
+CmWindowsPin *cm_windows_checkpoint_open(const CmWindowsPin *parent, const wchar_t *name) {
+    return cm_windows_child_mode(parent, name, 0, NULL, 0, 0, NULL, TRUE);
+}
 
 CmWindowsPin *cm_windows_child_open(const CmWindowsPin *parent, const wchar_t *name, int directory) {
     return cm_windows_child(parent, name, directory, NULL, 0, 0, NULL);
@@ -501,7 +512,7 @@ done: {
 int cm_windows_private_check(const CmWindowsPin *p) {
     CmWindowsFileInformation info;
     if (!cm_windows_file_information(p, &info)) return 0;
-    if (!(info.attributes & FILE_ATTRIBUTE_DIRECTORY) && info.links != 1) {
+    if (!(info.attributes & FILE_ATTRIBUTE_DIRECTORY) && !p->checkpoint_file && info.links != 1) {
         SetLastError(ERROR_INVALID_DATA); return 0;
     }
     PSECURITY_DESCRIPTOR descriptor = cm_windows_private_security(p);
@@ -873,7 +884,8 @@ int cm_windows_private_replace(const CmWindowsPin *parent, const wchar_t *source
 int cm_windows_private_remove(const CmWindowsPin *parent, const wchar_t *name,
     ULONGLONG volume, const BYTE id[16], int directory) {
     if (!cm_windows_private_parent(parent)) return -1;
-    CmWindowsPin *p = cm_windows_child(parent, name, directory, NULL, 0, 1, NULL);
+    BOOL checkpoint = directory == 2;
+    CmWindowsPin *p = cm_windows_child_mode(parent, name, checkpoint ? 0 : directory, NULL, 0, 1, NULL, checkpoint);
     if (!p) return -3;
     int result = -4;
     CmWindowsFileInformation info;

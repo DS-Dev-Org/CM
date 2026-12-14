@@ -127,26 +127,16 @@ fn ingest_mode(
         .map(|(receipt, bundle)| crate::provenance::Proof::capture(&snapshot, receipt, bundle))
         .transpose()?;
     let was_enabled = transaction.next.enabled.contains(&snapshot.id);
-    if let Some((id, expected)) = replacement {
-        if snapshot.id != id
+    if let Some((id, expected)) = replacement
+        && (snapshot.id != id
             || !loader::digest(expected)
-            || transaction.next.installed.get(id).map(String::as_str) != Some(expected)
-        {
-            return Err(LoadError::input(
-                "input_drift",
-                id,
-                "replacement ID or expected old object differs",
-            ));
-        }
-        if !preview
-            && transaction
-                .next
-                .state
-                .as_ref()
-                .is_some_and(|view| view.contains_owner(id))
-        {
-            crate::state::exclusive(transaction)?;
-        }
+            || transaction.next.installed.get(id).map(String::as_str) != Some(expected))
+    {
+        return Err(LoadError::input(
+            "input_drift",
+            id,
+            "replacement ID or expected old object differs",
+        ));
     }
     if let Some(old) = transaction.next.installed.get(&snapshot.id) {
         if old != &snapshot.sha256 && replacement.is_none() {
@@ -248,6 +238,20 @@ fn ingest_mode(
 }
 
 pub fn run(home: &Path, command: Command<'_>, options: &Options) -> Result<Value, LoadError> {
+    if let Command::Enable(id) = command
+        && !profile::managed(home)?
+    {
+        if !crate::crash::enable(home, id)? {
+            return Err(LoadError::input(
+                "installation",
+                id,
+                "no crash disablement for this mod",
+            ));
+        }
+        return Ok(
+            serde_json::json!({"enabled":id,"crash_disabled":false,"effective_at":"next_start"}),
+        );
+    }
     let host = crate::package::managed_identity()?;
     let mut transaction = Transaction::begin(home, host)?;
     match command {
@@ -334,7 +338,11 @@ pub fn run(home: &Path, command: Command<'_>, options: &Options) -> Result<Value
             }
         }
     }
-    transaction.commit(options)
+    let result = transaction.commit_mod(options, |_| Ok(()))?;
+    if let Command::Enable(id) = command {
+        crate::crash::enable(home, id)?;
+    }
+    Ok(result)
 }
 
 #[cfg(all(test, windows))]

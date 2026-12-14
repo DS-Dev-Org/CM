@@ -95,7 +95,11 @@ impl Pin<MetadataStamp> {
         } else {
             let parent = Directory::open(self.path.parent().ok_or("missing parent")?)?;
             let name = self.path.file_name().ok_or("missing file name")?;
-            private_regular(&parent.file, name)?
+            if self.stamp.metadata.links() > 1 {
+                super::snapshot_file(&parent.file, name)?
+            } else {
+                private_regular(&parent.file, name)?
+            }
         };
         if private_metadata(&file).map_err(|error| error.to_string())? != self.stamp.metadata {
             return Err("state input changed during operation".into());

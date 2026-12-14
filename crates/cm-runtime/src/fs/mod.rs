@@ -10,18 +10,42 @@ mod sys;
 
 pub(crate) use directory::Directory;
 pub(crate) use input::{MetadataStamp, Pin, hash, read_input};
-pub(crate) use sys::{
-    Handle, Identity, Inode, PrivateMetadata, adopt_private_directory, discard, entries,
-    entry_is_dir, identity, information, open_at, open_directory, private_metadata,
-    private_regular, try_lock,
-};
 #[cfg(windows)]
-pub(crate) use sys::{Information, open_lock};
+pub(crate) use sys::Information;
+pub(crate) use sys::{
+    Handle, Identity, Inode, PrivateMetadata, adopt_private_directory, copy_metadata, discard,
+    entries, entry_is_dir, identity, information, open_at, open_directory, open_lock,
+    private_metadata, private_regular, reflink, snapshot_file, try_lock,
+};
 
 use std::ffi::OsStr;
 
 use sys::write_file;
 pub(crate) use sys::{current_executable, executable_hash, random_bytes, sync_directory};
+
+/// 仅由状态层在两个核验过的快照目录之间调用。目标必须不存在。
+pub(crate) fn link_snapshot(
+    from: &Directory,
+    to: &Directory,
+    name: &str,
+    id: Identity,
+) -> Result<bool, String> {
+    from.check()?;
+    to.check()?;
+    let name = OsStr::new(name);
+    if identity(&snapshot_file(&from.file, name)?)? != id {
+        return Err("checkpoint source changed".into());
+    }
+    if std::fs::hard_link(from.path.join(name), to.path.join(name)).is_err() {
+        return Ok(false);
+    }
+    if identity(&snapshot_file(&to.file, name)?)? != id {
+        return Err("linked checkpoint was replaced".into());
+    }
+    from.check()?;
+    to.sync()?;
+    Ok(true)
+}
 
 fn atomic_publish(
     directory: &Handle,

@@ -151,3 +151,28 @@ translate-core = "^1"
 CM 先加载提供方。依赖缺失或版本不符时停用调用方。启用冲突 mod 时计划校验失败，启动时已同时启用的冲突双方都会停用。
 
 调用方通过 `HostApi.request` 发送 `Event_Service`，目标为 `translate-core/translate`，数据为双方约定的字节。提供方使用自身的请求句柄完成调用，宿主将结果按调用方原句柄送回 `Event_Complete`。未声明依赖或服务不存在时立即返回 `Status_Unavailable`。双方各自管理缓冲区，跨 ABI 只传字节。
+
+## 状态交接与重载
+
+每轮对话使用同一组实例。切换时 CM 按依赖顺序的反序执行 `on_unload`，旧实例保存状态并交还写租约，CM 再做 checkpoint，按依赖顺序加载新实例并调用 `on_load`。旧库留到进程结束，不再接收请求。全局变量、线程局部变量和其他内存数据不会自动传给新实例。后台工作用 `cm/background` 或 `cm/timer` 请求，避免自行创建线程。
+
+需要跨重载保存数据时，在托管安装中声明 `state.files.v1`，并让 `state.owner` 等于自己的 mod ID。把下面的字段合并到现有清单，保留其他兼容性要求。
+
+```toml
+[compat]
+required_capabilities = ["runtime.tool.v1", "state.files.v1"]
+
+[state]
+owner = "example"
+schema = "notes"
+version = 1
+preserve = true
+```
+
+`Init.state_dir` 是只属于该实例的状态目录。Linux 传入本机路径字节，Windows 传入小端 UTF-16 字节。请在入口返回前复制所需信息。示例 mod 在 `on_unload` 中使用同一请求句柄向 `cm/state/write/count` 发送计数字节，在收到 `Event::Complete` 后完成卸载请求。CM 在私有目录内原子发布文件。下一次 `on_load` 从 `count` 读回计数。并发写入者会收到 `state_busy`。回滚时会恢复对应 checkpoint，保留最近五次切换的历史以及最近一次显式 checkpoint。
+
+如果实例依赖只能初始化一次的资源，在 `mod.toml` 顶层、任何表之前写入 `reload = "restart"`。用户会看到重启提示，手动重载也会遵守该声明。
+
+## 保护 ABI 入口
+
+在导出的 `cm_mod_entry` 内调用 SDK 的 `guard_entry`，在 `dispatch`、`on_load`、`on_unload` 内调用 `guard_callback`。把业务代码放进传入的闭包中，保持 Rust 的 panic 展开模式。SDK 捕获的 panic 以 `Failed` 和保留载荷 `cm.panic.v1` 通知宿主。普通业务错误不要使用这个载荷。参考[可执行的测试 mod](../tests/mods/example-tool/src/lib.rs)。进程中止、访问冲突等硬故障只能在下次启动时处理。

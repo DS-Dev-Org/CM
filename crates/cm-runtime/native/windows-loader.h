@@ -16,6 +16,7 @@ typedef struct {
     HANDLE parents[96], file;
     size_t count;
     BOOL file_attempted;
+    BOOL checkpoint_file;
     FILE_ID_INFO id;
     FILE_ID_INFO temporary_id;
     BOOL temporary_file;

@@ -102,10 +102,45 @@ release_notes = "Example fixture"
         Sha256::digest(mode.as_bytes()),
         "e".repeat(40)
     );
+    let manifest = if mode.starts_with("state-") {
+        manifest.replace(
+            r#"required_capabilities = ["runtime.tool.v1"]"#,
+            r#"required_capabilities = ["runtime.tool.v1","state.files.v1"]
+[state]
+owner = "example"
+schema = "notes"
+version = 1
+preserve = true"#,
+        )
+    } else {
+        manifest
+    };
+    let manifest = if mode == "panic-wrap" {
+        manifest
+            .replace("runtime.tool.v1", "tool.edit")
+            .replace("id = \"echo\"", "id = \"panic-wrap\"")
+            .replace("kind = \"tool\"", "kind = \"tool_around\"")
+            .replace("resource = \"example__echo\"", "resource = \"view_image\"")
+            .replace(
+                "description = \"Echo input.\"\nparameters = {type=\"object\"}\n",
+                "",
+            )
+    } else {
+        manifest
+    };
+    let version = match mode {
+        "release-two" | "restart-two" => "1.1.0",
+        "release-three" => "1.2.0",
+        _ => "1.0.0",
+    };
+    let mut manifest = manifest.replace("1.0.0\"", &format!("{version}\""));
+    if mode.starts_with("restart-") {
+        manifest.insert_str(0, "reload = \"restart\"\n");
+    }
     std::fs::write(source.join("mod.toml"), manifest).unwrap();
     let (name, bytes) =
         pack_cmod(&source).unwrap_or_else(|error| panic!("packing fixture: {}", error.message));
-    assert!(name.starts_with("example-1.0.0-") && !name.ends_with("-any.cmod"));
+    assert!(name.starts_with(&format!("example-{version}-")) && !name.ends_with("-any.cmod"));
     let archive = home.join("mods").join(name);
     std::fs::write(&archive, bytes).unwrap();
     host::bind_launch("0.1.0", "0.175.0").unwrap();

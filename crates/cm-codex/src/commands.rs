@@ -13,16 +13,21 @@ use cm_cli::runtime::{
 use std::{
     ffi::OsString,
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, RwLock},
 };
 
 struct Host {
     hub: Hub,
-    catalog: Catalog,
+    catalog: RwLock<Arc<Catalog>>,
+    builtin: Vec<String>,
     args: Vec<OsString>,
 }
 static HOST: OnceLock<Host> = OnceLock::new();
 static ARGS: OnceLock<Vec<OsString>> = OnceLock::new();
+static SAFE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn safe_mode() -> bool {
+    SAFE.load(std::sync::atomic::Ordering::Acquire)
+}
 
 pub(crate) fn hub() -> Option<&'static Hub> {
     HOST.get().map(|h| &h.hub)
@@ -92,9 +97,22 @@ pub async fn run_cli(
     slash: Vec<&'static str>,
     dispatch: impl Future<Output = Result<()>>,
 ) -> Result<()> {
+    let result = run_inner(home, cli, slash, dispatch).await;
+    if let Some(h) = hub() {
+        h.finish().await;
+    }
+    result
+}
+async fn run_inner(
+    home: &Path,
+    cli: clap::Command,
+    slash: Vec<&'static str>,
+    dispatch: impl Future<Output = Result<()>>,
+) -> Result<()> {
     crate::security::bind_home(home);
     let mut args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|a| a == "--safe-mode") {
+        SAFE.store(true, std::sync::atomic::Ordering::Release);
         args.remove(1);
         let _ = ARGS.set(args);
         return dispatch.await;
@@ -109,8 +127,9 @@ pub async fn run_cli(
     let builtin = cli
         .get_subcommands()
         .map(|s| s.get_name().to_owned())
-        .chain(slash.iter().map(|s| format!("/{s}")));
-    let mut catalog = Catalog::build(&hub.extensions(), builtin).map_err(Error::msg)?;
+        .chain(slash.iter().map(|s| format!("/{s}")))
+        .collect::<Vec<_>>();
+    let mut catalog = Catalog::build(&hub.extensions(), builtin.clone()).map_err(Error::msg)?;
     for sub in cli.get_subcommands() {
         for alias in sub.get_all_aliases() {
             let entry = catalog.0[sub.get_name()].clone();
@@ -138,8 +157,13 @@ pub async fn run_cli(
             .collect::<Vec<_>>()
             .join(" ");
     }
-    HOST.set(Host { hub, catalog, args })
-        .map_err(|_| Error::msg("CM host already started"))?;
+    HOST.set(Host {
+        hub,
+        catalog: RwLock::new(Arc::new(catalog)),
+        builtin,
+        args,
+    })
+    .map_err(|_| Error::msg("CM host already started"))?;
     let Some(entry) = entry else {
         return dispatch.await;
     };
@@ -169,7 +193,7 @@ fn hub_ref() -> &'static Hub {
 
 pub(crate) fn decorate(mut cmd: clap::Command) -> clap::Command {
     let Some(host) = HOST.get() else { return cmd };
-    for (name, entry) in &host.catalog.0 {
+    for (name, entry) in &host.catalog.read().unwrap().0 {
         if name.starts_with('/') || entry.attribution.is_empty() && entry.hidden.is_none() {
             continue;
         }
@@ -199,23 +223,52 @@ pub(crate) fn decorate(mut cmd: clap::Command) -> clap::Command {
 pub fn names<T>(commands: Vec<(&'static str, T)>) -> Vec<&'static str> {
     commands.into_iter().map(|p| p.0).collect()
 }
-fn slash(name: &str) -> Option<(&'static str, &'static Entry)> {
-    let (key, entry) = HOST.get()?.catalog.0.get_key_value(&format!("/{name}"))?;
-    Some((&key[1..], entry))
+// Codex 的斜杠命令要求静态名称，重复重载时复用相同的字符串。
+fn intern(text: &str) -> &'static str {
+    static STRINGS: OnceLock<Mutex<std::collections::BTreeSet<&'static str>>> = OnceLock::new();
+    let mut strings = STRINGS.get_or_init(Default::default).lock().unwrap();
+    if let Some(s) = strings.get(text) {
+        return *s;
+    }
+    let s: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    strings.insert(s);
+    s
+}
+
+pub async fn begin_turn() -> Option<cm_cli::runtime::runtime::Conversation> {
+    let host = HOST.get()?;
+    let lease = host.hub.begin_turn().await;
+    match Catalog::build(&host.hub.extensions(), host.builtin.clone()) {
+        Ok(catalog) => *host.catalog.write().unwrap() = Arc::new(catalog),
+        Err(e) => eprintln!("CM: {e}"),
+    }
+    Some(lease)
+}
+
+fn slash(name: &str) -> Option<(&'static str, Entry)> {
+    let catalog = HOST.get()?.catalog.read().unwrap();
+    let (key, entry) = catalog.0.get_key_value(&format!("/{name}"))?;
+    Some((intern(&key[1..]), entry.clone()))
 }
 pub fn alias_target(name: &str) -> Option<&'static str> {
     let (_, entry) = slash(name)?;
-    entry.builtin.then(|| &entry.target[1..])
+    entry.builtin.then(|| intern(&entry.target[1..]))
 }
 
 pub fn help(name: &str) -> &'static str {
+    if name == "cm" {
+        return "Reload development mods with /cm reload";
+    }
     slash(name)
-        .map(|(_, entry)| entry.help.as_str())
+        .map(|(_, entry)| intern(&entry.help))
         .filter(|s| !s.is_empty())
         .unwrap_or("CM command")
 }
 
 pub fn lookup(name: &str, allowed: impl FnOnce(&str) -> bool) -> Option<&'static str> {
+    if name == "cm" && HOST.get().is_some() {
+        return Some("cm");
+    }
     let (key, entry) = slash(name)?;
     (!entry.builtin || entry.target[1..] != *key && allowed(&entry.target[1..])).then_some(key)
 }
@@ -225,8 +278,8 @@ pub fn popup<T>(
     make: impl Fn(&'static str) -> T,
 ) -> Vec<T> {
     let Some(host) = HOST.get() else { return items };
-    let additions: Vec<_> = host
-        .catalog
+    let catalog = host.catalog.read().unwrap().clone();
+    let additions: Vec<_> = catalog
         .0
         .iter()
         .filter_map(|(key, e)| {
@@ -243,6 +296,7 @@ pub fn popup<T>(
             ext.disabled.contains_key(&format!("commands.{}", e.target)) || e.renamed
         })
     });
+    items.push(make("cm"));
     items.extend(additions);
     items
 }
@@ -336,6 +390,18 @@ pub fn dispatch<W: 'static>(
     ui: Render<W>,
     builtin: impl FnOnce(&mut W, &str) + Send + 'static,
 ) {
+    if name == "cm"
+        && let Some(h) = hub()
+    {
+        let note = if args.trim() == "reload" {
+            h.request_reload();
+            "Development mods will reload before the next turn."
+        } else {
+            "Usage: /cm reload"
+        };
+        ui(widget, Ui::Notice(note.into()));
+        return;
+    }
     let Some((_, entry)) = slash(name).filter(|(_, entry)| {
         !entry.attribution.is_empty()
             || entry.hidden.is_some()
@@ -351,10 +417,11 @@ pub fn dispatch<W: 'static>(
     };
     tokio::spawn(async move {
         let out = match hub_ref().refresh().await {
-            Ok(()) => hub_ref().command(entry, &args, false).await,
+            Ok(()) => hub_ref().command(&entry, &args, false).await,
             Err(e) => Err(e),
         };
         let tx = send.clone();
+        let target = intern(&entry.target);
         let after = move |_: &mut W| {
             if hub_ref()
                 .extensions()
@@ -365,7 +432,7 @@ pub fn dispatch<W: 'static>(
                 return;
             }
             tokio::spawn(async move {
-                let result = hub_ref().command(entry, &args, true).await;
+                let result = hub_ref().command(&entry, &args, true).await;
                 tx(Reply(Box::new(move |w| match result {
                     Ok(out) => render(w, ui, out, Reply(Box::new(|_| {}))),
                     Err(error) => ui(w, Ui::Notice(error)),
@@ -381,7 +448,7 @@ pub fn dispatch<W: 'static>(
                     out,
                     Reply(Box::new(move |w| {
                         if run {
-                            builtin(w, &entry.target[1..])
+                            builtin(w, &target[1..])
                         }
                         after(w)
                     })),
