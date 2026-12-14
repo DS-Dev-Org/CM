@@ -36,11 +36,11 @@ Path("completed.txt").write_bytes(b"done")
 
 
 @contextmanager
-def project():
-    # 发布版只在系统临时目录以外的私有 home 创建命令别名。工作区沿用构建目录的
-    # 正常权限，setup 单独为 CM home 和 mods 创建私有目录。
-    root = TESTS.parents[2] / "target" / f"security-{uuid4().hex[:12]}"
-    root.mkdir()
+def project(short=False):
+    # 依赖发布版命令别名的用例保留在构建目录。托管 PTY 需要较短的套接字路径。
+    parent = Path("/tmp") if short else TESTS.parents[2] / "target"
+    root = parent / f"security-{uuid4().hex[:12]}"
+    root.mkdir(mode=0o700)
     try:
         subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
         yield root

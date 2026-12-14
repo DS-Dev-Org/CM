@@ -8,18 +8,21 @@ import tomllib
 
 from extensions import check_tui, model_server
 from lifecycle import turns
-from model_io import frames
+from model_io import frames, messages, submit
 from security_checks import configure, project
 
 
-def panel(binary, root, env):
+def panel(binary, root, env, calls):
     if os.name == "nt":
         helper = Path(__file__).parent / "windows/terminal.py"
         subprocess.run([sys.executable, "-I", "-B", str(helper), str(binary), "Targetlanguage"],
                        cwd=root, env=env, timeout=65, check=True)
         return
 
-    def inspect(master, pump, display, _buf):
+    import select
+    import socket
+
+    def inspect(master, pump, display, buf):
         assert "Tip:" not in display()
         for byte in b"/cm config":
             os.write(master, bytes([byte]))
@@ -29,14 +32,40 @@ def panel(binary, root, env):
         pump(12, "Targetlanguage")
         pump(5, "<redacted>")
 
-    check_tui(binary, root, env, scenario=inspect)
+        buf.clear()
+        submit(master, pump, prompt)
+        pump(20, "Nextreply")
+        pump(.5)
+
+    home = Path(env["CODEX_HOME"])
+    endpoint = home / "app-server-control/app-server-control.sock"
+    endpoint.parent.mkdir(mode=0o700, exist_ok=True)
+    # Linux 的 Unix 域套接字路径限长，测试工程使用短路径。
+    with socket.socket(socket.AF_UNIX) as old:
+        old.bind(str(endpoint))
+        old.listen()
+        try:
+            for index in range(16):
+                prompt = f"CM-M03-{index} 中文 空格 '引号' \"双引号\" -- ; $(false)"
+                before = len(calls)
+                check_tui(binary, root, env, scenario=inspect, managed=True)
+                assert not select.select([old], [], [], 0)[0], "托管会话连接了旧后台服务"
+                assert not (home / "packages/app-server-daemon").exists()
+                assert len(calls) == before + 2
+                assert prompt in messages(calls[before]["input"], "user")
+                assert any(item.get("call_id") == f"setting-{before + 1}"
+                           and "CM-SETTINGS-de-true" in str(item.get("output"))
+                           for item in calls[-1]["input"])
+        finally:
+            endpoint.unlink(missing_ok=True)
+    print("CM M03 PTY verified 16 empty-argv starts, native tool round trips and clean exits", flush=True)
 
 
 def seed_config(home, supplied):
     config = home / "config.toml"
     with config.open("ab") as out:
         # 基线 TUI 启动时会持久化读屏检测和模型提示计数，预置已完成的状态。
-        out.write(b'\n[tui]\nscreen_reader_detection_done = true\n')
+        out.write(b'\n[tui]\nscreen_reader_detection_done = true\nalternate_screen = "never"\n')
         out.write(b'[tui.model_availability_nux]\n"gpt-6.1-sol" = 4\n')
         out.write((supplied / "codex-0.177.4.toml").read_bytes())
     official = config.read_bytes()
@@ -55,7 +84,7 @@ def check_management(binary, fixtures):
         calls.append(request)
         step = len(calls)
         events = frames(step, key)
-        if step in (1, 3):
+        if step % 2:
             if step == 1:
                 # 同一线程第一轮尚未执行工具，在另一个进程修改设置。
                 run("mod", "config", "translate", "target_lang=de")
@@ -65,7 +94,7 @@ def check_management(binary, fixtures):
             return [events[0], {"type": "response.output_item.done", "item": call}, events[-1]]
         return events
 
-    with project() as root, model_server(respond) as (url, _):
+    with project(short=os.name == "posix") as root, model_server(respond) as (url, _):
         home, cm, env, _ = configure(binary, fixtures, root, url)
         supplied = root / "supplied"
         cm.rename(supplied)
@@ -142,7 +171,8 @@ def check_management(binary, fixtures):
                 assert any(item.get("call_id") == f"setting-{step}" and expected in str(item.get("output"))
                            for item in calls[step]["input"]), expected
             print("CM 0.175.0 Host accepted Codex 0.177.4 tui.keymap.chat.scroll_down and reloaded settings", flush=True)
-            panel(binary, root, env)
+            panel(binary, root, env, calls)
+            assert dummy not in json.dumps(calls)
             unchanged("TUI 设置面板")
             print("CM managed terminal /cm config verified", flush=True)
         finally:

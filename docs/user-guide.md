@@ -14,6 +14,8 @@ cm mod doctor --json
 
 `list` 给出当前 generation 和每个 mod 的版本、信任档位、启用状态、占用位置及停用原因。标有 `inactive` 的位置当前不生效。JSON 中的 `extensions`、`replaces` 和 `disables` 可用于核对替换与关闭的内置功能。若依赖缺失，按 `doctor` 给出的 ID 和版本范围查找兼容的包。清单自报的来源、静态兼容性和平台实测分别核对。
 
+托管 TUI 在当前进程内运行，默认不连接已有的共享后台服务。远程 app-server、daemon 和外部执行服务不能继承本进程的原生 mod。使用本地会话验证 mod 的效果。
+
 ## 切换和回滚
 
 先从 `cm mod list --json` 记下 `generation`。下面的 `GENERATION` 换成这串完整摘要。

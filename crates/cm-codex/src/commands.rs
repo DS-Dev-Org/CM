@@ -148,6 +148,19 @@ async fn run_inner(
             .collect::<Vec<_>>()
             .join(" ");
     }
+    // 共享后台服务不会继承本进程的原生实例。托管 TUI 必须留在当前 Host。
+    if home.join("current").is_file()
+        && entry
+            .as_ref()
+            .is_none_or(|e| matches!(e.target.as_str(), "resume" | "fork"))
+        && !args
+            .iter()
+            .skip(1)
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--no-daemon")
+    {
+        args.insert(1, "--no-daemon".into());
+    }
     HOST.set(Host {
         hub,
         home,
