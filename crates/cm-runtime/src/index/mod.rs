@@ -885,11 +885,15 @@ async fn stage(
                 .as_deref()
                 .filter(|old| *old != record.object_sha256)
                 .map(|old| (record.id.as_str(), old));
-            mod_install::ingest_for_preview(
+            mod_install::ingest(
                 transaction,
                 &archive_path,
-                replacement,
-                (&receipt_path, &bundle_path),
+                mod_install::Ingest {
+                    replacement,
+                    proof_paths: Some((&receipt_path, &bundle_path)),
+                    preview: true,
+                    stored: None,
+                },
             )?;
             Ok::<(), LoadError>(())
         }
@@ -1012,7 +1016,8 @@ pub async fn run(
                 || output.starts_with(home.join("store"))
                 || output.starts_with(home.join("state"))
                 || output.starts_with(home.join("index"))
-                || output == home.join("cm-profile.json")
+                || output == home.join("current")
+                || output.starts_with(home.join("generations"))
                 || output == home.join("cm-runtime.toml")
                 || output.starts_with(host_root)
                 || official.as_ref().is_some_and(|p| output.starts_with(p))

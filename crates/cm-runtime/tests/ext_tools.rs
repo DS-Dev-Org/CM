@@ -6,7 +6,12 @@
 #[path = "fixture/extensions.rs"]
 mod extensions;
 mod fixture;
-use cm_runtime::{config::Options, metadata, plan, runtime::Hub};
+use cm_runtime::{
+    config::Options,
+    plan,
+    runtime::Hub,
+    store::{Inspect, OpenOptions, Store},
+};
 use extensions::{install, package, run};
 use serde_json::{Value, json};
 use std::fs;
@@ -173,6 +178,18 @@ fn dependency_order_conflict_and_service_bytes() {
         let started = Hub::start(&p.home, &Options::default()).await.unwrap();
         assert!(started.extensions().bindings.is_empty());
         assert!(started.extensions().notices[0].contains("translate-core ^1"));
+        let doctor = Store::open(OpenOptions {
+            home: &p.home,
+            config: &Options::default(),
+        })
+        .unwrap()
+        .inspect(Inspect::Doctor)
+        .unwrap();
+        assert!(
+            doctor["notices"]
+                .to_string()
+                .contains("consumer disabled: requires translate-core ^1")
+        );
         install(
             &p,
             "translate-core",
@@ -261,7 +278,13 @@ fn cycles_only_disable_the_affected_slot() {
             plan.plan().extensions.at("tool.replace", "shell").count(),
             0
         );
-        let list = metadata::run(&p.home, metadata::Command::List, &Options::default()).unwrap();
+        let list = Store::open(OpenOptions {
+            home: &p.home,
+            config: &Options::default(),
+        })
+        .unwrap()
+        .inspect(Inspect::List)
+        .unwrap();
         assert!(list["notices"].to_string().contains("cycle"));
         fs::write(
             p.home.join("cm-runtime.toml"),
@@ -497,7 +520,13 @@ fn three_mod_host_fixture() {
             "",
         );
         fs::write(p.home.join("cm-runtime.toml"),"format_version=2\nenabled=['editor','toolkit','quiet']\n[modules]\nbanner=false\nupdates=false\n").unwrap();
-        let list = metadata::run(&p.home, metadata::Command::List, &Options::default()).unwrap();
+        let list = Store::open(OpenOptions {
+            home: &p.home,
+            config: &Options::default(),
+        })
+        .unwrap()
+        .inspect(Inspect::List)
+        .unwrap();
         assert_eq!(list["mods"].as_object().unwrap().len(), 3);
         assert_eq!(list["disabled"]["telemetry"], json!(["quiet"]));
         assert_eq!(list["disabled"]["banner"], json!(["user"]));
@@ -522,6 +551,16 @@ fn three_mod_host_fixture() {
             install(&p, "searcher", search_provider(), "");
             install(&p, "filter", search_wrapper(), "");
             lifecycle_fixtures(&root);
+            fs::write(
+                root.join("codex-0.177.4.toml"),
+                include_str!("fixture/codex-0.177.4/config.toml"),
+            )
+            .unwrap();
+            let managed = extensions::management();
+            for entry in fs::read_dir(managed.home.join("mods")).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(entry.path(), root.join(entry.file_name())).unwrap();
+            }
             security_fixtures(&p);
             for entry in fs::read_dir(p.home.join("mods"))
                 .unwrap()

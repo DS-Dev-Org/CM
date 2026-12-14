@@ -34,6 +34,13 @@ pub fn configure_cli(command: clap::Command) -> clap::Command {
                 .help("Start without any mods. Use as the first argument.")
                 .action(clap::ArgAction::SetTrue),
         )
+        .arg(
+            clap::Arg::new("cm_set")
+                .long("cm-set")
+                .value_name("KEY=VALUE")
+                .help("Override a CM setting for this launch. Use before the command.")
+                .action(clap::ArgAction::Append),
+        )
         .version(version)
         .long_version(version)
         .override_usage("cm [OPTIONS] [PROMPT]\n       cm [OPTIONS] <COMMAND> [ARGS]")
@@ -45,10 +52,11 @@ pub fn configure_cli(command: clap::Command) -> clap::Command {
 }
 
 pub fn startup(codex_home: &Path) -> Result<PathBuf, LoadError> {
-    cm_cli::bind_host(env!("CM_UPSTREAM_VERSION"))?;
-    Ok(codex_home.join("cm"))
+    let home = codex_home.join("cm");
+    cm_cli::bind_host(env!("CM_UPSTREAM_VERSION"), &home)?;
+    Ok(home)
 }
 
 pub fn cli(command: ManagementCommand, codex_home: &Path) -> Result<(), LoadError> {
-    cm_cli::run(command, &startup(codex_home)?)
+    cm_cli::run(command, &startup(codex_home)?, commands::options())
 }

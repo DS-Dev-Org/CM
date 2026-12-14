@@ -28,12 +28,13 @@ mod manifest;
 pub mod modules;
 pub mod plan;
 pub mod runtime;
+mod settings;
 pub mod state;
 pub mod store;
 mod trust;
 
 #[cfg(feature = "fault-injection")]
-pub use fs::fault::fail_before_rename;
+pub use fs::fault::{count_package_hashes, fail_before_rename, fail_copy, fail_switch};
 
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
@@ -51,6 +52,19 @@ pub mod fuzzing {
         let _ = crate::manifest::parse(bytes);
     }
 
+    pub fn cm_set(bytes: &[u8]) {
+        if let Ok(input) = std::str::from_utf8(bytes) {
+            let mut selection = crate::config::absent(vec![]);
+            let opts = crate::config::Options {
+                profile: None,
+                overrides: vec![input.into()],
+            };
+            if let Ok(legacy) = selection.apply(&opts) {
+                let _ = selection.resolve(&legacy, &Default::default(), false);
+            }
+        }
+    }
+
     pub fn toml(bytes: &[u8]) {
         let _ = crate::config::Selection::parse(bytes);
     }
@@ -63,7 +77,7 @@ pub use loader::pack_cmod;
 pub use manifest::schema as manifest_schema;
 pub use plan as runtime_plan;
 pub use plan::lock as mod_lock;
-pub use store::{launcher, metadata, mod_install, profile, upgrade};
+pub(crate) use store::{mod_install, profile};
 use trust as provenance;
 
 #[derive(Clone)]

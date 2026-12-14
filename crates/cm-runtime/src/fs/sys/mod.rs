@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+pub(crate) mod keyring;
 #[cfg(not(windows))]
 mod linux;
 mod process;
@@ -65,7 +66,7 @@ pub(super) fn discard_file(
     directory.remove(name, expected, false)
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Information {
     pub(crate) identity: Identity,
     pub(crate) size: u64,

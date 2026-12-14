@@ -250,11 +250,15 @@ impl Hub {
                 if std::env::var_os("CM_MANAGED_GENERATION").is_none() {
                     profile::apply_pending(&root, &opts)?;
                 }
-                let prepared = if startup {
-                    plan::prepare_startup(&root, &opts)?
-                } else {
-                    plan::prepare_options(&root, &opts)?
-                };
+                let prepared = plan::build(
+                    &root,
+                    &opts,
+                    if startup {
+                        plan::Source::Startup
+                    } else {
+                        plan::Source::Load
+                    },
+                )?;
                 validate_load(&prepared)?;
                 Ok::<_, LoadError>(prepared)
             })
@@ -480,7 +484,12 @@ fn validate_load(prepared: &plan::PreparedPlan) -> Result<(), LoadError> {
         }
     }
     if let Some(snapshot) = &prepared.managed {
-        if loader::hash(&mod_lock::canonical(prepared.plan())) != snapshot.generation.lock_sha256 {
+        if prepared
+            .baseline_lock
+            .clone()
+            .unwrap_or_else(|| loader::hash(&mod_lock::canonical(prepared.plan())))
+            != snapshot.generation.lock_sha256
+        {
             return Err(LoadError::input(
                 "mod_lock",
                 "",

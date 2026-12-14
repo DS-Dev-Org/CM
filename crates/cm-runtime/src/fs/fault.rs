@@ -17,8 +17,11 @@ use std::cell::Cell;
 #[derive(Clone, Copy)]
 enum Fault {
     Rename(usize),
-    #[cfg(test)]
     Profile(Checkpoint),
+    #[cfg(feature = "fault-injection")]
+    Copy(std::io::ErrorKind),
+    #[cfg(feature = "fault-injection")]
+    Count,
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
@@ -44,6 +47,53 @@ pub fn fail_before_rename<T>(ordinal: std::num::NonZeroUsize, operation: impl Fn
     with_fault(Fault::Rename(ordinal.get()), operation)
 }
 
+#[cfg(feature = "fault-injection")]
+pub fn fail_switch<T>(committed: bool, operation: impl FnOnce() -> T) -> T {
+    with_fault(
+        Fault::Profile(if committed {
+            Checkpoint::DescriptorRenamed
+        } else {
+            Checkpoint::BeforeDescriptorRename
+        }),
+        operation,
+    )
+}
+
+#[cfg(feature = "fault-injection")]
+pub fn fail_copy<T>(kind: std::io::ErrorKind, operation: impl FnOnce() -> T) -> T {
+    with_fault(Fault::Copy(kind), operation)
+}
+
+#[cfg(feature = "fault-injection")]
+pub(crate) fn before_copy() -> Result<(), String> {
+    if let Some(Fault::Copy(kind)) = FAULT.get() {
+        return Err(std::io::Error::from(kind).to_string());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "fault-injection")]
+thread_local! { static HASHES: Cell<usize> = const { Cell::new(0) }; }
+
+#[cfg(feature = "fault-injection")]
+pub fn count_package_hashes<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+    HASHES.set(0);
+    let value = with_fault(Fault::Count, operation);
+    (value, HASHES.get())
+}
+
+#[cfg(feature = "fault-injection")]
+pub(crate) fn hashed(path: &std::path::Path) {
+    if matches!(FAULT.get(), Some(Fault::Count))
+        && path.ancestors().any(|p| {
+            p.file_name()
+                .is_some_and(|n| n == "store" || n == "package")
+        })
+    {
+        HASHES.set(HASHES.get() + 1);
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn at_profile_checkpoint<T>(point: Checkpoint, operation: impl FnOnce() -> T) -> T {
     with_fault(Fault::Profile(point), operation)
@@ -62,7 +112,7 @@ pub(super) fn before_rename() -> Result<(), String> {
 }
 
 pub(crate) fn profile_checkpoint(point: Checkpoint) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fault-injection"))]
     if matches!(FAULT.get(), Some(Fault::Profile(at)) if at == point) {
         return Err(if point == Checkpoint::DescriptorRenamed {
             "committed: injected post-rename sync failure".into()

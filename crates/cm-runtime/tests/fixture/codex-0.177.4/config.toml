@@ -1,0 +1,5 @@
+# 官方 0.177.4 的 TuiChatKeymap 新增了 scroll_down，空数组表示取消此绑定。
+# https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/core/config.schema.json
+# 基线 https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/core/config.schema.json
+[tui.keymap.chat]
+scroll_down = []

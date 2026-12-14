@@ -90,8 +90,14 @@ fn scenario(test: &str) {
     let home = managed::start(test).unwrap();
     let options = cm_runtime::config::Options::default();
     if test == "run_enabled" {
-        use cm_runtime::mod_install::{self, Command};
-        mod_install::run(&home, Command::Enable("example"), &options).unwrap();
+        use cm_runtime::store::{Change as Command, OpenOptions, Store};
+        Store::open(OpenOptions {
+            home: &home,
+            config: &options,
+        })
+        .unwrap()
+        .change(Command::Enable("example"))
+        .unwrap();
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()

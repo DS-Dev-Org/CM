@@ -275,6 +275,27 @@
       ],
       "type": "object"
     },
+    "Field": {
+      "additionalProperties": false,
+      "properties": {
+        "default": true,
+        "description": {
+          "type": "string"
+        },
+        "secret": {
+          "default": false,
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/Kind2"
+        }
+      },
+      "required": [
+        "type",
+        "description"
+      ],
+      "type": "object"
+    },
     "Input": {
       "enum": [
         "none",
@@ -312,6 +333,15 @@
         "response_stream",
         "cli_command",
         "tui_command"
+      ],
+      "type": "string"
+    },
+    "Kind2": {
+      "enum": [
+        "string",
+        "integer",
+        "boolean",
+        "number"
       ],
       "type": "string"
     },
@@ -539,6 +569,12 @@
       },
       "maxItems": 64,
       "type": "array"
+    },
+    "settings": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Field"
+      },
+      "type": "object"
     },
     "state": {
       "anyOf": [

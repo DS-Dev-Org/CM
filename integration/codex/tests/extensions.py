@@ -92,7 +92,7 @@ def check_turn(requests):
         raise AssertionError(f"greet 未正确执行 {outputs}")
 
 
-def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False):
+def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, managed=False):
     import fcntl
     import pty
     import select
@@ -105,7 +105,9 @@ def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False):
                 "CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT": "1"}
     terminal.pop("NO_COLOR", None)
     options = ["--safe-mode"] if safe_mode else []
-    proc = subprocess.Popen([binary, *options, "--no-daemon", "--no-alt-screen"], cwd=cwd, env=terminal,
+    if not managed:
+        options.extend(["--no-daemon", "--no-alt-screen"])
+    proc = subprocess.Popen([binary, *options], cwd=cwd, env=terminal,
                             stdin=slave, stdout=slave, stderr=slave)
     buf = bytearray()
     probes = {
@@ -148,6 +150,14 @@ def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False):
         pump(1)
         if scenario:
             scenario(master, pump, display, buf)
+            if managed:
+                type_command("/quit")
+                os.write(master, b"\r")
+                deadline = time.monotonic() + 30
+                while proc.poll() is None and time.monotonic() < deadline:
+                    if select.select([master], [], [], .1)[0]:
+                        buf.extend(os.read(master, 65536))
+                assert proc.poll() == 0, f"托管 TUI 未正常退出 {proc.poll()}"
             return
         if banner:
             pump(5, "Tip:")
@@ -251,6 +261,8 @@ supports_standalone_web_search = true
 def verify_extensions(binary, fixtures):
     from security_checks import check_security
     from lifecycle import check_lifecycle
+    from management import check_management
+    check_management(binary, fixtures)
     check_lifecycle(binary, fixtures)
     check_security(binary, fixtures)
     with tempfile.TemporaryDirectory(prefix="cm-extensions-") as directory, model_server() as (url, requests):

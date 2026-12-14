@@ -236,12 +236,15 @@ fn verify_registration(expected: &[Contribution], actual: Vec<Contribution>) -> 
 pub(super) fn initialize(
     mut context: crate::crash::Context,
     home: &Path,
-    candidate: loader::Candidate,
+    mut candidate: loader::Candidate,
     config: &[u8],
     state_dir: Option<&Path>,
     lease: Option<Arc<state::Guard>>,
     services: super::worker::Services,
 ) -> Result<Arc<Instance>, LoadError> {
+    candidate
+        .materialize()
+        .map_err(|msg| LoadError::input("input_drift", &candidate.manifest.id, &msg))?;
     let manifest = &candidate.manifest;
     let id = &manifest.id;
     let entry = context

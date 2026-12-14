@@ -18,6 +18,7 @@ use std::{
 
 struct Host {
     hub: Hub,
+    home: std::path::PathBuf,
     catalog: RwLock<Arc<Catalog>>,
     builtin: Vec<String>,
     args: Vec<OsString>,
@@ -42,30 +43,9 @@ pub fn arguments() -> Vec<OsString> {
         .unwrap_or_else(|| std::env::args_os().collect())
 }
 
-// 只认根命令的第一个位置参数。选项值、-- 后的提示词和嵌套子命令不能被当成命令。
-fn command_index(cli: &clap::Command, args: &[OsString]) -> Option<usize> {
-    let mut iter = args.iter().enumerate().skip(1);
-    while let Some((index, raw)) = iter.next() {
-        let s = raw.to_str()?;
-        if s == "--" {
-            return None;
-        }
-        if !s.starts_with('-') {
-            return Some(index);
-        }
-        if s.contains('=') {
-            continue;
-        }
-        if let Some(arg) = cli.get_arguments().find(|a| {
-            a.get_long()
-                .is_some_and(|l| s.strip_prefix("--") == Some(l))
-                || a.get_short().is_some_and(|c| s == format!("-{c}"))
-        }) && arg.get_action().takes_values()
-        {
-            iter.next();
-        }
-    }
-    None
+static OPTIONS: OnceLock<Options> = OnceLock::new();
+pub(crate) fn options() -> &'static Options {
+    OPTIONS.get_or_init(Options::default)
 }
 
 fn print(out: Outcome) -> Result<bool> {
@@ -117,13 +97,24 @@ async fn run_inner(
         let _ = ARGS.set(args);
         return dispatch.await;
     }
-    let index = command_index(&cli, &args);
+    let (opts, index) = cm_cli::root_options(&cli, &mut args)?;
+    if !opts.overrides.is_empty() {
+        let _ = ARGS.set(args.clone());
+        let _ = OPTIONS.set(opts);
+    }
     let raw = index.and_then(|i| args[i].to_str());
-    if !home.join("cm").is_dir() || matches!(raw, Some("mod" | "self")) {
+    if matches!(raw, Some("mod" | "self"))
+        || (!home.join("cm").is_dir()
+            && options().overrides.is_empty()
+            && args
+                .iter()
+                .skip(1)
+                .any(|arg| matches!(arg.to_str(), Some("--help" | "-h" | "--version" | "-V"))))
+    {
         return dispatch.await;
     }
     let home = crate::startup(home)?;
-    let hub = Hub::start(&home, &Options::default()).await?;
+    let hub = Hub::start(&home, options()).await?;
     let builtin = cli
         .get_subcommands()
         .map(|s| s.get_name().to_owned())
@@ -157,8 +148,22 @@ async fn run_inner(
             .collect::<Vec<_>>()
             .join(" ");
     }
+    // 共享后台服务不会继承本进程的原生实例。托管 TUI 必须留在当前 Host。
+    if home.join("current").is_file()
+        && entry
+            .as_ref()
+            .is_none_or(|e| matches!(e.target.as_str(), "resume" | "fork"))
+        && !args
+            .iter()
+            .skip(1)
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--no-daemon")
+    {
+        args.insert(1, "--no-daemon".into());
+    }
     HOST.set(Host {
         hub,
+        home,
         catalog: RwLock::new(Arc::new(catalog)),
         builtin,
         args,
@@ -257,7 +262,7 @@ pub fn alias_target(name: &str) -> Option<&'static str> {
 
 pub fn help(name: &str) -> &'static str {
     if name == "cm" {
-        return "Reload development mods with /cm reload";
+        return "Manage settings with /cm config or reload development mods with /cm reload";
     }
     slash(name)
         .map(|(_, entry)| intern(&entry.help))
@@ -393,11 +398,27 @@ pub fn dispatch<W: 'static>(
     if name == "cm"
         && let Some(h) = hub()
     {
-        let note = if args.trim() == "reload" {
+        let args = args.trim();
+        if let Some(rest) = args
+            .strip_prefix("config")
+            .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+        {
+            let home = HOST.get().expect("CM host is running").home.clone();
+            let rest = rest.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let panel = cm_cli::config_panel(&home, &rest);
+                send(Reply(Box::new(move |widget| match panel {
+                    Ok(text) => ui(widget, Ui::Text(text)),
+                    Err(e) => ui(widget, Ui::Notice(e.to_string())),
+                })));
+            });
+            return;
+        }
+        let note = if args == "reload" {
             h.request_reload();
             "Development mods will reload before the next turn."
         } else {
-            "Usage: /cm reload"
+            "Usage: /cm config [id] [field=value] or /cm reload"
         };
         ui(widget, Ui::Notice(note.into()));
         return;

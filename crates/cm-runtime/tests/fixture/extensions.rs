@@ -20,6 +20,35 @@ pub fn run(name: &str, test: impl Future<Output = ()>) {
         .block_on(async { tokio::time::timeout(WAIT * 15, test).await.unwrap() });
 }
 
+#[allow(dead_code)] // 仅供设置测试与 Host 夹具生成使用。
+pub fn management() -> Package {
+    let p = package();
+    install(
+        &p,
+        "translate",
+        serde_json::json!([
+            {"id":"settings","kind":"tool","resource":"greet","description":"Show fixture settings status.",
+             "parameters":{"type":"object","properties":{},"additionalProperties":false}},
+            {"id":"show-settings","kind":"cli_command","resource":"showsettings","description":"Show fixture configuration"}
+        ]),
+        r#"
+[settings.target_lang]
+type = "string"
+description = "Target language"
+default = "fr"
+[settings.attempts]
+type = "integer"
+description = "Attempt limit"
+default = 3
+[settings.api_key]
+type = "string"
+description = "Translation API key"
+secret = true
+"#,
+    );
+    p
+}
+
 pub fn package() -> Package {
     let p = fixture::fixture("normal", false);
     fs::remove_file(&p.archive).unwrap();

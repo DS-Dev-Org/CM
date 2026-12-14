@@ -279,21 +279,21 @@ struct Store {
     home_id: String,
 }
 
+struct OpenOptions<'a> {
+    home: &'a Path,
+    exclusive: bool,
+    initialize: bool,
+    acquire_lease: bool,
+}
+
 impl Store {
-    fn open(home: &Path, exclusive: bool) -> Result<Self> {
-        Self::open_mode(home, exclusive, true)
-    }
-
-    fn open_mode(home: &Path, exclusive: bool, initialize: bool) -> Result<Self> {
-        Self::open_snapshot(home, exclusive, initialize, true)
-    }
-
-    fn open_snapshot(
-        home: &Path,
-        exclusive: bool,
-        initialize: bool,
-        acquire_lease: bool,
-    ) -> Result<Self> {
+    fn open(options: OpenOptions<'_>) -> Result<Self> {
+        let OpenOptions {
+            home,
+            exclusive,
+            initialize,
+            acquire_lease,
+        } = options;
         let child = |parent: &Directory, name: &str| {
             if initialize {
                 parent.child(name)
@@ -495,7 +495,12 @@ impl UpgradeState {
                 "finish pending state cleanup before upgrade",
             ));
         }
-        let store = Store::open_mode(home, true, false)?;
+        let store = Store::open(OpenOptions {
+            home,
+            exclusive: true,
+            initialize: false,
+            acquire_lease: true,
+        })?;
         let pins = view
             .map(|view| {
                 let tree = store.tree(view)?;
@@ -917,7 +922,12 @@ fn new_view(store: &Store) -> Result<View> {
 
 fn guard(home: &Path, exclusive: bool) -> Result<Guard> {
     Ok(Guard {
-        store: Store::open(home, exclusive)?,
+        store: Store::open(OpenOptions {
+            home,
+            exclusive,
+            initialize: true,
+            acquire_lease: true,
+        })?,
         writers: Vec::new(),
         pins: Vec::new(),
     })
@@ -940,7 +950,12 @@ pub(crate) fn preview(
         return Ok(());
     };
     view.validate()?;
-    let store = Store::open_snapshot(home, false, false, false)?;
+    let store = Store::open(OpenOptions {
+        home,
+        exclusive: false,
+        initialize: false,
+        acquire_lease: false,
+    })?;
     let tree = store.tree(view)?;
     let capture = capture_tree(&tree, &view.owners)?;
     for (id, next) in contracts {
@@ -1204,8 +1219,12 @@ fn read_generation(transaction: &Transaction, id: &str) -> Result<(Generation, P
     if !loader::digest(id) {
         return Err(failure("state_checkpoint", "invalid generation identity"));
     }
-    let (bytes, pin) = read_marker(&transaction.generations, id, 4 * 1024 * 1024)
-        .map_err(|_| failure("state_checkpoint", "generation is absent or unsafe"))?;
+    let (bytes, pin) = read_marker(
+        &open_child(&transaction.generations, id)?,
+        "manifest.json",
+        4 * 1024 * 1024,
+    )
+    .map_err(|_| failure("state_checkpoint", "generation is absent or unsafe"))?;
     let generation: Generation = serde_json::from_slice(&bytes)
         .map_err(|_| failure("state_checkpoint", "invalid generation"))?;
     generation
@@ -1224,14 +1243,14 @@ fn checkpoint(mut transaction: Transaction, options: &Options) -> Result<Value> 
     exclusive(&mut transaction)?;
     let current = profile::snapshot_for(&transaction.root.path, false)?
         .ok_or_else(|| failure("state_checkpoint", "no committed managed profile"))?;
-    let prepared = crate::runtime_plan::prepare_managed(
+    let prepared = crate::runtime_plan::build(
         &transaction.root.path,
         options,
-        Snapshot::candidate(
+        crate::runtime_plan::Source::Managed(&Snapshot::candidate(
             &transaction.root.path,
             transaction.host.clone(),
             transaction.next.clone(),
-        )?,
+        )?),
     )?;
     prepared.revalidate()?;
     let held = transaction.state_guard.as_ref().expect("checkpoint guard");
@@ -2411,7 +2430,9 @@ mod tests {
             let current =
                 Snapshot::candidate(&home.0, tx.host.clone(), generation.clone()).unwrap();
             tx.generations
-                .create_file(&current.generation_id, &profile::canonical(&generation))
+                .child(&current.generation_id)
+                .unwrap()
+                .create_file("manifest.json", &profile::canonical(&generation))
                 .unwrap();
             tx.base = Some(current);
             tx.next = generation.clone();
@@ -2539,7 +2560,7 @@ mod tests {
             FAULT.set(0);
             assert!(result.is_err());
             assert!(candidate.next.state.is_none());
-            assert!(!target.0.join("cm-profile.json").exists());
+            assert!(!target.0.join("current").exists());
             let store = &candidate.state_guard.as_ref().unwrap().store;
             assert!(
                 names(&store.trees)
@@ -2585,7 +2606,7 @@ mod tests {
         assert!(restore(&mut transaction, &target, &generation, &checkpoint).is_err());
         FAULT.set(0);
         assert_eq!(profile::canonical(&transaction.next), before);
-        assert!(!home.0.join("cm-profile.json").exists());
+        assert!(!home.0.join("current").exists());
         let store = &transaction.state_guard.as_ref().unwrap().store;
         assert!(
             names(&store.trees)
@@ -2659,7 +2680,7 @@ mod tests {
                 "{field}"
             );
             assert_eq!(profile::canonical(&transaction.next), before);
-            assert!(!home.0.join("cm-profile.json").exists());
+            assert!(!home.0.join("current").exists());
         }
     }
 
@@ -2672,7 +2693,7 @@ mod tests {
         assert!(restore(&mut transaction, &target, &generation, &checkpoint).is_err());
         FAULT.set(0);
         assert_eq!(profile::canonical(&transaction.next), before);
-        assert!(!home.0.join("cm-profile.json").exists());
+        assert!(!home.0.join("current").exists());
         let store = &transaction.state_guard.as_ref().unwrap().store;
         assert_eq!(
             fs::read(

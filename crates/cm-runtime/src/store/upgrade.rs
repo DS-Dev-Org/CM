@@ -10,7 +10,6 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::config::Options;
 use crate::profile::{Directory, Transaction, UpgradeSource, object_path};
 use crate::{LoadError, loader, mod_install, mod_lock, package, runtime_plan, state};
 
@@ -180,221 +179,256 @@ fn revalidate_objects(
     Ok(())
 }
 
-/// Static diagnostics and a single atomic candidate commit; never runs native Mod code.
-pub fn run(
-    home: &Path,
-    candidate: &Path,
-    check: bool,
-    variants: &[PathBuf],
-    options: &Options,
-) -> Result<Value, LoadError> {
-    crate::profile::validate_environment(home)?;
-    if variants.len() > 32 {
-        return Err(failure(
-            "upgrade_variant",
-            "variant count exceeds installed package limit",
-        ));
-    }
-    let target_host = package::managed_identity()?;
-    let target_package = package::PackagePin::capture(&target_host)?;
-    let executable =
-        loader::current_executable().map_err(|e| failure("host_identity", &e.to_string()))?;
-    let current = runtime_plan::HostIdentity::read(&executable)?;
-    let mut declared = target_package.identity.clone();
-    if declared.codex_version.is_none() {
-        declared.codex_version.clone_from(&current.codex_version);
-    }
-    if declared != current {
-        return Err(failure(
-            "host_identity",
-            "package and executing Host identities differ",
-        ));
-    }
-    let source = UpgradeSource::open(home)?;
-    let source_root = source
-        .snapshot
-        .host
-        .executable
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| failure("host_identity", "missing source Host root"))?;
-    let target_root = target_host
-        .executable
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| failure("host_identity", "missing target Host root"))?;
-    let destination = Destination::capture(candidate, home, &[source_root, target_root])?;
-    let mut source_state =
-        state::UpgradeState::capture(home, source.snapshot.generation.state.as_ref())?;
-    let original = runtime_plan::prepare_upgrade(
-        home,
-        options,
-        &source.snapshot,
-        &BTreeMap::new(),
-        Some(source.package.identity.clone()),
-    )?;
-    // Generations store the canonical lock digest, not a separate lock file.
-    if lock(&original) != source.snapshot.generation.lock_sha256 {
-        return Err(failure(
-            "upgrade_source_lock",
-            "source lock cannot be reproduced with these configuration options",
-        ));
-    }
-    let mut replacements = BTreeMap::new();
-    for input in variants {
-        let input =
-            std::path::absolute(input).map_err(|e| failure("upgrade_variant", &e.to_string()))?;
-        if overlaps(&input, home)
-            || overlaps(&input, candidate)
-            || overlaps(&input, source_root)
-            || overlaps(&input, target_root)
-        {
+impl super::Store<'_> {
+    /// Static diagnostics and a single atomic candidate commit; never runs native Mod code.
+    pub fn upgrade(
+        &self,
+        candidate: &Path,
+        check: bool,
+        variants: &[PathBuf],
+    ) -> Result<Value, LoadError> {
+        let super::OpenOptions {
+            home,
+            config: options,
+        } = self.0;
+        if variants.len() > 32 {
             return Err(failure(
                 "upgrade_variant",
-                "variant overlaps protected inputs",
+                "variant count exceeds installed package limit",
             ));
         }
-        let snapshot = loader::installation_snapshot(&input)?;
-        let Some(old) = source.snapshot.generation.installed.get(&snapshot.id) else {
-            return Err(LoadError::input(
-                "upgrade_variant",
-                &snapshot.id,
-                "variant ID is not installed",
-            ));
-        };
-        let previous = loader::read_manifest(&object_path(home, old))?.0;
-        let next = &snapshot.manifest;
-        if previous.version != next.version || replacements.contains_key(&snapshot.id) {
-            return Err(LoadError::input(
-                "upgrade_variant",
-                &snapshot.id,
-                "variant must have the same version and a unique installed ID",
+        let target_host = package::managed_identity()?;
+        let target_package = package::PackagePin::capture(&target_host)?;
+        let executable =
+            loader::current_executable().map_err(|e| failure("host_identity", &e.to_string()))?;
+        let current = runtime_plan::HostIdentity::read(&executable)?;
+        let mut declared = target_package.identity.clone();
+        if declared.codex_version.is_none() {
+            declared.codex_version.clone_from(&current.codex_version);
+        }
+        if declared != current {
+            return Err(failure(
+                "host_identity",
+                "package and executing Host identities differ",
             ));
         }
-        replacements.insert(snapshot.id, (input, snapshot.sha256));
-    }
-    let target =
-        runtime_plan::prepare_upgrade(home, options, &source.snapshot, &replacements, None)?;
-    if let Some(state) = &source_state {
-        state.check_contracts(target.state_contracts())?;
-    }
-    let expected = lock(&target);
-    let mut retained = Vec::new();
-    let mut retained_bytes = 0_usize;
-    if let Some(state) = &source_state {
-        for (id, digest) in state.objects() {
-            if source.snapshot.generation.installed.get(&id) == Some(&digest) {
-                continue;
-            }
-            let path = object_path(home, &digest);
-            let snapshot = loader::stored_snapshot(&path)?;
-            if snapshot.id != id || snapshot.sha256 != digest {
-                return Err(LoadError::input(
-                    "input_drift",
-                    &id,
-                    "retained state object differs from its address",
+        let source = UpgradeSource::open(home)?;
+        let source_root = source
+            .snapshot
+            .host
+            .executable
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| failure("host_identity", "missing source Host root"))?;
+        let target_root = target_host
+            .executable
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| failure("host_identity", "missing target Host root"))?;
+        let destination = Destination::capture(candidate, home, &[source_root, target_root])?;
+        let mut source_state =
+            state::UpgradeState::capture(home, source.snapshot.generation.state.as_ref())?;
+        let original = runtime_plan::build(
+            home,
+            options,
+            runtime_plan::Source::Upgrade {
+                source: &source.snapshot,
+                variants: &BTreeMap::new(),
+                host: Some(&source.package.identity),
+            },
+        )?;
+        // Generations store the canonical lock digest, not a separate lock file.
+        if lock(&original) != source.snapshot.generation.lock_sha256 {
+            return Err(failure(
+                "upgrade_source_lock",
+                "source lock cannot be reproduced with these configuration options",
+            ));
+        }
+        let mut replacements = BTreeMap::new();
+        for input in variants {
+            let input = std::path::absolute(input)
+                .map_err(|e| failure("upgrade_variant", &e.to_string()))?;
+            if overlaps(&input, home)
+                || overlaps(&input, candidate)
+                || overlaps(&input, source_root)
+                || overlaps(&input, target_root)
+            {
+                return Err(failure(
+                    "upgrade_variant",
+                    "variant overlaps protected inputs",
                 ));
             }
-            retained_bytes += snapshot.files.values().map(Vec::len).sum::<usize>();
-            if retained_bytes > 256 * 1024 * 1024 {
-                return Err(failure("budget", "retained package snapshot byte limit"));
+            let snapshot = loader::installation_snapshot(&input)?;
+            let Some(old) = source.snapshot.generation.installed.get(&snapshot.id) else {
+                return Err(LoadError::input(
+                    "upgrade_variant",
+                    &snapshot.id,
+                    "variant ID is not installed",
+                ));
+            };
+            let previous = loader::read_manifest(&object_path(home, old))?.0;
+            let next = &snapshot.manifest;
+            if previous.version != next.version || replacements.contains_key(&snapshot.id) {
+                return Err(LoadError::input(
+                    "upgrade_variant",
+                    &snapshot.id,
+                    "variant must have the same version and a unique installed ID",
+                ));
             }
-            retained.push((path, snapshot));
+            replacements.insert(snapshot.id, (input, snapshot.sha256));
         }
-    }
-    let revalidate = || -> Result<(), LoadError> {
-        source.revalidate()?;
-        target_package.revalidate()?;
-        original.revalidate_inputs()?;
-        target.revalidate()?;
-        revalidate_objects(&retained)
-    };
-    revalidate()?;
-    destination.revalidate(None)?;
-    let mut report = json!({
-        "schema_version":2, "operation":"upgrade", "declared_compatible":true,
-        "verified":false, "already_native_executed":false, "committed":false,
-        "source_home":home, "candidate_home":candidate,
-        "source_generation":source.snapshot.generation_id,
-        "source_lock_sha256":source.snapshot.generation.lock_sha256,
-        "target_lock_sha256":expected,
-        "source_host":{"release_id":source.package.release_id,"identity":source.package.identity},
-        "target_host":{"release_id":target_package.release_id,"identity":current},
-        "variants":replacements.iter().map(|(id, (_, digest))| (id, digest)).collect::<BTreeMap<_, _>>(),
-        "candidate_manifests":target.plan().candidate_manifests,
-        "candidate_contents":target.plan().candidate_contents,
-        "installed":source.snapshot.generation.installed,
-        "enabled":source.snapshot.generation.enabled,
-        "config":target.plan().config, "state_contracts":target.state_contracts(),
-        "restart_required":true, "data_preserved":true
-    });
-    if check {
+        let target = runtime_plan::build(
+            home,
+            options,
+            runtime_plan::Source::Upgrade {
+                source: &source.snapshot,
+                variants: &replacements,
+                host: None,
+            },
+        )?;
         if let Some(state) = &source_state {
-            state.revalidate()?;
+            state.check_contracts(target.state_contracts())?;
         }
-        return Ok(report);
-    }
-    let mut transaction = Transaction::begin_candidate(candidate, target_host)?;
-    let created = Directory::open(candidate).map_err(|e| failure("input_drift", &e))?;
-    destination.revalidate(Some(&created))?;
-    // Retained state may refer to an older object with the same installed ID.
-    for (path, snapshot) in &retained {
+        let expected = lock(&target);
+        let mut retained = Vec::new();
+        let mut retained_bytes = 0_usize;
+        if let Some(state) = &source_state {
+            for (id, digest) in state.objects() {
+                if source.snapshot.generation.installed.get(&id) == Some(&digest) {
+                    continue;
+                }
+                let path = object_path(home, &digest);
+                let snapshot = loader::stored_snapshot(&path)?;
+                if snapshot.id != id || snapshot.sha256 != digest {
+                    return Err(LoadError::input(
+                        "input_drift",
+                        &id,
+                        "retained state object differs from its address",
+                    ));
+                }
+                retained_bytes += snapshot.files.values().map(Vec::len).sum::<usize>();
+                if retained_bytes > 256 * 1024 * 1024 {
+                    return Err(failure("budget", "retained package snapshot byte limit"));
+                }
+                retained.push((path, snapshot));
+            }
+        }
+        let revalidate = || -> Result<(), LoadError> {
+            source.revalidate()?;
+            target_package.revalidate()?;
+            original.revalidate_inputs()?;
+            target.revalidate()?;
+            revalidate_objects(&retained)
+        };
+        revalidate()?;
+        destination.revalidate(None)?;
+        let mut report = json!({
+            "schema_version":2, "operation":"upgrade", "declared_compatible":true,
+            "verified":false, "already_native_executed":false, "committed":false,
+            "source_home":home, "candidate_home":candidate,
+            "source_generation":source.snapshot.generation_id,
+            "source_lock_sha256":source.snapshot.generation.lock_sha256,
+            "target_lock_sha256":expected,
+            "source_host":{"release_id":source.package.release_id,"identity":source.package.identity},
+            "target_host":{"release_id":target_package.release_id,"identity":current},
+            "variants":replacements.iter().map(|(id, (_, digest))| (id, digest)).collect::<BTreeMap<_, _>>(),
+            "candidate_manifests":target.plan().candidate_manifests,
+            "candidate_contents":target.plan().candidate_contents,
+            "installed":source.snapshot.generation.installed,
+            "enabled":source.snapshot.generation.enabled,
+            "config":target.plan().config, "state_contracts":target.state_contracts(),
+            "restart_required":true, "data_preserved":true
+        });
+        if check {
+            if let Some(state) = &source_state {
+                state.revalidate()?;
+            }
+            return Ok(report);
+        }
+        let mut transaction = Transaction::begin_candidate(candidate, target_host)?;
+        let created = Directory::open(candidate).map_err(|e| failure("input_drift", &e))?;
+        destination.revalidate(Some(&created))?;
+        // Retained state may refer to an older object with the same installed ID.
+        for (path, snapshot) in &retained {
+            transaction.next.installed.clear();
+            transaction.next.installation_order.clear();
+            transaction.next.enabled.clear();
+            mod_install::ingest(
+                &mut transaction,
+                path,
+                mod_install::Ingest {
+                    stored: Some(&snapshot.sha256),
+                    ..Default::default()
+                },
+            )?;
+            if transaction.next.installed.get(&snapshot.id) != Some(&snapshot.sha256) {
+                return Err(failure(
+                    "input_drift",
+                    "retained object changed during copy",
+                ));
+            }
+        }
         transaction.next.installed.clear();
         transaction.next.installation_order.clear();
         transaction.next.enabled.clear();
-        mod_install::ingest(&mut transaction, path, None)?;
-        if transaction.next.installed.get(&snapshot.id) != Some(&snapshot.sha256) {
-            return Err(failure(
-                "input_drift",
-                "retained object changed during copy",
-            ));
+        for (_, path, digest) in source.snapshot.packages() {
+            mod_install::ingest(
+                &mut transaction,
+                &path,
+                mod_install::Ingest {
+                    stored: Some(&digest),
+                    ..Default::default()
+                },
+            )?;
         }
-    }
-    transaction.next.installed.clear();
-    transaction.next.installation_order.clear();
-    transaction.next.enabled.clear();
-    for (_, path, _) in source.snapshot.packages() {
-        mod_install::ingest(&mut transaction, &path, None)?;
-    }
-    for (id, (path, _)) in &replacements {
-        let old = &source.snapshot.generation.installed[id];
-        mod_install::ingest(&mut transaction, path, Some((id, old)))?;
-    }
-    transaction.next.installation_order = source.snapshot.generation.installation_order.clone();
-    transaction.next.enabled = source.snapshot.generation.enabled.clone();
-    transaction.next.consumed = source.snapshot.generation.consumed.clone();
-    transaction
-        .next
-        .consumed
-        .extend(replacements.values().map(|(_, digest)| digest.clone()));
-    if source.snapshot.generation.config_sha256.is_some() {
-        let (bytes, _) = loader::read_input(&home.join("cm-runtime.toml"), loader::MAX_MANIFEST)
-            .map_err(|e| failure("input_drift", &e))?;
+        for (id, (path, _)) in &replacements {
+            let old = &source.snapshot.generation.installed[id];
+            mod_install::ingest(
+                &mut transaction,
+                path,
+                mod_install::Ingest {
+                    replacement: Some((id, old)),
+                    ..Default::default()
+                },
+            )?;
+        }
+        transaction.next.installation_order = source.snapshot.generation.installation_order.clone();
+        transaction.next.enabled = source.snapshot.generation.enabled.clone();
+        transaction.next.consumed = source.snapshot.generation.consumed.clone();
         transaction
-            .root
-            .create_file("cm-runtime.toml", &bytes)
-            .map_err(|e| failure("upgrade_copy", &e))?;
-    }
-    if let Some(state) = &mut source_state {
-        state.copy_into(&mut transaction)?;
-    }
-    let result = transaction.commit_checked(options, |prepared| {
-        revalidate()?;
-        if let Some(state) = &source_state {
-            state.revalidate()?;
+            .next
+            .consumed
+            .extend(replacements.values().map(|(_, digest)| digest.clone()));
+        if source.snapshot.generation.config_sha256.is_some() {
+            let (bytes, _) =
+                loader::read_input(&home.join("cm-runtime.toml"), loader::MAX_MANIFEST)
+                    .map_err(|e| failure("input_drift", &e))?;
+            transaction
+                .root
+                .create_file("cm-runtime.toml", &bytes)
+                .map_err(|e| failure("upgrade_copy", &e))?;
         }
-        destination.revalidate(Some(&created))?;
-        if lock(prepared) != expected {
-            return Err(failure(
-                "input_drift",
-                "candidate lock differs from the checked plan",
-            ));
+        if let Some(state) = &mut source_state {
+            state.copy_into(&mut transaction)?;
         }
-        Ok(())
-    })?;
-    report["committed"] = json!(true);
-    report["generation"] = result["generation"].clone();
-    Ok(report)
+        let result = transaction.commit_checked(options, |prepared| {
+            revalidate()?;
+            if let Some(state) = &source_state {
+                state.revalidate()?;
+            }
+            destination.revalidate(Some(&created))?;
+            if lock(prepared) != expected {
+                return Err(failure(
+                    "input_drift",
+                    "candidate lock differs from the checked plan",
+                ));
+            }
+            Ok(())
+        })?;
+        report["committed"] = json!(true);
+        report["generation"] = result["generation"].clone();
+        Ok(report)
+    }
 }
 
 #[cfg(test)]

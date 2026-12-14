@@ -46,7 +46,7 @@ pub enum LoadRule {
 impl LoadRule {
     pub(crate) fn from_code(code: &str) -> Self {
         match code {
-            "manifest_parse" => Self::Manifest,
+            "manifest_parse" | "setting" | "configuration" => Self::Manifest,
             "abi" | "compatibility" | "unknown_capability" => Self::Compatibility,
             "installation" | "package_write" | "package_input" | "package" => Self::Package,
             "missing_hook"

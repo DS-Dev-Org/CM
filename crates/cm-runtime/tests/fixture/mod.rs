@@ -143,7 +143,7 @@ preserve = true"#,
     assert!(name.starts_with(&format!("example-{version}-")) && !name.ends_with("-any.cmod"));
     let archive = home.join("mods").join(name);
     std::fs::write(&archive, bytes).unwrap();
-    host::bind_launch("0.1.0", "0.175.0").unwrap();
+    host::bind_launch("0.1.0", "0.175.0", &home).unwrap();
     Package {
         _root: root,
         home,

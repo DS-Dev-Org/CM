@@ -116,10 +116,34 @@ pub(crate) struct ManagedHost {
     pub target: String,
 }
 
+impl ManagedHost {
+    pub(crate) fn protected_root(&self) -> Result<&Path, String> {
+        if self.inventory_sha256 == loader::hash(b"cm.standalone.v1") {
+            Ok(&self.executable)
+        } else {
+            self.executable
+                .parent()
+                .and_then(Path::parent)
+                .ok_or("missing Host root".into())
+        }
+    }
+}
+
 pub(crate) fn managed_identity() -> Result<ManagedHost, LoadError> {
-    validate(false)?;
     let executable = loader::current_executable()
         .map_err(|e| LoadError::input("package", "", &e.to_string()))?;
+    let identity = super::HostIdentity::read(&executable)?;
+    if identity.build_id == format!("sha256:{}", identity.executable_sha256)
+        && !packaged(&executable)?
+    {
+        return Ok(ManagedHost {
+            executable,
+            executable_sha256: identity.executable_sha256,
+            inventory_sha256: loader::hash(b"cm.standalone.v1"),
+            target: loader::TARGET.into(),
+        });
+    }
+    validate(false)?;
     let inventory = executable
         .parent()
         .and_then(Path::parent)
@@ -128,8 +152,7 @@ pub(crate) fn managed_identity() -> Result<ManagedHost, LoadError> {
     let (_, pin) = loader::read_input(&inventory, 4 * 1024 * 1024)
         .map_err(|e| LoadError::input("package", "", &e))?;
     Ok(ManagedHost {
-        executable_sha256: loader::executable_hash(&executable)
-            .map_err(|e| LoadError::input("package", "", &e))?,
+        executable_sha256: identity.executable_sha256,
         executable,
         inventory_sha256: pin.sha256().to_owned(),
         target: loader::TARGET.into(),
@@ -143,6 +166,14 @@ fn validate(allow_development: bool) -> Result<(), LoadError> {
 }
 
 pub(crate) fn validate_at(executable: &Path, allow_development: bool) -> Result<(), LoadError> {
+    validate_members(executable, allow_development, None)
+}
+
+fn validate_members(
+    executable: &Path,
+    allow_development: bool,
+    cached: Option<(&ManagedHost, &VerifiedHost)>,
+) -> Result<(), LoadError> {
     let result = (|| -> Result<(), String> {
         let root = executable
             .parent()
@@ -169,6 +200,11 @@ pub(crate) fn validate_at(executable: &Path, allow_development: bool) -> Result<
         if bytes.len() > 4 * 1024 * 1024 {
             return Err("package inventory exceeds limit".into());
         }
+        if let Some((host, _)) = cached
+            && loader::hash(&bytes) != host.inventory_sha256
+        {
+            return Err("Host inventory changed".into());
+        }
         let inventory: Inventory =
             serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         if inventory.schema_version != 1
@@ -178,11 +214,17 @@ pub(crate) fn validate_at(executable: &Path, allow_development: bool) -> Result<
             return Err("unsupported package inventory".into());
         }
         let mut paths = std::collections::BTreeSet::new();
-        for entry in &inventory.files {
+        for (index, entry) in inventory.files.iter().enumerate() {
             if !relative(&entry.path) || !paths.insert(entry.path.as_str()) {
                 return Err("invalid/duplicate package path".into());
             }
             let path = root.join(&entry.path);
+            if let Some((_, cache)) = cached
+                && cache.files.get(index + 1)
+                    == Some(&file_identity(&path).map_err(|e| e.to_string())?)
+            {
+                continue;
+            }
             let metadata =
                 fs::symlink_metadata(&path).map_err(|error| format!("{}: {error}", entry.path))?;
             let hash = if cfg!(not(windows)) && entry.mode == "120000" && metadata.is_symlink() {
@@ -248,9 +290,9 @@ pub(crate) fn validate_at(executable: &Path, allow_development: bool) -> Result<
     result.map_err(|message| LoadError::new("package", false, &message))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg(not(windows))]
-struct FileIdentity {
+pub(super) struct FileIdentity {
     path: PathBuf,
     device: u64,
     inode: u64,
@@ -261,14 +303,14 @@ struct FileIdentity {
 }
 
 #[cfg(windows)]
-#[derive(PartialEq, Eq)]
-struct FileIdentity {
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct FileIdentity {
     path: PathBuf,
     information: loader::Information,
 }
 
 #[cfg(windows)]
-fn file_identity(path: &Path) -> Result<FileIdentity, LoadError> {
+pub(super) fn file_identity(path: &Path) -> Result<FileIdentity, LoadError> {
     let invalid = || {
         LoadError::input(
             "upgrade_package",
@@ -292,7 +334,7 @@ fn file_identity(path: &Path) -> Result<FileIdentity, LoadError> {
 }
 
 #[cfg(not(windows))]
-fn file_identity(path: &Path) -> Result<FileIdentity, LoadError> {
+pub(super) fn file_identity(path: &Path) -> Result<FileIdentity, LoadError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|_| LoadError::input("upgrade_package", "", "missing Host package member"))?;
     Ok(FileIdentity {
@@ -304,6 +346,123 @@ fn file_identity(path: &Path) -> Result<FileIdentity, LoadError> {
         modified: (metadata.mtime(), metadata.mtime_nsec()),
         changed: (metadata.ctime(), metadata.ctime_nsec()),
     })
+}
+
+pub(super) fn packaged(executable: &Path) -> Result<bool, LoadError> {
+    let Some(bin) = executable
+        .parent()
+        .filter(|bin| bin.file_name() == Some(std::ffi::OsStr::new("bin")))
+    else {
+        return Ok(false);
+    };
+    let root = bin
+        .parent()
+        .ok_or_else(|| LoadError::input("package", "", "missing package root"))?;
+    for name in ["cm-host.json", "cm-runtime-files.json"] {
+        match root.join(name).symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(LoadError::input("package", "", &e.to_string())),
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VerifiedHost {
+    identity: super::HostIdentity,
+    files: Vec<FileIdentity>,
+}
+
+impl VerifiedHost {
+    pub(crate) fn capture(host: &ManagedHost) -> Result<Option<Self>, LoadError> {
+        if loader::current_executable().ok().as_ref() != Some(&host.executable) {
+            return Ok(None);
+        }
+        let identity = super::HostIdentity::read(&host.executable)?;
+        let files = if packaged(&host.executable)? {
+            let pin = PackagePin::capture(host)?;
+            let mut identity_in_package = pin.identity;
+            if identity_in_package.codex_version.is_none() {
+                identity_in_package
+                    .codex_version
+                    .clone_from(&identity.codex_version);
+            }
+            if identity_in_package != identity {
+                return Err(LoadError::input(
+                    "host_identity",
+                    "",
+                    "Host package differs from process",
+                ));
+            }
+            pin.members
+        } else {
+            vec![file_identity(&host.executable)?]
+        };
+        Ok(Some(Self { identity, files }))
+    }
+
+    pub(crate) fn verify(&self, host: &ManagedHost) -> Result<&super::HostIdentity, LoadError> {
+        let invalid = || LoadError::input("host_identity", "", "managed Host verification failed");
+        let executable = loader::current_executable().map_err(|_| invalid())?;
+        if executable != host.executable
+            || host.target != loader::TARGET
+            || host.executable_sha256 != self.identity.executable_sha256
+            || self.identity.target != host.target
+            || !loader::digest(&host.executable_sha256)
+        {
+            return Err(invalid());
+        }
+        if packaged(&executable)? {
+            validate_members(&executable, false, Some((host, self)))?;
+        } else if host.inventory_sha256 != loader::hash(b"cm.standalone.v1")
+            || self.identity.build_id != format!("sha256:{}", host.executable_sha256)
+            || (self.files != [file_identity(&executable)?]
+                && loader::executable_hash(&executable).map_err(|_| invalid())?
+                    != host.executable_sha256)
+        {
+            return Err(invalid());
+        }
+        Ok(&self.identity)
+    }
+}
+
+pub(super) fn launch_record(
+    executable: &Path,
+    digest: &str,
+) -> Result<super::HostIdentity, LoadError> {
+    let invalid = || LoadError::input("host_identity", "", "invalid Host package metadata");
+    let root = executable
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(invalid)?;
+    let (bytes, inventory_pin) =
+        loader::read_input(&root.join("cm-runtime-files.json"), 4 * 1024 * 1024)
+            .map_err(|_| invalid())?;
+    let inventory: Inventory = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let (bytes, pin) =
+        loader::read_input(&root.join("cm-host.json"), 4 * 1024 * 1024).map_err(|_| invalid())?;
+    if inventory.schema_version != 1
+        || inventory.files.len() > 4096
+        || !inventory
+            .files
+            .iter()
+            .any(|e| e.path == ENTRYPOINT && e.sha256 == digest)
+        || !inventory
+            .files
+            .iter()
+            .any(|e| e.path == "cm-host.json" && e.sha256 == pin.sha256())
+        || executable != root.join(ENTRYPOINT)
+    {
+        return Err(invalid());
+    }
+    inventory_pin.revalidate().map_err(|_| invalid())?;
+    pin.revalidate().map_err(|_| invalid())?;
+    super::HostIdentity::from_record(
+        &serde_json::from_slice(&bytes).map_err(|_| invalid())?,
+        digest.to_owned(),
+    )
 }
 
 pub(crate) struct PackagePin {

@@ -51,10 +51,36 @@ struct Profile {
     mods: BTreeMap<String, toml::Value>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Runtime {
+    pub exclusive: BTreeMap<String, String>,
+    pub order: BTreeMap<String, Vec<String>>,
+    pub modules: BTreeMap<String, bool>,
+}
+
+fn module(key: &str) -> &str {
+    if key == "startup.banner" {
+        "banner"
+    } else {
+        key
+    }
+}
+
+fn switch(value: &str) -> Option<bool> {
+    match value {
+        "on" | "true" => Some(true),
+        "off" | "false" => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
+    #[serde(default = "version")]
     pub format_version: u32,
+    #[serde(default)]
     pub enabled: Vec<String>,
     #[serde(default)]
     pub exclusive: BTreeMap<String, String>,
@@ -395,11 +421,117 @@ impl Contract {
     }
 }
 
+fn version() -> u32 {
+    2
+}
+
 impl Selection {
+    pub(crate) fn runtime(&self) -> Runtime {
+        Runtime {
+            exclusive: self.exclusive.clone(),
+            order: self.order.clone(),
+            modules: self.modules.clone(),
+        }
+    }
+
+    pub(crate) fn replace_runtime(&mut self, layer: Runtime) {
+        self.exclusive = layer.exclusive;
+        self.order = layer.order;
+        self.modules = layer.modules;
+    }
+
+    pub(crate) fn apply(&mut self, options: &Options) -> Result<Options, crate::LoadError> {
+        if options.overrides.len() > 128
+            || options.overrides.iter().map(String::len).sum::<usize>() > 64 * 1024
+        {
+            return Err(failure("", "config: override limit"));
+        }
+        let mut legacy = Options {
+            profile: options.profile.clone(),
+            overrides: vec![],
+        };
+        for input in &options.overrides {
+            let bad = || failure("", "--cm-set expects a valid key=value");
+            let (path, value) = input.split_once('=').ok_or_else(bad)?;
+            let (group, key) = path.split_once('.').ok_or_else(bad)?;
+            if key.is_empty() || key.len() > 256 || input.chars().any(char::is_control) {
+                return Err(bad());
+            }
+            match group {
+                "modules" => {
+                    let key = module(key);
+                    if !crate::modules::can_disable(key) {
+                        return Err(bad());
+                    }
+                    self.modules
+                        .insert(key.into(), switch(value).ok_or_else(bad)?);
+                }
+                "exclusive" => {
+                    let owner = value
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .unwrap_or(value);
+                    if !crate::state::component(owner) {
+                        return Err(bad());
+                    }
+                    self.exclusive.insert(key.into(), owner.into());
+                }
+                "order" => {
+                    let parsed: toml::Table =
+                        toml::from_str(&format!("list={value}")).map_err(|_| bad())?;
+                    if parsed.len() != 1 {
+                        return Err(bad());
+                    }
+                    let list: Vec<String> = parsed
+                        .get("list")
+                        .cloned()
+                        .ok_or_else(bad)?
+                        .try_into()
+                        .map_err(|_| bad())?;
+                    if list.len() > 128
+                        || list.iter().collect::<BTreeSet<_>>().len() != list.len()
+                        || list
+                            .iter()
+                            .any(|id| !id.split("::").all(crate::state::component))
+                    {
+                        return Err(bad());
+                    }
+                    self.order.insert(key.into(), list);
+                }
+                _ => legacy.overrides.push(input.clone()),
+            }
+        }
+        Ok(legacy)
+    }
+
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|_| "selection: invalid UTF-8")?;
-        let value: toml::Value = toml::from_str(text).map_err(|_| "selection: invalid TOML")?;
+        let mut value: toml::Value = toml::from_str(text).map_err(|_| "selection: invalid TOML")?;
         convert(&value, 0)?;
+        if let Some(modules) = value.get_mut("modules").and_then(toml::Value::as_table_mut) {
+            let raw = std::mem::take(modules);
+            for (name, v) in raw {
+                let entries = match v {
+                    toml::Value::Table(group) => group
+                        .into_iter()
+                        .map(|(key, v)| (format!("{name}.{key}"), v))
+                        .collect(),
+                    _ => vec![(name, v)],
+                };
+                for (key, v) in entries {
+                    let enabled = v
+                        .as_bool()
+                        .or_else(|| v.as_str().and_then(switch))
+                        .ok_or("modules: expected on or off")?;
+                    if modules
+                        .insert(module(&key).into(), enabled.into())
+                        .is_some()
+                    {
+                        return Err("modules: duplicate setting".into());
+                    }
+                }
+            }
+        }
         let selection: Self = value.try_into().map_err(|_| "selection: invalid fields")?;
         if selection.format_version != 2 {
             return Err("selection.format_version: unsupported".into());
@@ -421,11 +553,6 @@ impl Selection {
             if !loader::identifier(id) || (!retain_uninstalled && !manifests.contains_key(id)) {
                 return Err(failure("", "config: unknown Mod namespace"));
             }
-        }
-        if options.overrides.len() > 128
-            || options.overrides.iter().map(String::len).sum::<usize>() > 64 * 1024
-        {
-            return Err(failure("", "config: override limit"));
         }
         let name = options.profile.as_ref().or(self.profile.as_ref());
         if self.profiles.keys().any(|name| !loader::identifier(name))
@@ -513,6 +640,45 @@ impl Selection {
 #[cfg(test)]
 mod retention_tests {
     use super::*;
+
+    #[test]
+    fn runtime_choices_are_layered_without_touching_legacy_mod_overrides() {
+        let mut selection = Selection::parse(
+            br#"[modules.startup]
+banner = "off"
+[exclusive]
+"tool.replace:shell" = "old"
+[order]
+"tool.wrap:shell" = ["old","other"]
+"#,
+        )
+        .unwrap();
+        assert!(!selection.modules["banner"]);
+        let opts = Options {
+            profile: None,
+            overrides: vec![
+                "modules.startup.banner=on".into(),
+                "exclusive.tool.replace:shell=other".into(),
+                "order.tool.wrap:shell=['other','old']".into(),
+                "demo.foo=1".into(),
+            ],
+        };
+        assert_eq!(selection.apply(&opts).unwrap().overrides, ["demo.foo=1"]);
+        assert!(selection.modules["banner"]);
+        assert_eq!(selection.order["tool.wrap:shell"], ["other", "old"]);
+        assert_eq!(selection.exclusive["tool.replace:shell"], "other");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn cm_set_rightmost_wins(a in proptest::bool::ANY,b in proptest::bool::ANY,input in ".{0,256}") {
+            let mut sel=absent(vec![]);
+            let opts=Options{profile:None,overrides:vec![format!("modules.banner={a}"),format!("modules.startup.banner={b}")]};
+            sel.apply(&opts).unwrap();
+            proptest::prop_assert_eq!(sel.modules["banner"],b);
+            let _=sel.apply(&Options{profile:None,overrides:vec![input]});
+        }
+    }
 
     #[test]
     fn managed_removed_configuration_is_inert_and_unmanaged_remains_strict() {
