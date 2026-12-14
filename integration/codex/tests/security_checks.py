@@ -40,7 +40,11 @@ def project(short=False):
     # 依赖发布版命令别名的用例保留在构建目录。托管 PTY 需要较短的套接字路径。
     parent = Path("/tmp") if short else TESTS.parents[2] / "target"
     root = parent / f"security-{uuid4().hex[:12]}"
-    root.mkdir(mode=0o700)
+    if short:
+        root.mkdir(mode=0o700)
+    else:
+        # 普通工作区必须继承构建目录权限，私有权限仅用于 CM home。
+        root.mkdir()
     try:
         subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
         yield root
