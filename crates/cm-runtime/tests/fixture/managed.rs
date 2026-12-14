@@ -29,7 +29,19 @@ impl Harness {
         let name = format!("bin/cm{suffix}");
         let exe = package.join(&name);
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        fs::copy(env::current_exe().unwrap(), &exe).unwrap();
+        let binary = env::current_exe().unwrap();
+        // Linux debug 测试程序含大量 DWARF。仅精简临时包里的副本，在生成清单之前完成。
+        // 无 binutils 的开发环境仍测原副本，所有进程照常校验整个包和启动程序。
+        let stripped = cfg!(target_os = "linux")
+            && Command::new("strip")
+                .args(["--strip-debug", "-o"])
+                .arg(&exe)
+                .arg(&binary)
+                .status()
+                .is_ok_and(|status| status.success());
+        if !stripped {
+            fs::copy(&binary, &exe).unwrap();
+        }
         let mut components = vec![
             name,
             format!("bin/codex-code-mode-host{suffix}"),
