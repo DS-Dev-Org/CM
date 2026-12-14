@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Cache, Platform, Result, TEST_MODS, command, compile_mod, compile_upstream, host_binary,
+    Cache, Platform, Result, TEST_MODS, command, compile_host, compile_mod, host_binary,
     run_command, windows_temp,
 };
 use crate::ci::fingerprint::{self, Fingerprint, Unit, hash_file};
@@ -66,10 +66,6 @@ impl Program {
                         file.file_name().and_then(|n| n.to_str()),
                         Some("cm" | "cm.exe")
                     )
-            }
-            Unit::Bwrap => {
-                file.starts_with("target/upstream/codex/codex-rs/target")
-                    && file.file_name().is_some_and(|n| n == "bwrap")
             }
             Unit::Mod { .. } => file.starts_with("target/cm-test-mods/debug"),
             Unit::Test { .. } => file.starts_with("target/ci-workspace/debug/deps"),
@@ -243,12 +239,8 @@ pub(super) fn assemble(
         let key = fp.unit.key();
         let path = match &fp.unit {
             Unit::Host => {
-                compile_upstream(root, upstream, platform, mode, "codex-cli", "cm")?;
+                compile_host(root, upstream, platform, mode)?;
                 host_binary(upstream, platform)
-            }
-            Unit::Bwrap => {
-                compile_upstream(root, upstream, platform, mode, "codex-bwrap", "bwrap")?;
-                host_binary(upstream, platform).with_file_name("bwrap")
             }
             Unit::Mod { name } => {
                 compile_mod(root, platform, mode, &root.join(&fp.dir))?;

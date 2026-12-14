@@ -91,7 +91,7 @@ def context(target, programs, fixtures):
     env.update(python=sys.version, system=platform.system(), arch=platform.machine(),
                release=platform.release(), libc=platform.libc_ver())
     binaries = {key: ref["sha256"] for key, ref in programs.items()
-                if key in ("host", "bwrap") or key.startswith("mod-")}
+                if key == "host" or key.startswith("mod-")}
     data = {p.relative_to(fixtures).as_posix(): file_hash(p)
             for p in sorted(fixtures.rglob("*")) if p.is_file()}
     if "host" not in binaries:
@@ -110,6 +110,12 @@ def inputs(case, ctx, tests=TESTS, posix=os.name == "posix"):
         record["data"] = {}
     elif not ctx["data"] or not any(key.startswith("mod-") for key in ctx["binaries"]):
         raise ValueError("测试 mod 或夹具缺失，请重新执行 test")
+    if case == "extensions" and ctx["environment"].get("system") == "Linux":
+        helper = shutil.which("bwrap")
+        if not helper:
+            raise ValueError("Linux 扩展套件需要系统 bwrap")
+        path = Path(helper).resolve(strict=True)
+        record["environment"] = dict(ctx["environment"], bwrap=str(path), bwrap_sha256=file_hash(path))
     return record
 
 

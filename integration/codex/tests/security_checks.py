@@ -53,10 +53,6 @@ def configure(binary, fixtures, root, url):
     config = home / "config.toml"
     # 关闭与当前用例无关的后台插件仓库同步，保证退出后可立即清理项目。
     extra = "features.plugins = false\n"
-    if sys.platform == "linux":
-        helper = Path(env["CM_TEST_BWRAP"])
-        assert helper.is_file() and helper.name == "bwrap"
-        env["PATH"] = str(helper.parent) + os.pathsep + env["PATH"]
     if os.name == "nt":
         extra += 'windows.sandbox = "unelevated"\n'
     config.write_text(extra + config.read_text(encoding="utf-8"), encoding="utf-8")
@@ -162,6 +158,13 @@ def check_git_status(binary, fixtures):
 
 
 def check_security(binary, fixtures):
+    # 沿用 Ubuntu 预检和上游 Host 的系统 bwrap，保持原生 runner 的 PATH。
+    if sys.platform == "linux":
+        helper = shutil.which("bwrap")
+        assert helper and Path(helper).resolve() == Path("/usr/bin/bwrap"), helper
+        version = subprocess.check_output([helper, "--version"], text=True, timeout=10).strip()
+        print(f"CM sandbox helper {helper} {version}", flush=True)
+
     # 各项独立给出结果。任何一项失败都会使整个扩展套件失败。
     failures = []
 

@@ -22,7 +22,6 @@ type Files = BTreeMap<String, String>;
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Unit {
     Host,
-    Bwrap,
     Mod {
         name: String,
     },
@@ -37,7 +36,6 @@ impl Unit {
     pub(super) fn key(&self) -> String {
         match self {
             Self::Host => "host".into(),
-            Self::Bwrap => "bwrap".into(),
             Self::Mod { name } => format!("mod-{name}"),
             Self::Test {
                 package,
@@ -223,12 +221,7 @@ impl Sources {
         let mut unknown = self.unknown.clone();
         let mut owners = BTreeSet::new();
         let mut queue = vec![dir.to_owned()];
-        let host = matches!(unit, Unit::Host | Unit::Bwrap);
-        if unit == Unit::Bwrap {
-            // 源码由上游提交和补丁集锁定。系统 libcap 由构建镜像提供，不跨作业复用。
-            queue.clear();
-            unknown.insert("system libcap".into());
-        }
+        let host = unit == Unit::Host;
         let tests = matches!(unit, Unit::Test { .. });
         while let Some(owner) = queue.pop() {
             if !owners.insert(owner.clone()) {
@@ -331,13 +324,6 @@ impl Sources {
         }
         inputs.insert("unit".into(), serde_json::to_string(&unit)?);
         inputs.insert("owner".into(), dir.into());
-        if unit == Unit::Bwrap {
-            inputs.insert(
-                "upstream/arguments".into(),
-                "--locked --release -p codex-bwrap --bin bwrap debug=0 lto=false strip=symbols"
-                    .into(),
-            );
-        }
         if !host {
             inputs.retain(|key, _| !key.starts_with("upstream/"))
         }
@@ -474,11 +460,8 @@ pub(super) fn inventory(
         tree.unknown.insert("upstream not prepared".into());
     }
     let host = tree.unit(Unit::Host, "crates/cm-codex", &inputs)?;
-    let mut units = vec![host];
-    if platform.host.contains("linux") {
-        units.push(tree.unit(Unit::Bwrap, "target/upstream/codex/codex-rs/bwrap", &inputs)?);
-    }
     tree.unknown.remove("upstream not prepared");
+    let mut units = vec![host];
     for dir in tree
         .manifests
         .keys()
@@ -618,25 +601,6 @@ mod tests {
         .into_iter()
         .map(|(unit, dir)| tree.unit(unit, dir, env).unwrap())
         .collect()
-    }
-
-    #[test]
-    fn linux_sandbox_helper_has_its_own_identity() {
-        let tree = fixture();
-        let env = Files::from([("upstream/rustc".into(), "compiler".into())]);
-        let fp = tree
-            .unit(Unit::Bwrap, "target/upstream/codex/codex-rs/bwrap", &env)
-            .unwrap();
-        assert_eq!(fp.unit.key(), "bwrap");
-        assert!(fp.inputs["upstream/arguments"].contains("codex-bwrap"));
-        assert_eq!(fp.inputs["upstream/rustc"], "compiler");
-        assert!(fp.unknown.iter().any(|v| v == "system libcap"));
-        assert_ne!(
-            fp.digest,
-            tree.unit(Unit::Host, "crates/cm-codex", &env)
-                .unwrap()
-                .digest
-        );
     }
 
     #[test]

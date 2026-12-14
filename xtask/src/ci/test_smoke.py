@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 entry = Path(__file__).with_name("smoke.py")
 # 不运行 Host，检验隔离模式且输出被重定向时的真实错误文本。
@@ -97,9 +98,23 @@ def exercise(tests):
         before = hashes()
         ctx[section][name] += "2"
         assert changed(before) == (set(cases) if name in ("mod-a", "mods/greet.cmod") else set(before))
-    before = hashes()
-    ctx["binaries"]["bwrap"] = "sandbox-helper"
-    assert changed(before) == set(cases)
+    ctx["environment"]["system"] = "Linux"
+    helper = tests / "bwrap"
+    helper.write_bytes(b"first")
+    with patch.object(shutil, "which", return_value=str(helper)):
+        before = hashes()
+        helper.write_bytes(b"second")
+        assert changed(before) == {"extensions"}
+        assert current("extensions")["environment"]["bwrap_sha256"] == driver["file_hash"](helper)
+    with patch.object(shutil, "which", return_value=None):
+        current("cli")
+        try:
+            current("extensions")
+        except ValueError as error:
+            assert "bwrap" in str(error)
+        else:
+            raise AssertionError("缺失 bwrap 时仍允许复用扩展套件")
+    del ctx["environment"]["system"]
     before = hashes()
     ctx["target"] = "another"
     assert changed(before) == set(before)
