@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{LoadError, loader};
 
 static HOST: OnceLock<HostIdentity> = OnceLock::new();
+static EXECUTABLE: OnceLock<package::FileIdentity> = OnceLock::new();
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -89,6 +90,10 @@ impl HostIdentity {
 
     pub(crate) fn read(executable: &Path) -> Result<Self, LoadError> {
         let identity = current()?;
+        let stamp = package::file_identity(executable)?;
+        if EXECUTABLE.get() == Some(&stamp) {
+            return Ok(identity.clone());
+        }
         let digest = loader::executable_hash(executable)
             .map_err(|error| LoadError::input("host_identity", "", &error))?;
         if digest != identity.executable_sha256 {
@@ -98,6 +103,7 @@ impl HostIdentity {
                 "executable digest differs from the bound Host identity",
             ));
         }
+        let _ = EXECUTABLE.set(stamp);
         Ok(identity.clone())
     }
 }
@@ -117,56 +123,49 @@ pub fn bind(identity: HostIdentity) -> Result<(), LoadError> {
 }
 
 /// 发布包使用现有清单校验。原始 Cargo 输出绑定到自身的可执行文件摘要。
-pub fn bind_launch(api_version: &str, codex_version: &str) -> Result<(), LoadError> {
+pub fn bind_launch(api_version: &str, codex_version: &str, home: &Path) -> Result<(), LoadError> {
     if HOST.get().is_some() {
         return Ok(());
     }
     let executable = loader::current_executable()
         .map_err(|error| LoadError::input("host_identity", "", &error.to_string()))?;
-    if let Some(bin) = executable.parent()
-        && bin.file_name() == Some(std::ffi::OsStr::new("bin"))
-        && let Some(root) = bin.parent()
-    {
-        for name in ["cm-host.json", "cm-runtime-files.json"] {
-            match root.join(name).symlink_metadata() {
-                Ok(_) => {
-                    let package = package::managed_identity()?;
-                    let package = package::PackagePin::capture(&package)?;
-                    package.revalidate()?;
-                    let mut identity = package.identity;
-                    if identity
-                        .codex_version
-                        .as_deref()
-                        .is_some_and(|version| version != codex_version)
-                    {
-                        return Err(LoadError::input(
-                            "host_identity",
-                            "",
-                            "Codex version differs from the executing Host",
-                        ));
-                    }
-                    identity.codex_version = Some(codex_version.into());
-                    return bind(identity);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(LoadError::input("host_identity", "", &error.to_string()));
-                }
+    let stamp = package::file_identity(&executable)?;
+    let mut identity = if let Some(identity) = crate::profile::bound_host(home)? {
+        identity
+    } else {
+        let digest = loader::executable_hash(&executable)
+            .map_err(|error| LoadError::input("host_identity", "", &error))?;
+        if package::packaged(&executable)? {
+            package::launch_record(&executable, &digest)?
+        } else {
+            HostIdentity {
+                build_id: format!("sha256:{digest}"),
+                executable_sha256: digest,
+                target: loader::TARGET.into(),
+                api_version: api_version.into(),
+                codex_version: Some(codex_version.into()),
+                capabilities: crate::ext::capabilities(),
+                abis: Vec::new(),
+                patch_map_sha256: None,
             }
         }
+    };
+    if identity
+        .codex_version
+        .as_deref()
+        .is_some_and(|version| version != codex_version)
+        || stamp != package::file_identity(&executable)?
+    {
+        return Err(LoadError::input(
+            "host_identity",
+            "",
+            "Codex version or executable differs from the executing Host",
+        ));
     }
-    let digest = loader::executable_hash(&executable)
-        .map_err(|error| LoadError::input("host_identity", "", &error))?;
-    bind(HostIdentity {
-        build_id: format!("sha256:{digest}"),
-        executable_sha256: digest,
-        target: loader::TARGET.into(),
-        api_version: api_version.into(),
-        codex_version: Some(codex_version.into()),
-        capabilities: crate::ext::capabilities(),
-        abis: Vec::new(),
-        patch_map_sha256: None,
-    })
+    identity.codex_version = Some(codex_version.into());
+    bind(identity)?;
+    let _ = EXECUTABLE.set(stamp);
+    Ok(())
 }
 
 pub(crate) fn current() -> Result<&'static HostIdentity, LoadError> {

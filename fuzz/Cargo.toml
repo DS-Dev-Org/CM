@@ -37,6 +37,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cm_set"
+path = "fuzz_targets/cm_set.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "elf"
 path = "fuzz_targets/elf.rs"
 test = false

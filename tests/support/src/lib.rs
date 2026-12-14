@@ -29,7 +29,7 @@ impl TempHome {
             files.mode(0o600);
             dirs
         };
-        for subdir in ["mods", "store", "store/objects", "store/generations"] {
+        for subdir in ["mods", "store", "generations"] {
             dirs.create(directory.path().join(subdir))?;
         }
         files
@@ -117,8 +117,7 @@ mod tests {
             let home = TempHome::new().unwrap();
             assert!(home.path().join("mods").is_dir());
             assert!(home.path().join(".cm-owner").is_file());
-            assert!(home.path().join("store/objects").is_dir());
-            assert!(home.path().join("store/generations").is_dir());
+            assert!(home.path().join("generations").is_dir());
             home.path().to_owned()
         };
         assert!(!path.exists());

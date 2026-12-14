@@ -11,9 +11,9 @@ mod managed;
 
 use cm_runtime::{
     config::Options,
-    mod_install::{self, Command as Change},
     runtime::Hub,
     state::{self, Command as State},
+    store::{Change, OpenOptions, Store},
 };
 use std::io::{BufRead, IsTerminal, Write};
 use std::{fs, path::Path, process::Stdio};
@@ -23,7 +23,13 @@ fn run(home: &Path, op: State<'_>) -> serde_json::Value {
 }
 fn install(home: &Path) -> serde_json::Value {
     let package = fixture::fixture("state-one", false);
-    mod_install::run(home, Change::Install(&package.archive), &Options::default()).unwrap()
+    Store::open(OpenOptions {
+        home,
+        config: &Options::default(),
+    })
+    .unwrap()
+    .change(Change::Install(&package.archive))
+    .unwrap()
 }
 fn value(home: &Path) -> Vec<u8> {
     let row = run(home, State::Path("example"));
@@ -54,7 +60,13 @@ fn restart_and_rollback() {
     let options = Options::default();
     let initial = install(&home);
     state::write(&home, "example", "value", b"42").unwrap();
-    let disabled = mod_install::run(&home, Change::Disable("example"), &options).unwrap();
+    let disabled = Store::open(OpenOptions {
+        home: &home,
+        config: &options,
+    })
+    .unwrap()
+    .change(Change::Disable("example"))
+    .unwrap();
     assert!(
         !run(&home, State::Path("example"))["enabled"]
             .as_bool()
@@ -78,7 +90,13 @@ fn restart_and_rollback() {
             .unwrap()
             .success()
     );
-    mod_install::run(&home, Change::Remove("example"), &options).unwrap();
+    Store::open(OpenOptions {
+        home: &home,
+        config: &options,
+    })
+    .unwrap()
+    .change(Change::Remove("example"))
+    .unwrap();
     assert_eq!(value(&home), b"42");
     assert!(
         state::run(

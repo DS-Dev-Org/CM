@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-//! Immutable package generations; only cm-profile.json changes at activation.
+//! Immutable package generations; only current changes at activation.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,7 +43,17 @@ pub(crate) fn canonical<T: Serialize>(value: &T) -> Vec<u8> {
 }
 
 pub(crate) fn object_path(home: &Path, sha256: &str) -> PathBuf {
-    home.join("store").join("objects").join(sha256)
+    home.join("store").join(sha256)
+}
+
+pub(super) fn protected(path: &Path) -> bool {
+    let default = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|p| PathBuf::from(p).join(".codex"));
+    [default, std::env::var_os("CODEX_HOME").map(PathBuf::from)]
+        .into_iter()
+        .flatten()
+        .any(|p| p.starts_with(path) || (path.starts_with(&p) && path != p.join("cm")))
 }
 
 pub(crate) fn validate_environment(home: &Path) -> Result<(), LoadError> {
@@ -77,11 +87,15 @@ pub(crate) struct Generation {
     pub schema_version: u32,
     pub domain: String,
     pub installed: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verified: BTreeMap<String, loader::Verified>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub installation_order: Vec<String>,
     pub enabled: BTreeSet<String>,
     pub consumed: BTreeSet<String>,
     pub config_sha256: Option<String>,
+    #[serde(default)]
+    pub runtime: crate::config::Runtime,
     pub lock_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<crate::state::View>,
@@ -95,10 +109,12 @@ impl Default for Generation {
             schema_version: 1,
             domain: "cm.generation.v1".into(),
             installed: BTreeMap::new(),
+            verified: BTreeMap::new(),
             enabled: BTreeSet::new(),
             installation_order: Vec::new(),
             consumed: BTreeSet::new(),
             config_sha256: None,
+            runtime: Default::default(),
             lock_sha256: String::new(),
             state: None,
             provenance: BTreeMap::new(),
@@ -158,6 +174,7 @@ pub(crate) struct Active {
     pub schema_version: u32,
     pub domain: String,
     pub host: ManagedHost,
+    pub verified_host: Option<crate::package::VerifiedHost>,
     pub generation: String,
 }
 
@@ -197,7 +214,7 @@ impl Snapshot {
         generation: Generation,
     ) -> Result<Self, LoadError> {
         generation.validate().map_err(|e| failure(&e))?;
-        let mut pins = crate::provenance::verify_generation(home, &generation)?;
+        let mut pins = Vec::new();
         let directory = Directory::open(home).map_err(|e| failure(&e))?;
         let (marker, pin) =
             loader::read_input(&home.join(".cm-owner"), 128).map_err(|e| failure(&e))?;
@@ -229,8 +246,13 @@ fn present(path: &Path) -> Result<bool, LoadError> {
 }
 
 pub(crate) fn managed(home: &Path) -> Result<bool, LoadError> {
+    if present(&home.join("cm-profile.json"))? {
+        return Err(failure(
+            "legacy managed home detected; keep it intact and use a fresh CM home",
+        ));
+    }
     if !present(&home.join(".cm-owner"))? {
-        if present(&home.join("cm-profile.json"))? {
+        if present(&home.join("current"))? {
             return Err(failure(
                 "unmarked managed descriptor; refusing profile takeover",
             ));
@@ -250,19 +272,39 @@ pub(crate) fn snapshot(home: &Path) -> Result<Option<Snapshot>, LoadError> {
 }
 
 pub(crate) fn snapshot_for(home: &Path, honor_launch: bool) -> Result<Option<Snapshot>, LoadError> {
-    if !managed(home)? {
+    if !managed(home)? || !present(&home.join("current"))? {
         return Ok(None);
     }
     let (active, active_pin) = read_active(home)?;
-    if active.host != crate::package::managed_identity()? {
+    if active
+        .verified_host
+        .as_ref()
+        .ok_or_else(|| failure("missing Host verification"))?
+        .verify(&active.host)?
+        != crate::host::current()?
+    {
         return Err(failure("active descriptor/Host identity mismatch"));
     }
     snapshot_record(home, honor_launch, active, active_pin).map(Some)
 }
 
+pub(crate) fn bound_host(home: &Path) -> Result<Option<crate::host::HostIdentity>, LoadError> {
+    if !present(&home.join("current"))? || !managed(home)? {
+        return Ok(None);
+    }
+    let (active, pin) = read_active(home)?;
+    let verified = active
+        .verified_host
+        .as_ref()
+        .ok_or_else(|| failure("missing Host verification"))?;
+    let identity = verified.verify(&active.host)?.clone();
+    pin.revalidate().map_err(|e| failure(&e))?;
+    Ok(Some(identity))
+}
+
 fn read_active(home: &Path) -> Result<(Active, InputPin), LoadError> {
     let (bytes, active_pin) =
-        loader::read_input(&home.join("cm-profile.json"), LIMIT).map_err(|e| failure(&e))?;
+        loader::read_input(&home.join("current"), LIMIT).map_err(|e| failure(&e))?;
     let active: Active =
         serde_json::from_slice(&bytes).map_err(|_| failure("invalid active descriptor"))?;
     if active.schema_version != 1
@@ -296,7 +338,10 @@ fn snapshot_record(
         }
         None => active.generation,
     };
-    let path = home.join("store").join("generations").join(&generation_id);
+    let path = home
+        .join("generations")
+        .join(&generation_id)
+        .join("manifest.json");
     let (bytes, generation_pin) = loader::read_input(&path, LIMIT).map_err(|e| failure(&e))?;
     if loader::hash(&bytes) != generation_id {
         return Err(failure("generation digest mismatch"));
@@ -304,6 +349,9 @@ fn snapshot_record(
     let generation: Generation =
         serde_json::from_slice(&bytes).map_err(|_| failure("invalid generation"))?;
     generation.validate().map_err(|e| failure(&e))?;
+    if generation.verified.keys().ne(generation.installed.keys()) {
+        return Err(failure("missing generation verification record"));
+    }
     if generation.lock_sha256.is_empty() {
         return Err(failure("generation has no validated lock identity"));
     }
@@ -404,7 +452,7 @@ impl Transaction {
         }
         if let Some(old) = &self.old {
             old.revalidate().map_err(|e| failure(&e))?;
-        } else if present(&self.root.path.join("cm-profile.json"))? {
+        } else if present(&self.root.path.join("current"))? {
             return Err(failure("concurrent active descriptor appeared"));
         }
         Ok(())
@@ -423,21 +471,8 @@ impl Transaction {
             if !home.is_absolute() || home.parent().is_none() {
                 return Err("CM home must be an absolute independent directory".into());
             }
-            let package = host
-                .executable
-                .parent()
-                .and_then(Path::parent)
-                .ok_or("missing Host root")?;
-            let official = std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-                .map(|p| p.join(".codex"));
-            if home.starts_with(package)
-                || package.starts_with(home)
-                || official
-                    .as_ref()
-                    .is_some_and(|p| home.starts_with(p) || p.starts_with(home))
-            {
+            let package = host.protected_root()?;
+            if home.starts_with(package) || package.starts_with(home) || protected(home) {
                 return Err("CM home overlaps Host package or official profile".into());
             }
             if !home.exists() {
@@ -448,8 +483,13 @@ impl Transaction {
                 return Err("upgrade destination is already managed".into());
             }
             if !managed(home).map_err(|e| e.to_string())? {
-                if crate::fs::entries(&raw)?.next().transpose()?.is_some() {
-                    return Err("refusing to adopt a nonempty, unmarked profile".into());
+                for item in crate::fs::entries(&raw)? {
+                    if fresh || item? != "cm-runtime.toml" {
+                        return Err("refusing to adopt a nonempty, unmarked profile".into());
+                    }
+                    let (bytes, _) =
+                        loader::read_input(&home.join("cm-runtime.toml"), loader::MAX_MANIFEST)?;
+                    crate::config::Selection::parse(&bytes)?;
                 }
                 crate::fs::adopt_private_directory(&raw)?;
                 let root = Directory {
@@ -462,16 +502,15 @@ impl Transaction {
             let root = Directory::open(home)?;
             let lock = root.writer_file(true)?;
             acquire_writer(&lock)?;
-            let store = root.child("store")?;
-            let objects = store.child("objects")?;
-            let generations = store.child("generations")?;
+            let objects = root.child("store")?;
+            let generations = root.child("generations")?;
             let inbox = root.child("mods")?;
             let (marker, owner_pin) = loader::read_input(&home.join(".cm-owner"), 128)?;
             if marker != OWNER {
                 return Err("invalid CM ownership marker".into());
             }
-            let old = if present(&home.join("cm-profile.json")).map_err(|e| e.to_string())? {
-                Some(loader::read_input(&home.join("cm-profile.json"), LIMIT)?.1)
+            let old = if present(&home.join("current")).map_err(|e| e.to_string())? {
+                Some(loader::read_input(&home.join("current"), LIMIT)?.1)
             } else {
                 None
             };
@@ -499,7 +538,7 @@ impl Transaction {
                 old,
                 next,
                 pinned_inputs,
-                pinned_directories: vec![store, inbox],
+                pinned_directories: vec![inbox],
                 base: active,
                 saved_checkpoint: None,
                 state_guard: None,
@@ -523,18 +562,27 @@ impl Transaction {
         let config = self.root.path.join("cm-runtime.toml");
         self.next.validate().map_err(|e| failure(&e))?;
         self.next.config_sha256 = if present(&config)? {
-            Some(
-                loader::read_input(&config, loader::MAX_MANIFEST)
-                    .map_err(|e| failure(&e))?
-                    .1
-                    .sha256()
-                    .to_owned(),
-            )
+            let (bytes, pin) =
+                loader::read_input(&config, loader::MAX_MANIFEST).map_err(|e| failure(&e))?;
+            self.next.runtime = crate::config::Selection::parse(&bytes)
+                .map_err(|e| failure(&e))?
+                .runtime();
+            Some(pin.sha256().to_owned())
         } else {
+            self.next.runtime = Default::default();
             None
         };
+        self.pin_inputs(crate::provenance::verify_generation(
+            &self.root.path,
+            &self.next,
+        )?);
         let snapshot = Snapshot::candidate(&self.root.path, self.host.clone(), self.next.clone())?;
-        let prepared = crate::runtime_plan::prepare_managed(&self.root.path, options, snapshot)?;
+        let mut prepared = crate::runtime_plan::build(
+            &self.root.path,
+            options,
+            crate::runtime_plan::Source::Managed(&snapshot),
+        )?;
+        self.next.verified = std::mem::take(&mut prepared.verified);
         prepared.revalidate()?;
         self.revalidate()?;
         Ok(prepared)
@@ -567,31 +615,38 @@ impl Transaction {
             return Err(failure("generation exceeds byte limit"));
         }
         let generation = loader::hash(&bytes);
+        let directory = self
+            .generations
+            .child(&generation)
+            .map_err(|e| failure(&e))?;
         let name = temporary("generation");
-        let mut staged = StagedFile::write(&self.generations.file, &name, &bytes)
-            .map_err(|error| failure(&error))?;
+        let mut staged =
+            StagedFile::write(&directory.file, &name, &bytes).map_err(|error| failure(&error))?;
         self.generations.check().map_err(|error| failure(&error))?;
         if staged
-            .publish(&generation, None)
+            .publish("manifest.json", None)
             .map_err(|error| failure(&error))?
         {
-            self.generations
+            drop(staged);
+            directory
                 .sync()
-                .and_then(|()| self.generations.check())
+                .and_then(|()| directory.check())
                 .map_err(|error| failure(&format!("committed: generation published; {error}")))?;
         } else {
             staged.discard().map_err(|error| failure(&error))?;
-            let (existing, _) = loader::read_input(&self.generations.path.join(&generation), LIMIT)
+            let (existing, _) = loader::read_input(&directory.path.join("manifest.json"), LIMIT)
                 .map_err(|e| failure(&e))?;
             if existing != bytes {
                 return Err(failure("existing generation differs from its address"));
             }
         }
+        self.pinned_directories.push(directory);
         profile_checkpoint(Checkpoint::GenerationWritten).map_err(|error| failure(&error))?;
         let active = Active {
             schema_version: 1,
             domain: "cm.profile.v1".into(),
             host: self.host.clone(),
+            verified_host: crate::package::VerifiedHost::capture(&self.host)?,
             generation,
         };
         let name = temporary("profile");
@@ -606,7 +661,7 @@ impl Transaction {
         check(&prepared)?;
         self.root.check().map_err(|error| failure(&error))?;
         if !staged
-            .publish("cm-profile.json", self.old.as_ref().map(InputPin::identity))
+            .publish("current", self.old.as_ref().map(InputPin::identity))
             .map_err(|error| failure(&error))?
         {
             return Err(failure("active descriptor appeared before publication"));
@@ -692,20 +747,13 @@ mod tests {
             let home = root();
             let mut transaction = Transaction::begin(&home, host()).unwrap();
             let old = b"old descriptor bytes";
-            transaction
-                .root
-                .create_file("cm-profile.json", old)
-                .unwrap();
-            transaction.old = Some(
-                loader::read_input(&home.join("cm-profile.json"), LIMIT)
-                    .unwrap()
-                    .1,
-            );
+            transaction.root.create_file("current", old).unwrap();
+            transaction.old = Some(loader::read_input(&home.join("current"), LIMIT).unwrap().1);
             let error = crate::fs::fault::at_profile_checkpoint(point, || {
                 transaction.commit(&crate::config::Options::default())
             })
             .unwrap_err();
-            let bytes = std::fs::read(home.join("cm-profile.json")).unwrap();
+            let bytes = std::fs::read(home.join("current")).unwrap();
             if point != Checkpoint::DescriptorRenamed {
                 assert_eq!(bytes, old);
                 assert_ne!(error.code, "committed_durability");
@@ -729,19 +777,12 @@ mod tests {
 
     #[test]
     fn swapped_profile_inputs_never_commit() {
-        for name in ["cm-profile.json", ".cm-owner", ".cm-write.lock"] {
+        for name in ["current", ".cm-owner", ".cm-write.lock"] {
             let home = root();
             let mut transaction = Transaction::begin(&home, host()).unwrap();
             let old = b"old descriptor bytes";
-            transaction
-                .root
-                .create_file("cm-profile.json", old)
-                .unwrap();
-            transaction.old = Some(
-                loader::read_input(&home.join("cm-profile.json"), LIMIT)
-                    .unwrap()
-                    .1,
-            );
+            transaction.root.create_file("current", old).unwrap();
+            transaction.old = Some(loader::read_input(&home.join("current"), LIMIT).unwrap().1);
             let path = home.join(name);
             #[cfg(windows)]
             if name == ".cm-write.lock" {
@@ -765,7 +806,7 @@ mod tests {
                     .commit(&crate::config::Options::default())
                     .is_err()
             );
-            assert_eq!(std::fs::read(home.join("cm-profile.json")).unwrap(), old);
+            assert_eq!(std::fs::read(home.join("current")).unwrap(), old);
             std::fs::remove_dir_all(home).unwrap();
         }
     }
@@ -778,15 +819,8 @@ mod tests {
                 let source = root();
                 let mut transaction = Transaction::begin(&home, host()).unwrap();
                 let old = b"accepted profile";
-                transaction
-                    .root
-                    .create_file("cm-profile.json", old)
-                    .unwrap();
-                transaction.old = Some(
-                    loader::read_input(&home.join("cm-profile.json"), LIMIT)
-                        .unwrap()
-                        .1,
-                );
+                transaction.root.create_file("current", old).unwrap();
+                transaction.old = Some(loader::read_input(&home.join("current"), LIMIT).unwrap().1);
                 let path = source.join(name);
                 std::fs::write(&path, b"owned snapshot bytes").unwrap();
                 transaction.pin_inputs(vec![loader::read_input(&path, LIMIT).unwrap().1]);
@@ -803,7 +837,7 @@ mod tests {
                         .commit(&crate::config::Options::default())
                         .is_err()
                 );
-                assert_eq!(std::fs::read(home.join("cm-profile.json")).unwrap(), old);
+                assert_eq!(std::fs::read(home.join("current")).unwrap(), old);
                 std::fs::remove_dir_all(home).unwrap();
                 std::fs::remove_dir_all(source).unwrap();
             }
@@ -843,7 +877,7 @@ mod tests {
                 .is_err()
         );
         assert!(checked.get());
-        assert!(!home.join("cm-profile.json").exists());
+        assert!(!home.join("current").exists());
         assert_eq!(std::fs::read(&path).unwrap(), b"pinned source");
         assert!(Transaction::begin_candidate(&home, host()).is_err());
         std::fs::remove_dir_all(home).unwrap();

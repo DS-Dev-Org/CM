@@ -54,11 +54,7 @@ impl Session {
             if self.disabled(id) {
                 continue;
             }
-            if let Some((incident, _)) = read(home, id).map_err(error)? {
-                let message = format!(
-                    "{id} disabled after crash in {}. Run cm mod enable {id} to restore.",
-                    incident.callback
-                );
+            if let Some(message) = disabled_reason(home, id)? {
                 self.disabled
                     .write()
                     .unwrap()
@@ -157,6 +153,20 @@ fn read(
     dir.check()?;
     pin.revalidate()?;
     Ok(Some((incident, pin.identity())))
+}
+
+pub(crate) fn disabled_reason(
+    home: &std::path::Path,
+    id: &str,
+) -> Result<Option<String>, crate::LoadError> {
+    Ok(read(home, id)
+        .map_err(|e| crate::LoadError::input("crash_record", id, &e))?
+        .map(|(incident, _)| {
+            format!(
+                "{id} disabled after crash in {}. Run cm mod enable {id} to restore.",
+                incident.callback
+            )
+        }))
 }
 
 pub(crate) fn enable(home: &std::path::Path, id: &str) -> Result<bool, crate::LoadError> {

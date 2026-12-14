@@ -9,9 +9,10 @@ mod input;
 mod sys;
 
 pub(crate) use directory::Directory;
-pub(crate) use input::{MetadataStamp, Pin, hash, read_input};
+pub(crate) use input::{Content, MetadataStamp, Pin, hash, read_input};
 #[cfg(windows)]
 pub(crate) use sys::Information;
+pub(crate) use sys::keyring;
 pub(crate) use sys::{
     Handle, Identity, Inode, PrivateMetadata, adopt_private_directory, copy_metadata, discard,
     entries, entry_is_dir, identity, information, open_at, open_directory, open_lock,

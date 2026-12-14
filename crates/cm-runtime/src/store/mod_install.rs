@@ -5,12 +5,11 @@
 
 //! Non-executing ingestion and selection changes, shared by drop-in and explicit CLI.
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::LoadError;
-use crate::config::Options;
 use crate::loader;
 use crate::profile::{self, Directory, Transaction};
 
@@ -58,6 +57,8 @@ fn write_staged_package(
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or("invalid package name")?;
+        #[cfg(feature = "fault-injection")]
+        crate::fs::fault::before_copy()?;
         directory.create_file(name, bytes)?;
         directory.sync()?;
     }
@@ -65,64 +66,50 @@ fn write_staged_package(
     stage.sync()
 }
 
+#[derive(Default)]
+pub(crate) struct Ingest<'a> {
+    pub replacement: Option<(&'a str, &'a str)>,
+    pub proof_paths: Option<(&'a Path, &'a Path)>,
+    pub preview: bool,
+    pub stored: Option<&'a str>,
+}
+
 pub(crate) fn ingest(
     transaction: &mut Transaction,
     input: &Path,
-    replacement: Option<(&str, &str)>,
+    options: Ingest<'_>,
 ) -> Result<(), LoadError> {
-    ingest_with_proof(transaction, input, replacement, None)
-}
-
-pub(crate) fn ingest_with_proof(
-    transaction: &mut Transaction,
-    input: &Path,
-    replacement: Option<(&str, &str)>,
-    proof_paths: Option<(&Path, &Path)>,
-) -> Result<(), LoadError> {
-    ingest_mode(transaction, input, replacement, proof_paths, false)
-}
-
-pub(crate) fn ingest_for_preview(
-    transaction: &mut Transaction,
-    input: &Path,
-    replacement: Option<(&str, &str)>,
-    proof_paths: (&Path, &Path),
-) -> Result<(), LoadError> {
-    ingest_mode(transaction, input, replacement, Some(proof_paths), true)
-}
-
-fn ingest_mode(
-    transaction: &mut Transaction,
-    input: &Path,
-    replacement: Option<(&str, &str)>,
-    proof_paths: Option<(&Path, &Path)>,
-    preview: bool,
-) -> Result<(), LoadError> {
+    let Ingest {
+        replacement,
+        proof_paths,
+        preview,
+        stored,
+    } = options;
     let input = std::path::absolute(input).map_err(|e| profile::failure(&e.to_string()))?;
     let home = &transaction.root.path;
     let host_root = transaction
         .host
-        .executable
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| profile::failure("missing Host root"))?;
-    let official = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|p| p.join(".codex"));
+        .protected_root()
+        .map_err(|e| profile::failure(&e))?;
     if home.starts_with(&input)
-        || input.starts_with(home.join("store"))
-        || input.starts_with(home.join("state"))
         || input.starts_with(host_root)
         || host_root.starts_with(&input)
-        || official
-            .as_ref()
-            .is_some_and(|p| input.starts_with(p) || p.starts_with(&input))
+        || ((input.starts_with(home) || (stored.is_none() && profile::protected(&input)))
+            && !input.starts_with(home.join("mods")))
     {
         return Err(profile::failure(
             "input overlaps protected Host/profile/storage/state",
         ));
     }
-    let snapshot = loader::installation_snapshot(&input)?;
+    let snapshot = if let Some(expected) = stored {
+        let snapshot = loader::stored_snapshot(&input)?;
+        if snapshot.sha256 != expected {
+            return Err(profile::failure("source object changed before copy"));
+        }
+        snapshot
+    } else {
+        loader::installation_snapshot(&input)?
+    };
     let proof = proof_paths
         .map(|(receipt, bundle)| crate::provenance::Proof::capture(&snapshot, receipt, bundle))
         .transpose()?;
@@ -198,6 +185,12 @@ fn ingest_mode(
         let _ = profile::discard(&transaction.objects, &name, stage_identity);
     }
     result?;
+    if !preview && stored.is_none() && proof.is_none() {
+        transaction.install_notices.push(format!(
+            "{} is unlisted. Its source is unverified. Native mods run with your user privileges.",
+            snapshot.id
+        ));
+    }
     if !preview
         && let Some(notice) = crate::ext::security::installation_notice(
             &snapshot.id,
@@ -237,112 +230,139 @@ fn ingest_mode(
     Ok(())
 }
 
-pub fn run(home: &Path, command: Command<'_>, options: &Options) -> Result<Value, LoadError> {
-    if let Command::Enable(id) = command
-        && !profile::managed(home)?
-    {
-        if !crate::crash::enable(home, id)? {
-            return Err(LoadError::input(
-                "installation",
-                id,
-                "no crash disablement for this mod",
-            ));
-        }
-        return Ok(
-            serde_json::json!({"enabled":id,"crash_disabled":false,"effective_at":"next_start"}),
-        );
-    }
-    let host = crate::package::managed_identity()?;
-    let mut transaction = Transaction::begin(home, host)?;
-    match command {
-        Command::Install(input) => ingest(&mut transaction, input, None)?,
-        Command::InstallVerified {
-            package,
-            receipt,
-            bundle,
-        } => ingest_with_proof(&mut transaction, package, None, Some((receipt, bundle)))?,
-        Command::ReplaceVerified {
-            id,
-            package,
-            from,
-            receipt,
-            bundle,
-        } => ingest_with_proof(
-            &mut transaction,
-            package,
-            Some((id, from)),
-            Some((receipt, bundle)),
-        )?,
-        Command::Replace { id, package, from } => {
-            ingest(&mut transaction, package, Some((id, from)))?
-        }
-        Command::Enable(id) | Command::Disable(id) | Command::Remove(id) => {
-            if !transaction.next.installed.contains_key(id) {
+impl super::Store<'_> {
+    pub fn change(&self, command: Command<'_>) -> Result<Value, LoadError> {
+        let super::OpenOptions {
+            home,
+            config: options,
+        } = self.0;
+        if let Command::Enable(id) = command
+            && !profile::managed(home)?
+        {
+            if !crate::crash::enable(home, id)? {
                 return Err(LoadError::input(
                     "installation",
                     id,
-                    "Mod ID is not installed",
+                    "no crash disablement for this mod",
                 ));
             }
-            match command {
-                Command::Enable(_) => {
-                    transaction.next.enabled.insert(id.into());
-                }
-                Command::Disable(_) => {
-                    transaction.next.enabled.remove(id);
-                }
-                Command::Remove(_) => {
-                    transaction.next.enabled.remove(id);
-                    transaction.next.installed.remove(id);
-                    transaction
-                        .next
-                        .installation_order
-                        .retain(|item| item != id);
-                    transaction.next.provenance.remove(id);
-                }
-                _ => unreachable!(),
-            }
+            return Ok(
+                serde_json::json!({"enabled":id,"crash_disabled":false,"effective_at":"next_start"}),
+            );
         }
-        Command::Scan => {
-            let inbox = transaction.root.path.join("mods");
-            let mut paths = Vec::new();
-            for entry in std::fs::read_dir(&inbox).map_err(|e| profile::failure(&e.to_string()))? {
-                let entry = entry.map_err(|e| profile::failure(&e.to_string()))?;
-                let name = entry.file_name();
-                let name = name
-                    .to_str()
-                    .ok_or_else(|| profile::failure("non-UTF8 inbox entry"))?;
-                if name.ends_with(".part") || name.ends_with(".tmp") || name.ends_with(".partial") {
-                    continue;
-                }
-                if paths.len() >= 32 {
-                    return Err(profile::failure("inbox exceeds 32 complete entries"));
-                }
-                paths.push(entry.path());
-            }
-            paths.sort();
-            // Check every complete input before touching the next set, including duplicate IDs.
-            let mut seen = std::collections::BTreeSet::new();
-            for input in paths {
-                let candidate = loader::installation_snapshot(&input)?;
-                if !seen.insert(candidate.id.clone()) {
+        let host = crate::package::managed_identity()?;
+        let mut transaction = Transaction::begin(home, host)?;
+        match command {
+            Command::Install(input) => ingest(&mut transaction, input, Ingest::default())?,
+            Command::InstallVerified {
+                package,
+                receipt,
+                bundle,
+            } => ingest(
+                &mut transaction,
+                package,
+                Ingest {
+                    proof_paths: Some((receipt, bundle)),
+                    ..Default::default()
+                },
+            )?,
+            Command::ReplaceVerified {
+                id,
+                package,
+                from,
+                receipt,
+                bundle,
+            } => ingest(
+                &mut transaction,
+                package,
+                Ingest {
+                    replacement: Some((id, from)),
+                    proof_paths: Some((receipt, bundle)),
+                    preview: false,
+                    stored: None,
+                },
+            )?,
+            Command::Replace { id, package, from } => ingest(
+                &mut transaction,
+                package,
+                Ingest {
+                    replacement: Some((id, from)),
+                    ..Default::default()
+                },
+            )?,
+            Command::Enable(id) | Command::Disable(id) | Command::Remove(id) => {
+                if !transaction.next.installed.contains_key(id) {
                     return Err(LoadError::input(
-                        "duplicate_mod",
-                        &candidate.id,
-                        "duplicate inbox Mod ID",
+                        "installation",
+                        id,
+                        "Mod ID is not installed",
                     ));
                 }
-                if !transaction.next.consumed.contains(&candidate.sha256) {
-                    ingest(&mut transaction, &input, None)?;
+                match command {
+                    Command::Enable(_) => {
+                        transaction.next.enabled.insert(id.into());
+                    }
+                    Command::Disable(_) => {
+                        transaction.next.enabled.remove(id);
+                    }
+                    Command::Remove(_) => {
+                        transaction.next.enabled.remove(id);
+                        transaction.next.installed.remove(id);
+                        transaction
+                            .next
+                            .installation_order
+                            .retain(|item| item != id);
+                        transaction.next.provenance.remove(id);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Command::Scan => {
+                let inbox = transaction.root.path.join("mods");
+                let mut paths = Vec::new();
+                for entry in
+                    std::fs::read_dir(&inbox).map_err(|e| profile::failure(&e.to_string()))?
+                {
+                    let entry = entry.map_err(|e| profile::failure(&e.to_string()))?;
+                    let name = entry.file_name();
+                    let name = name
+                        .to_str()
+                        .ok_or_else(|| profile::failure("non-UTF8 inbox entry"))?;
+                    if name.ends_with(".part")
+                        || name.ends_with(".tmp")
+                        || name.ends_with(".partial")
+                    {
+                        continue;
+                    }
+                    if paths.len() >= 32 {
+                        return Err(profile::failure("inbox exceeds 32 complete entries"));
+                    }
+                    paths.push(entry.path());
+                }
+                paths.sort();
+                // Check every complete input before touching the next set, including duplicate IDs.
+                let mut seen = std::collections::BTreeSet::new();
+                for input in paths {
+                    let candidate = loader::installation_snapshot(&input)?;
+                    if !seen.insert(candidate.id.clone()) {
+                        return Err(LoadError::input(
+                            "duplicate_mod",
+                            &candidate.id,
+                            "duplicate inbox Mod ID",
+                        ));
+                    }
+                    if !transaction.next.consumed.contains(&candidate.sha256) {
+                        ingest(&mut transaction, &input, Ingest::default())?;
+                    }
                 }
             }
         }
+        let result = transaction.commit_mod(options, |_| Ok(()))?;
+        if let Command::Enable(id) = command {
+            crate::crash::enable(home, id)?;
+        }
+        Ok(result)
     }
-    let result = transaction.commit_mod(options, |_| Ok(()))?;
-    if let Command::Enable(id) = command {
-        crate::crash::enable(home, id)?;
-    }
-    Ok(result)
 }
 
 #[cfg(all(test, windows))]

@@ -98,7 +98,7 @@ pub fn child(exe: &Path, home: &Path, test: &str) -> Command {
 
 pub fn start(test: &str) -> Option<PathBuf> {
     if let Some(home) = env::var_os("CM_FIXTURE_HOME") {
-        cm_runtime::host::bind_launch("0.1.0", "0.175.0").unwrap();
+        cm_runtime::host::bind_launch("0.1.0", "0.175.0", Path::new(&home)).unwrap();
         return Some(home.into());
     }
     let h = Harness::new();

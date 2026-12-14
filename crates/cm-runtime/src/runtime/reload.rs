@@ -144,7 +144,7 @@ impl Lifecycle {
                     validate_load(&p)?;
                     return Ok((p, true));
                 }
-                let p = plan::prepare_latest(&home, &options)?;
+                let p = plan::build(&home, &options, plan::Source::Latest)?;
                 validate_load(&p)?;
                 Ok((p, false))
             })

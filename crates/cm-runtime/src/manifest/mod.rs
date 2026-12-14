@@ -260,6 +260,8 @@ pub(crate) struct Manifest {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
     pub resources: Vec<Resource>,
+    #[serde(default)]
+    pub settings: crate::settings::Fields,
     pub config: Option<Contract>,
     pub state: Option<State>,
     pub provenance: Provenance,
@@ -487,6 +489,10 @@ impl Manifest {
             })
         {
             return Err("state.files.v1: requires an owned state declaration".into());
+        }
+        crate::settings::validate(&self.settings)?;
+        if self.config.is_some() && !self.settings.is_empty() {
+            return Err("settings: cannot also declare a config contract".into());
         }
         if let Some(config) = &self.config {
             config.validate()?;

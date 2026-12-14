@@ -79,7 +79,16 @@ def check(binary, expected, args=("--no-daemon", "--no-alt-screen")):
                                      None, ct.byref(startup), ct.byref(child)):
             raise ct.WinError(ct.get_last_error())
         deadline = time.monotonic() + 45
+        pending = expected == "Targetlanguage"
         while not seen.wait(.1):
+            if pending and "OpenAICodex" in display():
+                pending = False
+                time.sleep(1)
+                for byte in b"/cm config":
+                    os.write(keys, bytes([byte]))
+                    time.sleep(.05)
+                time.sleep(.35)
+                os.write(keys, b"\r")
             if kernel.WaitForSingleObject(child.process, 0) == 0 and seen.wait(1):
                 break
             if time.monotonic() > deadline or kernel.WaitForSingleObject(child.process, 0) == 0:

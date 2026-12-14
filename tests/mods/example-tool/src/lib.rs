@@ -16,6 +16,7 @@ struct State {
     outstanding: AtomicU64,
     ticks: AtomicU64,
     mode: Vec<u8>,
+    settings: String,
     counter: AtomicU64,
     directory: Option<std::path::PathBuf>,
 }
@@ -129,6 +130,8 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
         b"template"=>return ok(br#"{"input":"Review the following changes","notice":"Template ready","confirm":"Insert template?"}"#),
         b"status" | b"hello"=>return ok(br#"{"text":"CM extension active"}"#),
         b"after"=>return ok(br#"{"notice":"command finished"}"#),
+        b"settings"=>return ok(json!({"message":state.settings}).to_string().as_bytes()),
+        b"show-settings"=>return ok(json!({"text":state.settings}).to_string().as_bytes()),
         b"version-one"=>return ok(br#"{"message":"CM-LIVE-ONE"}"#),
         b"version-two"=>return ok(br#"{"message":"CM-LIVE-TWO"}"#),
         b"greet"=>return ok(br#"{"message":"Hello!"}"#),
@@ -269,6 +272,15 @@ unsafe fn register(host: *const HostApi, init: *const Init, output: *mut *const 
     let state = Box::new(State {
         directory,
         mode: mode.into(),
+        settings: {
+            let bytes = unsafe { std::slice::from_raw_parts(init.config.data, init.config.len) };
+            let values: codex_modloader::Value = codex_modloader::from_slice(bytes).unwrap();
+            let lang = values["target_lang"].as_str().unwrap_or("none");
+            let configured = values["api_key"]
+                .as_str()
+                .is_some_and(|v| v == "cm-only-fixture-key");
+            format!("CM-SETTINGS-{lang}-{configured}")
+        },
         counter: AtomicU64::new(0),
         host,
         cancelled: AtomicU64::new(0),

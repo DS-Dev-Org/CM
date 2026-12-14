@@ -11,14 +11,19 @@ mod managed;
 
 use cm_runtime::{
     config::Options,
-    mod_install::{self, Command},
     runtime::{DispatchError, Hub},
+    store::{Change as Command, OpenOptions, Store},
 };
 use std::path::Path;
 
 fn run(home: &Path, cmd: Command<'_>) -> serde_json::Value {
-    mod_install::run(home, cmd, &Options::default())
-        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message))
+    Store::open(OpenOptions {
+        home,
+        config: &Options::default(),
+    })
+    .unwrap()
+    .change(cmd)
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message))
 }
 fn install(home: &Path, mode: &str) -> String {
     let p = fixture::fixture(mode, false);
@@ -99,7 +104,13 @@ fn save_before_checkpoint_load_in_fresh_instance() {
             assert_eq!(result["queued"], true);
             assert_eq!(result["committed"], false);
             assert!(
-                mod_install::run(home, Command::Disable("example"), &Options::default()).is_err()
+                Store::open(OpenOptions {
+                    home,
+                    config: &Options::default()
+                })
+                .unwrap()
+                .change(Command::Disable("example"))
+                .is_err()
             );
             assert_eq!(query(&hub, "revision").await.unwrap(), "state-one");
             assert_eq!(query(&hub, "read-count").await.unwrap(), "42/9");
@@ -153,7 +164,7 @@ fn three_versions_during_replies_do_not_lock_installation() {
                 let original = owner.turn();
                 let new = fixture::fixture(next, false);
                 let from = sha.clone();
-                let path = home.join("store/objects").join(&from);
+                let path = home.join("store").join(&from);
                 let native = std::fs::read_dir(path)
                     .unwrap()
                     .filter_map(Result::ok)

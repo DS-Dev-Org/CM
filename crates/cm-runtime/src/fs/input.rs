@@ -24,14 +24,52 @@ pub(crate) struct Pin<T = Content> {
     stamp: T,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Content {
     sha256: String,
     limit: u64,
     information: Information,
 }
 
+impl Content {
+    pub(crate) fn identity_record(&self) -> (u64, &str) {
+        (self.information.size, &self.sha256)
+    }
+}
+
 impl Pin {
+    pub(crate) fn content(&self) -> Content {
+        self.stamp.clone()
+    }
+
+    pub(crate) fn cached(path: PathBuf, stamp: &Content, limit: u64) -> Result<Self, String> {
+        let (file, now) = open_bounded(&path, limit)?;
+        if now != stamp.information {
+            #[cfg(feature = "fault-injection")]
+            super::fault::hashed(&path);
+            let bytes = read_bounded(file, &now, limit)?;
+            if hash(&bytes) != stamp.sha256 || now.size != stamp.information.size {
+                return Err("SHA-256 mismatch".into());
+            }
+        }
+        Ok(Self {
+            path,
+            stamp: Content {
+                information: now,
+                limit,
+                sha256: stamp.sha256.clone(),
+            },
+        })
+    }
+
+    pub(crate) fn read_checked(&self) -> Result<Vec<u8>, String> {
+        let (file, now) = open_bounded(&self.path, self.stamp.limit)?;
+        if self.stamp.information != now {
+            return Err("file changed before native load".into());
+        }
+        read_bounded(file, &now, self.stamp.limit)
+    }
+
     pub(crate) fn modified(&self) -> (i64, i64) {
         self.stamp.information.modified
     }
@@ -136,6 +174,8 @@ fn read_bounded(mut file: Handle, before: &Information, limit: u64) -> Result<Ve
 }
 
 pub(crate) fn read_input(path: &Path, limit: u64) -> Result<(Vec<u8>, Pin), String> {
+    #[cfg(feature = "fault-injection")]
+    super::fault::hashed(path);
     let (file, information) = open_bounded(path, limit)?;
     let bytes = read_bounded(file, &information, limit)?;
     let pin = Pin {

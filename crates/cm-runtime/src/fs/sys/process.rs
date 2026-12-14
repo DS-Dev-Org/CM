@@ -73,6 +73,8 @@ pub(crate) fn current_executable() -> std::io::Result<PathBuf> {
 
 #[cfg(windows)]
 pub(crate) fn executable_hash(path: &Path) -> Result<String, String> {
+    #[cfg(feature = "fault-injection")]
+    crate::fs::fault::hashed(path);
     let parent = open_directory(path.parent().ok_or("missing executable parent")?)?;
     let mut file = open_at(
         &parent,
@@ -100,6 +102,8 @@ pub(crate) fn executable_hash(path: &Path) -> Result<String, String> {
 
 #[cfg(not(windows))]
 pub(crate) fn executable_hash(path: &Path) -> Result<String, String> {
+    #[cfg(feature = "fault-injection")]
+    crate::fs::fault::hashed(path);
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() {

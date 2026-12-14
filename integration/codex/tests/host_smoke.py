@@ -18,6 +18,7 @@ from zipfile import ZipFile
 
 def invoke(binary, codex_directory, *args):
     env = {**os.environ, "CODEX_HOME": os.fspath(codex_directory), "NO_COLOR": "1"}
+    env.pop("LD_LIBRARY_PATH", None)
     result = subprocess.run(
         [binary, *args], env=env, cwd=codex_directory.parent, text=True,
         encoding="utf-8", capture_output=True, timeout=30, check=False,
@@ -55,6 +56,7 @@ def verify_diagnostics(cm, codex_directory):
     with ZipFile(archive, "x") as package:
         package.writestr("mod.toml", f"format_version = 4\nid = 'broken'\ncm_api = 1\n# {secret}\n")
     env = {**os.environ, "CODEX_HOME": os.fspath(codex_directory), "NO_COLOR": "1", "CM_LOG": "debug"}
+    env.pop("LD_LIBRARY_PATH", None)
     try:
         for flags in [[], ["--json"]]:
             result = subprocess.run(
@@ -103,7 +105,7 @@ def verify_cli(cm, official, cm_version, upstream_version):
             help_text = invoke(cm, codex_directory, group, "--help")
             if f"cm {group}" not in help_text:
                 raise AssertionError(f"missing help for {group}")
-        listing = json.loads(invoke(cm, codex_directory, "mod", "list"))
+        listing = json.loads(invoke(cm, codex_directory, "mod", "list", "--json"))
         if listing.get("command") != "list" or listing.get("mods") != {}:
             raise AssertionError("empty CODEX_HOME has unexpected mods")
         verify_diagnostics(cm, codex_directory)

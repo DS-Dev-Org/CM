@@ -160,7 +160,11 @@ pub(crate) fn read_manifest(package: &Path) -> Result<(Manifest, InputPin), crat
 pub(crate) const MAX_PACKAGE: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
 
+mod verified;
+pub(crate) use verified::Verified;
+
 pub(crate) struct Candidate {
+    pub(crate) unavailable: Option<String>,
     pub path: PathBuf,
     pub manifest: Manifest,
     pub manifest_sha256: String,
@@ -257,10 +261,21 @@ impl Candidate {
     }
 
     pub(crate) fn snapshot_size(&self) -> usize {
+        if self.files.is_empty() {
+            return self.pins.iter().map(|pin| pin.size() as usize).sum();
+        }
         self.files.values().map(Vec::len).sum()
     }
 
     pub(crate) fn verify(&self) -> Result<&[String], String> {
+        if self.files.is_empty() {
+            return self
+                .native
+                .get()
+                .ok_or("missing cached preflight")?
+                .as_deref()
+                .map_err(Clone::clone);
+        }
         let manifest = &self.manifest;
         let dependencies = if let Some(binary) = &manifest.binary {
             let payload = self
@@ -503,6 +518,7 @@ fn collect_candidate(
     let content_sha256 =
         hash(&serde_json::to_vec(&identities).expect("content identities serialize"));
     Ok(Candidate {
+        unavailable: None,
         path: package.to_owned(),
         native: Default::default(),
         manifest,

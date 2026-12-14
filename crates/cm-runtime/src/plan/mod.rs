@@ -76,6 +76,10 @@ impl RuntimePlan {
 /// Opaque, process-owned inputs. A serialized RuntimePlan cannot construct this.
 pub struct PreparedPlan {
     pub(crate) home: PathBuf,
+    overrides: crate::config::Options,
+    pub(crate) settings: crate::settings::Inputs,
+    pub(crate) verified: BTreeMap<String, loader::Verified>,
+    pub(crate) baseline_lock: Option<String>,
     pub(crate) selected: BTreeMap<String, loader::Candidate>,
     pub(crate) config_bytes: BTreeMap<String, Vec<u8>>,
     inventory: Option<Inventory>,
@@ -114,6 +118,7 @@ impl PreparedPlan {
     }
 
     pub(crate) fn revalidate_inputs(&self) -> Result<(), LoadError> {
+        self.settings.revalidate()?;
         let drift = |owner: &str, text: &str| LoadError::input("input_drift", owner, text);
         if let Some(managed) = &self.managed {
             managed.revalidate()?;
@@ -154,6 +159,7 @@ pub(crate) struct Choices {
     dependencies: order::Edges,
     digest: Option<String>,
     initial: Extensions,
+    overrides: crate::config::Options,
 }
 impl Choices {
     pub(crate) fn new(prepared: &PreparedPlan) -> Result<Option<Self>, LoadError> {
@@ -168,6 +174,7 @@ impl Choices {
             dependencies: plan.dependency_edges.iter().cloned().collect(),
             digest: plan.config.sha256.clone(),
             initial: plan.extensions.clone(),
+            overrides: prepared.overrides.clone(),
         }))
     }
     pub(crate) fn read(&self) -> Result<Extensions, String> {
@@ -184,6 +191,9 @@ impl Choices {
             crate::config::absent(vec![])
         };
         selection.enabled.clone_from(&self.order);
+        selection
+            .apply(&self.overrides)
+            .map_err(|e| e.to_string())?;
         let hooks = self
             .declared
             .iter()
@@ -503,105 +513,21 @@ fn resolve(
 }
 
 pub fn prepare(home: &Path) -> Result<PreparedPlan, LoadError> {
-    prepare_options(home, &crate::config::Options::default())
+    build(home, &crate::config::Options::default(), Source::Strict)
 }
 
-pub fn prepare_options(
-    home: &Path,
-    options: &crate::config::Options,
-) -> Result<PreparedPlan, LoadError> {
-    let executable = loader::current_executable()
-        .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
-    prepare_inputs(home, &executable, options)
-}
-
-fn prepare_inputs(
-    home: &Path,
-    executable: &Path,
-    options: &crate::config::Options,
-) -> Result<PreparedPlan, LoadError> {
-    prepare_snapshot(home, executable, options, crate::profile::snapshot(home)?)
-}
-
-pub(crate) fn prepare_managed(
-    home: &Path,
-    options: &crate::config::Options,
-    snapshot: crate::profile::Snapshot,
-) -> Result<PreparedPlan, LoadError> {
-    let executable = loader::current_executable()
-        .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
-    prepare_snapshot(home, &executable, options, Some(snapshot))
-}
-
-fn prepare_snapshot(
-    home: &Path,
-    executable: &Path,
-    options: &crate::config::Options,
-    managed: Option<crate::profile::Snapshot>,
-) -> Result<PreparedPlan, LoadError> {
-    prepare_selection(
-        home,
-        executable,
-        options,
-        managed,
-        &BTreeMap::new(),
-        None,
-        false,
-    )
-}
-
-pub(crate) fn prepare_upgrade(
-    home: &Path,
-    options: &crate::config::Options,
-    source: &crate::profile::Snapshot,
-    variants: &BTreeMap<String, (PathBuf, String)>,
-    host: Option<HostIdentity>,
-) -> Result<PreparedPlan, LoadError> {
-    let executable = loader::current_executable()
-        .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
-    prepare_selection(
-        home,
-        &executable,
-        options,
-        Some(source.clone()),
-        variants,
-        host,
-        false,
-    )
-}
-
-pub(crate) fn prepare_latest(
-    home: &Path,
-    options: &crate::config::Options,
-) -> Result<PreparedPlan, LoadError> {
-    let executable = loader::current_executable()
-        .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
-    prepare_selection(
-        home,
-        &executable,
-        options,
-        crate::profile::snapshot_for(home, false)?,
-        &BTreeMap::new(),
-        None,
-        true,
-    )
-}
-
-pub(crate) fn prepare_startup(
-    home: &Path,
-    options: &crate::config::Options,
-) -> Result<PreparedPlan, LoadError> {
-    let executable = loader::current_executable()
-        .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
-    prepare_selection(
-        home,
-        &executable,
-        options,
-        crate::profile::snapshot(home)?,
-        &BTreeMap::new(),
-        None,
-        true,
-    )
+pub(crate) enum Source<'a> {
+    Strict,
+    Load,
+    Inspect,
+    Startup,
+    Latest,
+    Managed(&'a crate::profile::Snapshot),
+    Upgrade {
+        source: &'a crate::profile::Snapshot,
+        variants: &'a BTreeMap<String, (PathBuf, String)>,
+        host: Option<&'a HostIdentity>,
+    },
 }
 
 /// 启用时严格报错。启动时同一轮先移除双方，再递归停用缺依赖的使用者。
@@ -652,15 +578,30 @@ fn startup_selection(
     notes
 }
 
-fn prepare_selection(
+pub(crate) fn build(
     home: &Path,
-    executable: &Path,
     options: &crate::config::Options,
-    managed: Option<crate::profile::Snapshot>,
-    variants: &BTreeMap<String, (PathBuf, String)>,
-    host: Option<HostIdentity>,
-    startup: bool,
+    source: Source<'_>,
 ) -> Result<PreparedPlan, LoadError> {
+    let executable = loader::current_executable()
+        .map_err(|e| LoadError::input("host_identity", "", &e.to_string()))?;
+    let load = matches!(source, Source::Load | Source::Startup | Source::Latest);
+    let publishing = matches!(source, Source::Managed(_));
+    let cached = load || matches!(source, Source::Inspect | Source::Strict);
+    let startup = matches!(source, Source::Startup | Source::Latest | Source::Inspect);
+    let empty = BTreeMap::new();
+    let (managed, variants, host) = match source {
+        Source::Strict | Source::Load | Source::Inspect | Source::Startup => {
+            (crate::profile::snapshot(home)?, &empty, None)
+        }
+        Source::Latest => (crate::profile::snapshot_for(home, false)?, &empty, None),
+        Source::Managed(snapshot) => (Some(snapshot.clone()), &empty, None),
+        Source::Upgrade {
+            source,
+            variants,
+            host,
+        } => (Some(source.clone()), variants, host.cloned()),
+    };
     let inventory = if managed.is_none() {
         Some(loader::inventory(home).map_err(|e| failure("inventory", "", None, &e))?)
     } else {
@@ -685,11 +626,19 @@ fn prepare_selection(
             .collect()
     };
     let mut candidates = BTreeMap::new();
+    let mut verified = BTreeMap::new();
     let mut pins = Vec::new();
     let mut trees = Vec::new();
     let mut snapshot_bytes = 0_usize;
     for (directory, package, expected) in packages {
-        let candidate = if expected.is_some() && !variants.contains_key(&directory) {
+        let candidate = if cached && let Some(sha) = expected.as_deref() {
+            managed
+                .as_ref()
+                .expect("managed candidate")
+                .generation
+                .verified[&directory]
+                .candidate(&package, sha)
+        } else if expected.is_some() && !variants.contains_key(&directory) {
             loader::stored_candidate(&package)
         } else {
             loader::candidate(&package)
@@ -710,6 +659,12 @@ fn prepare_selection(
                 None,
                 "managed object content/ID differs from its address",
             ));
+        }
+        if publishing {
+            verified.insert(directory.clone(), loader::Verified::capture(&candidate)?);
+        }
+        if !startup && let Some(reason) = &candidate.unavailable {
+            return Err(failure("input_drift", &directory, None, reason));
         }
         snapshot_bytes += candidate.snapshot_size();
         if snapshot_bytes > 256 * 1024 * 1024 {
@@ -763,7 +718,7 @@ fn prepare_selection(
         )
     };
     if let Some(snapshot) = &managed {
-        if snapshot.generation.config_sha256 != config_sha {
+        if !cached && snapshot.generation.config_sha256 != config_sha {
             return Err(failure(
                 "input_drift",
                 "",
@@ -800,7 +755,7 @@ fn prepare_selection(
         .iter()
         .map(|(id, candidate)| (id.clone(), candidate.manifest.clone()))
         .collect();
-    let notes = if startup {
+    let mut notes = if startup {
         let notes = startup_selection(&mut enabled, &manifests);
         selection.enabled.retain(|id| enabled.contains(id));
         notes
@@ -815,46 +770,95 @@ fn prepare_selection(
                 .map(|result| result.map(|owner| (id.clone(), owner)))
         })
         .collect::<Result<BTreeMap<_, _>, LoadError>>()?;
-    let (config_bytes, config_identities) =
-        selection.resolve(options, &manifests, managed.is_some())?;
-    let selected: BTreeMap<_, _> = candidates
-        .iter()
-        .filter(|(id, _)| enabled.contains(*id))
-        .map(|(id, candidate)| {
-            (
-                id.clone(),
+    let disk = selection.runtime();
+    let legacy = selection.apply(options)?;
+    let runtime_override = legacy.overrides.len() != options.overrides.len();
+    if !cached && runtime_override {
+        selection.replace_runtime(disk);
+    }
+    let (mut config_bytes, config_identities) =
+        selection.resolve(&legacy, &manifests, managed.is_some())?;
+    let identity = match host {
+        Some(identity) => identity,
+        None => HostIdentity::read(&executable)?,
+    };
+    let make_plan = |enabled: &BTreeSet<String>,
+                     selection: &crate::config::Selection|
+     -> Result<RuntimePlan, LoadError> {
+        let selected: BTreeMap<_, _> = candidates
+            .iter()
+            .filter(|(id, _)| enabled.contains(*id))
+            .map(|(id, candidate)| {
                 (
-                    candidate.manifest.clone(),
-                    candidate.manifest_sha256.clone(),
-                ),
-            )
-        })
-        .collect();
-    let candidate_manifests = candidates
-        .iter()
-        .map(|(id, candidate)| (id.clone(), candidate.manifest_sha256.clone()))
-        .collect();
-    let mut plan = resolve(
-        &selected,
-        &selection,
-        match host {
-            Some(identity) => identity,
-            None => HostIdentity::read(executable)?,
-        },
-        ConfigIdentity {
-            present: config_present,
-            sha256: config_sha,
-            mods: config_identities,
-        },
-        candidate_manifests,
-    )
-    .map_err(|error| {
-        if let Some(candidate) = error.mod_id.as_ref().and_then(|id| candidates.get(id)) {
-            error.at(home, &candidate.path)
-        } else {
-            error
+                    id.clone(),
+                    (
+                        candidate.manifest.clone(),
+                        candidate.manifest_sha256.clone(),
+                    ),
+                )
+            })
+            .collect();
+        let candidate_manifests = candidates
+            .iter()
+            .map(|(id, candidate)| (id.clone(), candidate.manifest_sha256.clone()))
+            .collect();
+        let mut plan = resolve(
+            &selected,
+            selection,
+            identity.clone(),
+            ConfigIdentity {
+                present: config_present,
+                sha256: config_sha.clone(),
+                mods: config_identities.clone(),
+            },
+            candidate_manifests,
+        )
+        .map_err(|error| {
+            if let Some(candidate) = error.mod_id.as_ref().and_then(|id| candidates.get(id)) {
+                error.at(home, &candidate.path)
+            } else {
+                error
+            }
+        })?;
+        plan.candidate_contents = candidates
+            .iter()
+            .map(|(id, c)| (id.clone(), c.content_sha256.clone()))
+            .collect();
+        for (id, module) in &mut plan.mods {
+            module
+                .content_tree_sha256
+                .clone_from(&candidates[id].content_sha256);
         }
-    })?;
+        Ok(plan)
+    };
+    let mut baseline_lock = None;
+    if cached
+        && let Some(snapshot) = &managed
+        && (runtime_override || snapshot.generation.config_sha256 != config_sha)
+    {
+        let effective = selection.runtime();
+        selection.replace_runtime(snapshot.generation.runtime.clone());
+        let mut base = make_plan(&enabled, &selection)?;
+        base.config.present = snapshot.generation.config_sha256.is_some();
+        base.config
+            .sha256
+            .clone_from(&snapshot.generation.config_sha256);
+        baseline_lock = Some(loader::hash(&lock::canonical(&base)));
+        selection.replace_runtime(effective);
+    }
+    let mut plan = make_plan(&enabled, &selection)?;
+    for (id, candidate) in &candidates {
+        if let Some(reason) = &candidate.unavailable {
+            enabled.remove(id);
+            notes.push(format!("{id} disabled: {reason}"));
+        }
+    }
+    if enabled.len() != plan.mods.len() {
+        baseline_lock.get_or_insert_with(|| loader::hash(&lock::canonical(&plan)));
+        notes.extend(startup_selection(&mut enabled, &manifests));
+        selection.enabled.retain(|id| enabled.contains(id));
+        plan = make_plan(&enabled, &selection)?;
+    }
     if !startup
         && let Some(b) = plan
             .extensions
@@ -875,21 +879,30 @@ fn prepare_selection(
         ));
     }
     plan.extensions.notices.extend(notes);
-    plan.candidate_contents = candidates
-        .iter()
-        .map(|(id, candidate)| (id.clone(), candidate.content_sha256.clone()))
-        .collect();
-    for (id, module) in &mut plan.mods {
+    for id in plan.mods.keys() {
         let candidate = &candidates[id];
-        module.content_tree_sha256 = candidate.content_sha256.clone();
         candidate.verify().map_err(|e| {
             let mut error = failure("package_input", id, None, &e);
             error.field = Some("binary.native".into());
             error.at(home, &candidate.path)
         })?;
     }
+    let mut settings = crate::settings::Inputs::default();
+    if cached && managed.is_some() {
+        for (id, manifest) in &manifests {
+            if !manifest.settings.is_empty() {
+                let values =
+                    settings.resolve(home, id, &manifest.settings, load && enabled.contains(id))?;
+                config_bytes.insert(id.clone(), crate::config::json_bytes(&values));
+            }
+        }
+    }
     candidates.retain(|id, _| enabled.contains(id));
     Ok(PreparedPlan {
+        overrides: options.clone(),
+        settings,
+        baseline_lock,
+        verified,
         selected: candidates,
         config_bytes,
         home: home.into(),
