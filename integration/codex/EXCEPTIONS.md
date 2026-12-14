@@ -32,4 +32,5 @@ Cargo 生成的 `codex-rs/Cargo.lock` 可以用 `*` 登记指定补丁中的整�
 | 0007-Connect-CM-model-IO-layers.patch | codex-rs/tui/src/history_cell/messages.rs | 610 | 转录单元格保存只用于显示的另一版本 |
 | 0007-Connect-CM-model-IO-layers.patch | codex-rs/tui/src/history_cell/messages.rs | 665 | 普通单元格默认没有其他版本 |
 | 0007-Connect-CM-model-IO-layers.patch | codex-rs/tui/src/history_cell/messages.rs | 678 | 切换转录视图的文本版本并保留条目标识和渲染上下文 |
-| 0009-Connect-CM-security-settings-and-protect-runtime-pat.patch | codex-rs/rollout/src/policy.rs | 138 | 仅持久化字段完整的 CM 自动批准事件。rollout 直接调用 cm-codex 会形成循环依赖，普通警告仍按上游策略处理 |
+| 0009-Record-the-Linux-OpenSSL-dependency-for-cm-codex.patch | codex-rs/Cargo.lock | * | Cargo 为 cm-codex 记录 Linux 所用的 openssl-sys 依赖，沿用上游锁定版本 |
+| 0010-Connect-CM-security-settings-and-protect-runtime-pat.patch | codex-rs/rollout/src/policy.rs | 138 | 仅持久化字段完整的 CM 自动批准事件。rollout 直接调用 cm-codex 会形成循环依赖，普通警告仍按上游策略处理 |
