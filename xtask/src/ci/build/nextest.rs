@@ -49,12 +49,17 @@ fn identity(fp: &Fingerprint) -> Result<String> {
     })
 }
 
-pub(super) fn descriptor(p: &Program) -> Result<Value> {
+pub(super) fn descriptor(root: &Path, p: &Program) -> Result<Value> {
     let fp = &p.fingerprint;
     let Unit::Test { package, .. } = &fp.unit else {
         return Err("清单中混入非测试程序".into());
     };
-    let helper = (fp.unit.key() == AUTHOR).then(author_binary);
+    let helper = if fp.unit.key() == AUTHOR {
+        let path = author_binary();
+        Some(json!({"path":path,"sha256":hash_file(&root.join(TARGET).join(&path))?}))
+    } else {
+        None
+    };
     let data = json!({"version":1,"nextest":tools::NEXTEST_VERSION,
         "package":{"name":package,"dir":fp.dir},"target":fp.unit,"binary":identity(fp)?,
         "features":fp.inputs["features"],"platform":fp.inputs["platform"],"path":p.file,
@@ -62,13 +67,13 @@ pub(super) fn descriptor(p: &Program) -> Result<Value> {
     Ok(json!({"unit":data,"digest":fingerprint::sha(&serde_json::to_vec(&data)?)}))
 }
 
-pub(super) fn filter(programs: &mut Programs, report: &mut Value) -> Result {
+pub(super) fn filter(root: &Path, programs: &mut Programs, report: &mut Value) -> Result {
     let mut legacy = Vec::new();
     for (key, p) in programs.iter() {
         if matches!(p.fingerprint.unit, Unit::Test { .. }) {
             match &p.nextest {
                 None => legacy.push(key.clone()),
-                Some(meta) if meta != &descriptor(p)? => {
+                Some(meta) if meta != &descriptor(root, p)? => {
                     return Err(format!("不符的 nextest 单元或摘要 {key}").into());
                 }
                 _ => {}
@@ -81,7 +86,13 @@ pub(super) fn filter(programs: &mut Programs, report: &mut Value) -> Result {
         programs.remove(&key);
         report["test_misses"][key] = json!("legacy: missing nextest metadata");
     }
-    if !(programs.contains_key(AUTHOR) && programs.contains_key("aux-cargo-cm")) {
+    if let (Some(test), Some(cli)) = (programs.get(AUTHOR), programs.get("aux-cargo-cm")) {
+        if test.restored != cli.restored
+            || test.nextest.as_ref().unwrap()["unit"]["helper"]["sha256"] != cli.sha256
+        {
+            return Err("作者测试与辅助程序来源或摘要不一致".into());
+        }
+    } else {
         programs.remove(AUTHOR);
         programs.remove("aux-cargo-cm");
     }
@@ -261,13 +272,16 @@ pub(super) fn compose(
         .filter(|p| matches!(p.fingerprint.unit, Unit::Test { .. }))
     {
         let id = identity(&p.fingerprint)?;
-        if binaries.get(&id).is_some() || p.nextest.as_ref() != Some(&descriptor(p)?) {
+        if binaries.get(&id).is_some() || p.nextest.as_ref() != Some(&descriptor(root, p)?) {
             return Err(format!("测试目标缺少元数据或重名 {id}").into());
         }
         binaries[&id] = row(root, cargo, &p.fingerprint, &p.verify(root)?)?;
     }
     if programs.contains_key(AUTHOR) != programs.contains_key("aux-cargo-cm") {
         return Err("作者辅助程序与测试不配套".into());
+    }
+    if let Some(cli) = programs.get("aux-cargo-cm") {
+        cli.verify(root)?;
     }
     let target = root.join(TARGET);
     let triple = json!({"triple":platform.host,"target-features":"unknown"});

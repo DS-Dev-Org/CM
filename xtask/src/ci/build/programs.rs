@@ -52,7 +52,7 @@ impl Program {
             nextest: None,
         };
         if matches!(item.fingerprint.unit, Unit::Test { .. }) {
-            item.nextest = Some(nextest::descriptor(&item)?);
+            item.nextest = Some(nextest::descriptor(root, &item)?);
         }
         item.path(root)?;
         Ok(item)
@@ -142,7 +142,7 @@ pub(super) fn assemble(
             .iter()
             .any(|u| u.unit.key() == *key && u.unknown.is_empty() && *u == p.fingerprint)
     });
-    nextest::filter(&mut programs, report)?;
+    nextest::filter(root, &mut programs, report)?;
     let cargo = nextest::cargo_metadata(root)?;
     report["programs"] = json!({});
     for (key, program) in &programs {

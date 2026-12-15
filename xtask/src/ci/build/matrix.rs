@@ -355,6 +355,16 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     nextest::compose(&after, platform, &cargo, &programs, &mut report)?;
     nextest::verify(&after, &report)?;
     report["programs"] = json!({});
+    let mut mixed = programs.clone();
+    mixed.get_mut("aux-cargo-cm").unwrap().restored = Some(json!({"run":27}));
+    if nextest::filter(&after, &mut mixed, &mut report).is_ok() {
+        return Err("接受了跨运行的作者程序".into());
+    }
+    let mut broken = programs.clone();
+    broken.get_mut("aux-cargo-cm").unwrap().sha256 = "0".repeat(64);
+    if nextest::compose(&after, platform, &cargo, &broken, &mut report).is_ok() {
+        return Err("接受了摘要不符的作者程序".into());
+    }
     let cli = programs["aux-cargo-cm"].verify(&after)?;
     crate::ci::rust_tests::worker(
         &after,

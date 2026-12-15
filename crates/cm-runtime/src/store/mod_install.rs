@@ -371,7 +371,8 @@ mod tests {
 
     #[test]
     fn stages_and_syncs_mod_files_with_native_directory_handles() {
-        let path = std::env::temp_dir().join(profile::temporary("cm-install-test"));
+        let parent = cm_test_support::TempHome::new().unwrap();
+        let path = parent.path().join("install");
         let directory = Directory::create_home(&path).unwrap();
         let stage = directory.staging("pending").unwrap();
         let files = BTreeMap::from([
