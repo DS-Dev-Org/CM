@@ -331,10 +331,21 @@ def final_summary(state, result):
                               f"[原生 Ubuntu 冒烟]({item['job']})", file=output)
                     times = item["seconds"]
                     print(f"  * 排队 {times['queue']:.1f} s · 作业 {times['job']:.1f} s · 总计 {times['total']:.1f} s", file=output)
+            for change in state.get("flow", {}).get("fallback", []):
+                if change["platform"] == plan["platform"]:
+                    print(f"* 重新准备 · {change['reason']} · 工件 {change['ids']}", file=output)
+            for name, record in sorted(entry.get("programs", {}).items()):
+                origin = record["origin"]
+                number, attempt = origin["run"], origin["attempt"]
+                link = f"https://github.com/{origin['repository']}/actions/runs/{number}/attempts/{attempt}"
+                print(f"* {name} · [原始生产 {number}/{attempt}]({link}) · {origin['source']['sha']} · "
+                      f"工件 {origin['id']} {origin['digest']} · SHA-256 {record['sha256']}", file=output)
             for name,prior in entry.get("choice",{}).get("hits",{}).items():
                 source=prior["origin"]
                 url=f"https://github.com/{source['repository']}/actions/runs/{source['run']}/attempts/{source['attempt']}"
-                print(f"* {name} 继承通过 · [原始运行 {source['run']}]({url}) · {prior['fingerprint']}",file=output)
+                print(f"* {name} 继承通过 · [原始运行 {source['run']}/{source['attempt']}]({url}) · "
+                      f"{source['source']['sha']} · 工件 {source['id']} {source['digest']} · "
+                      f"{prior['fingerprint']}", file=output)
             if entry.get("inherited"):
                 print("* 已核对全部必需证据，未派发构建库",file=output)
             elif entry.get("verified"):

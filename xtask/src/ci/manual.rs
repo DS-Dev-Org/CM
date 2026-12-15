@@ -276,11 +276,24 @@ mod tests {
     }
 
     #[test]
-    fn manual_selection_freezes_revision_and_supports_four_modes() {
+    fn manual_selection_freezes_revision_and_supports_five_modes() {
+        let repo = crate::ci::plan_fixture();
+        let dispatch = candidate::tests::example(repo.path(), Kind::Standard).dispatch;
         for mode in ["auto", "retest", "rebuild", "clean", "cold"] {
-            let task = parse(&format!(
-                "--ref demo --platforms linux-x64,windows-arm64 --suites model-io --reuse {mode}"
-            ))
+            let task = Selection::parse(
+                &[
+                    "--ref",
+                    "demo",
+                    "--platforms",
+                    "linux-x64,windows-arm64",
+                    "--suites",
+                    "model-io",
+                    "--reuse",
+                    mode,
+                ]
+                .map(String::from),
+                |_| Ok(dispatch.sha.clone()),
+            )
             .unwrap();
             let mut saved = serde_json::to_value(&task).unwrap();
             assert_eq!(saved["reuse"], mode);
@@ -288,17 +301,23 @@ mod tests {
             let next =
                 Selection::parse(&["--ref".into(), "demo".into()], |_| Ok("b".repeat(40))).unwrap();
             let restored: Selection = serde_json::from_value(saved.clone()).unwrap();
-            let req = restored.request(
-                Dispatch {
-                    sha: "c".repeat(40),
-                    run_id: 12,
-                    attempt: 1,
-                },
-                "d".repeat(40),
-            );
+            let req = restored.request(dispatch.clone(), "d".repeat(40));
             assert_ne!(next.sha, req.source.sha);
-            assert_eq!(req.source.sha, "a".repeat(40));
+            assert_eq!(req.source.sha, dispatch.sha);
             assert_eq!(req.purpose, Purpose::Manual);
+            for name in ["linux-x64", "windows-arm64"] {
+                let plan = candidate::make(
+                    repo.path(),
+                    Platform::find(name).unwrap(),
+                    Kind::Standard,
+                    req.clone(),
+                )
+                .unwrap();
+                assert_eq!(plan["reuse"], mode);
+                assert_eq!(plan["suites"], json!(["model-io"]));
+                assert_eq!(plan["cache"]["write"], false);
+                assert!(plan["source"]["pr"].is_null());
+            }
             saved["purpose"] = json!("tag");
             assert!(serde_json::from_value::<Selection>(saved).is_err());
         }

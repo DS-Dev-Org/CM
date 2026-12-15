@@ -105,6 +105,20 @@ class Delivery(unittest.TestCase):
                 delivery.package(plan, root, root, root / "out2", 43, 1)
             self.assertFalse((root / "out2").exists())
 
+    def test_missing_mandatory_package_is_not_a_cache_miss(self):
+        plan = self.make()
+        run = dict(id=42, run_attempt=1, conclusion="success")
+        job = dict(name="delivery", run_id=42, run_attempt=1, conclusion="success")
+
+        def api(path):
+            if path.endswith("/jobs"):
+                return dict(jobs=[job])
+            return dict(total_count=1, artifacts=[dict(name="cache-report")])
+
+        with patch.object(push, "matches", return_value=True):
+            with self.assertRaisesRegex(ValueError, "正式包或缓存报告缺失"):
+                push.verify_package(api, plan, run, self.now)
+
     def test_no_foreign_or_incomplete_execution_can_be_shipped(self):
         safe = deepcopy(self.entry)
         for field, value in [
