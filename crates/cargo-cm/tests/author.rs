@@ -90,8 +90,7 @@ fn commands_and_portable_package() {
         let binary =
             PathBuf::from(env::var_os("CM_AUTHOR_BIN").expect("missing verified author CLI"));
         assert!(binary.is_absolute() && binary.is_file());
-        // 受控失败轮次，验证错误能够回传到 PR。
-        assert_eq!(binary.file_stem().unwrap(), "controlled-failure");
+        assert_eq!(binary.file_stem().unwrap(), "cargo-cm");
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
