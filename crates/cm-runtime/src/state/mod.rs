@@ -1890,17 +1890,32 @@ mod tests {
     use std::os::unix::fs::{DirBuilderExt, symlink};
     use std::process::{Command as Process, Stdio};
 
-    struct Home(PathBuf);
+    struct Home(
+        PathBuf,
+        #[cfg(windows)]
+        #[allow(dead_code)]
+        cm_test_support::TempHome,
+    );
 
     impl Home {
         fn new() -> Self {
             crate::host::bind_fixture();
+            // Windows 创建私有 home 时需要独占父目录，不能使用所有进程共享的 TEMP。
+            #[cfg(windows)]
+            let parent = cm_test_support::TempHome::new().unwrap();
+            #[cfg(windows)]
+            let path = parent.path().join("home");
+            #[cfg(not(windows))]
             let path = std::env::temp_dir().join(format!("cm-state-test-{}", random_id().unwrap()));
             #[cfg(not(windows))]
             fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
             #[cfg(windows)]
             Directory::create_home(&path).unwrap();
-            Self(path)
+            Self(
+                path,
+                #[cfg(windows)]
+                parent,
+            )
         }
     }
 

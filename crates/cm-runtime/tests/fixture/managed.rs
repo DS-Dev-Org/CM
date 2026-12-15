@@ -91,7 +91,12 @@ pub fn child(exe: &Path, home: &Path, test: &str) -> Command {
     ] {
         cmd.env_remove(name);
     }
-    cmd.env("CM_FIXTURE_HOME", home)
+    let scratch = home.parent().unwrap().join("child-temp");
+    fs::create_dir_all(&scratch).unwrap();
+    cmd.env("TEMP", &scratch)
+        .env("TMP", &scratch)
+        .env("TMPDIR", &scratch)
+        .env("CM_FIXTURE_HOME", home)
         .args(["--exact", test, "--nocapture"]);
     cmd
 }
@@ -101,6 +106,11 @@ pub fn start(test: &str) -> Option<PathBuf> {
         cm_runtime::host::bind_launch("0.1.0", "0.175.0", Path::new(&home)).unwrap();
         return Some(home.into());
     }
+    assert_eq!(
+        std::thread::current().name(),
+        Some(test),
+        "子进程必须运行当前用例"
+    );
     let h = Harness::new();
     assert!(h.child(test).status().unwrap().success());
     None

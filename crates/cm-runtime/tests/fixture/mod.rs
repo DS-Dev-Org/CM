@@ -158,6 +158,13 @@ pub async fn load(package: &Package) -> Result<Hub, cm_runtime::LoadError> {
 pub const WAIT: Duration = Duration::from_secs(4);
 
 pub fn clean_child(args: &[&str]) -> std::process::ExitStatus {
+    if let ["--exact", name, ..] = args {
+        assert_eq!(
+            std::thread::current().name(),
+            Some(*name),
+            "子进程必须运行当前用例"
+        );
+    }
     // DLL 映射在子进程结束后才释放，由父进程回收临时副本。
     let root = TempHome::new().unwrap();
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());

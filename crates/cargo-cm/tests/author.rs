@@ -13,19 +13,32 @@ use std::{
 };
 use toml::Value;
 
-fn cm(dir: &Path, args: &[&str], ok: bool) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_cargo-cm"))
-        .current_dir(dir)
+fn executable() -> PathBuf {
+    env::var_os("CM_AUTHOR_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_cargo-cm")))
+}
+
+fn command(dir: &Path) -> Command {
+    let mut cmd = Command::new(executable());
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().starts_with("NEXTEST") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.current_dir(dir)
         .env(
             "CM_SDK_PATH",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../codex-modloader"),
+            env::current_dir().unwrap().join("../codex-modloader"),
         )
         .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_TARGET_DIR", dir.join("target"))
-        .arg("cm")
-        .args(args)
-        .output()
-        .unwrap();
+        .arg("cm");
+    cmd
+}
+
+fn cm(dir: &Path, args: &[&str], ok: bool) -> String {
+    let out = command(dir).args(args).output().unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -113,12 +126,128 @@ fn commands_and_portable_package() {
     }
 }
 
+fn mock_tests(dir: &Path, nextest: Option<PathBuf>) {
+    let path = env::var_os("PATH").unwrap();
+    let binary = format!("cargo-nextest{}", env::consts::EXE_SUFFIX);
+    let rustc = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    assert!(rustc.status.success());
+    let bin = Path::new(std::str::from_utf8(&rustc.stdout).unwrap().trim()).join("bin");
+    let paths = nextest
+        .iter()
+        .map(|p| p.parent().unwrap().to_owned())
+        .chain([bin])
+        .chain(env::split_paths(&path).filter(|dir| dir.is_dir() && !dir.join(&binary).exists()));
+    let path = env::join_paths(paths).unwrap();
+    let src = dir.join("src/lib.rs");
+    let original = fs::read_to_string(&src).unwrap();
+    let code=original.replace("let host = MockHost::new();",
+        r#"let host = MockHost::new();
+        std::fs::write("mock-ran", if std::env::var_os("NEXTEST_RUN_ID").is_some() { "nextest" } else { "cargo" }).unwrap();"#);
+    for ok in [true, false] {
+        let contents = if ok {
+            code.clone()
+        } else {
+            code.replace("hello, cm", "unexpected")
+        };
+        fs::write(&src, contents).unwrap();
+        let output = command(dir)
+            .arg("test")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), ok, "{output:?}");
+        let marker = dir.join("mock-ran");
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            if nextest.is_some() {
+                "nextest"
+            } else {
+                "cargo"
+            }
+        );
+        fs::remove_file(marker).unwrap();
+    }
+    fs::write(src, original).unwrap();
+}
+
+#[test]
+fn template_without_nextest() {
+    let temp = tempfile::tempdir().unwrap();
+    cm(temp.path(), &["new", "hello"], true);
+    let dir = temp.path().join("hello");
+    mock_tests(&dir, None);
+    cm(&dir, &["pack"], true);
+    assert!(archive(&dir).is_file());
+}
+
+#[test]
+fn tool_errors_do_not_fall_back() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let runner = dir.join(format!("cargo-nextest{}", env::consts::EXE_SUFFIX));
+    let cargo = dir.join(format!("cargo{}", env::consts::EXE_SUFFIX));
+    let stub = dir.join("stub.rs");
+    fs::write(
+        &stub,
+        r#"
+fn main() {
+    use std::{env,fs::OpenOptions,io::Write};
+    let args=env::args().skip(1).collect::<Vec<_>>().join(" ");
+    writeln!(OpenOptions::new().create(true).append(true).open("calls").unwrap(),"{args}").unwrap();
+    eprintln!("preserved diagnostic");
+    std::process::exit(env::var("CODE").unwrap().parse().unwrap());
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .arg(stub)
+            .arg("-o")
+            .arg(&cargo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let run = |code: i32| {
+        command(dir)
+            .arg("test")
+            .env("PATH", dir)
+            .env("CARGO", &cargo)
+            .env("CODE", code.to_string())
+            .output()
+            .unwrap()
+    };
+    let calls = dir.join("calls");
+    let take = || {
+        let actual = fs::read_to_string(&calls).unwrap();
+        fs::remove_file(&calls).unwrap();
+        actual
+    };
+    assert_eq!(run(33).status.code(), Some(33));
+    assert_eq!(take().trim(), "test");
+    fs::create_dir(&runner).unwrap();
+    assert!(!run(0).status.success());
+    assert!(!calls.exists());
+    fs::remove_dir(&runner).unwrap();
+    fs::copy(&cargo, &runner).unwrap();
+    for code in [96, 100] {
+        let output = run(code);
+        assert_eq!(output.status.code(), Some(code));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("preserved diagnostic"));
+        assert_eq!(take().trim(), "nextest run");
+    }
+}
+
 #[test]
 fn new_test_pack_update_and_rejections() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("hello");
     cm(temp.path(), &["new", "hello"], true);
-    assert!(cm(&dir, &["test"], true).contains("greets ... ok"));
+    mock_tests(&dir, env::var_os("CM_TEST_NEXTEST").map(PathBuf::from));
     let sentinel = dir.join("executed");
     let src = dir.join("src/lib.rs");
     let code = fs::read_to_string(&src).unwrap();

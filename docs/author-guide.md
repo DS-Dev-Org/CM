@@ -22,6 +22,8 @@ cargo cm test
 cargo cm pack
 ```
 
+生成、测试和打包均无需 Host。`cargo cm test` 优先运行 PATH 中的 `cargo-nextest`，并单独执行适用的文档测试。模板只生成 cdylib，没有可运行的文档测试。未安装 nextest 时直接使用 `cargo test`，无需为生成项目安装额外工具。若可执行文件无法启动、配置损坏或断言失败，先查看原始诊断并修复问题，命令会返回失败。
+
 打开生成的 `src/lib.rs`。函数上的文档注释会成为模型看到的工具描述。SDK 负责处理事件、参数解码、完成通知和注册。测试启用 SDK 的 `testing` 特性，经 MockHost 调用导出的同一入口。
 
 ```rust

@@ -192,6 +192,11 @@ pub(super) fn verified(
             let Some(program) = index.programs.get(&key) else {
                 continue;
             };
+            if program.nextest.is_none()
+                && matches!(fp.unit, crate::ci::fingerprint::Unit::Test { .. })
+            {
+                report["test_misses"][&key] = json!("legacy: missing nextest metadata");
+            }
             if program.fingerprint != *fp {
                 continue;
             }
@@ -253,6 +258,7 @@ mod tests {
             sha256: hash_file(&root.join(disk)).unwrap(),
             size: 4,
             restored: None,
+            nextest: None,
         };
         let mut index = Index {
             version: 1,

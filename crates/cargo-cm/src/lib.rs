@@ -87,11 +87,68 @@ fn cargo() -> Command {
     Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
-pub fn run(mut args: Vec<String>) -> Result<()> {
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
+}
+
+fn test() -> Result<i32> {
+    let binary = format!("cargo-nextest{}", env::consts::EXE_SUFFIX);
+    for directory in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+        let path = env::current_dir()?.join(directory).join(&binary);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+        let status = Command::new(&path)
+            .args(["nextest", "run"])
+            .status()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if !status.success() {
+            return Ok(exit_code(status));
+        }
+        // 模板只生成 cdylib，直接传 --doc 会被 Cargo 拒绝。
+        let metadata = cargo()
+            .args(["metadata", "--format-version=1", "--no-deps"])
+            .stderr(std::process::Stdio::inherit())
+            .output()?;
+        if !metadata.status.success() {
+            return Ok(exit_code(metadata.status));
+        }
+        let data: serde_json::Value = serde_json::from_slice(&metadata.stdout)?;
+        let selected = data["workspace_default_members"]
+            .as_array()
+            .ok_or("missing default members")?;
+        let mut docs = cargo();
+        docs.args(["test", "--doc"]);
+        let mut any = false;
+        for pkg in data["packages"].as_array().ok_or("missing packages")? {
+            if selected.contains(&pkg["id"])
+                && pkg["targets"]
+                    .as_array()
+                    .ok_or("missing targets")?
+                    .iter()
+                    .any(|target| target["doctest"] == true)
+            {
+                docs.arg("-p")
+                    .arg(pkg["name"].as_str().ok_or("missing package name")?);
+                any = true;
+            }
+        }
+        return if any {
+            Ok(exit_code(docs.status()?))
+        } else {
+            Ok(0)
+        };
+    }
+    Ok(exit_code(cargo().arg("test").status()?))
+}
+
+pub fn run(mut args: Vec<String>) -> Result<i32> {
     if args.first().is_some_and(|s| s == "cm") {
         args.remove(0);
     }
-    match args
+    let action: Result<()> = match args
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
@@ -99,13 +156,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
     {
         ["new", name] => new(name),
         ["pack"] => pack::project(false),
-        ["test"] => {
-            if cargo().arg("test").status()?.success() {
-                Ok(())
-            } else {
-                Err("cargo test failed".into())
-            }
-        }
+        ["test"] => return test(),
         ["check"] => pack::project(true),
         ["check", path] => {
             let input = env::current_dir()?.join(path);
@@ -121,5 +172,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             Ok(())
         }
         _ => Err(HELP.into()),
-    }
+    };
+    action?;
+    Ok(0)
 }

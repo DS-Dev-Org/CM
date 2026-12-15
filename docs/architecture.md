@@ -61,7 +61,9 @@ sequenceDiagram
 
 ## 验证
 
-`tests/support` 提供临时 home、Host 身份、Responses API mock 和示例库构建辅助。`cargo test -p cm-runtime --test runtime` 实际打包、加载并调用 `tests/mods/example-tool`。安全回归集放在 `security` 模块，`cargo xtask lint` 检查禁用测试的标记。
+快速检查与构建库共用 `xtask/src/ci/rust_tests.rs` 的执行与报告检查。前者按原有包和特性分组，在主仓库单独执行文档测试。后者在 compile 绑定包身份、二进制和辅助文件，test 只接受已核验的 nextest 预构建清单。主仓库 CI 检查同样拒绝通过 nextest 间接编译 Codex CLI。测试报告、程序复用和 Host 冒烟分别记录，详见 [测试证据](../CONTRIBUTING.md#测试证据和程序复用)。
+
+`tests/support` 提供临时 home、Host 身份、Responses API mock 和示例库构建辅助。`cargo nextest run --locked -p cm-runtime --test runtime` 实际打包、加载并调用 `tests/mods/example-tool`。安全回归集放在 `security` 模块，`cargo xtask lint` 检查禁用测试的标记。
 
 `cargo bench -p cm-runtime --bench runtime` 先预热，再测量七次实例加载与七组各 200 次串行 echo 往返。报告分别取加载耗时和每组平均往返耗时的中位数，单位为纳秒，排除编译和打包时间。PR 的 Linux x64 检查生成 `runtime-benchmark-linux-x64`，其中的 `change_percent` 按当前值除以[托管基线](../benchmarks/runtime-linux-x64.json)再减一计算百分比。正数表示耗时增加。基线保留工作流链接、候选提交和实际测试的合并提交。单次运行可能受共享 runner 负载影响。
 

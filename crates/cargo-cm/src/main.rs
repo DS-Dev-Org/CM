@@ -5,7 +5,8 @@
 
 fn main() -> std::process::ExitCode {
     match cargo_cm::run(std::env::args().skip(1).collect()) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(0) => std::process::ExitCode::SUCCESS,
+        Ok(code) => std::process::exit(code),
         Err(error) => {
             eprintln!("cargo cm: {error}");
             std::process::ExitCode::FAILURE

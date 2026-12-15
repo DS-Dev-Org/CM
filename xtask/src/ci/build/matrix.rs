@@ -18,9 +18,25 @@ fn put(root: &Path, file: &str, data: &str) -> Result {
     Ok(())
 }
 
-pub(in crate::ci) fn verify_matrix(platform: &Platform) -> Result {
+pub(in crate::ci) fn verify_matrix(source: &Path, platform: &Platform) -> Result {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
+    crate::ci::tools::prepare_nextest(source, platform)?;
+    let tool = crate::ci::tools::nextest(source);
+    let dest = crate::ci::tools::nextest(root);
+    fs::create_dir_all(dest.parent().unwrap())?;
+    fs::copy(&tool, &dest)?;
+    fs::copy(tool.with_extension("sha256"), dest.with_extension("sha256"))?;
+    put(
+        root,
+        ".config/nextest.toml",
+        &fs::read_to_string(source.join("examples/mods/.config/nextest.toml"))?,
+    )?;
+    put(
+        root,
+        "xtask/src/ci/nextest.py",
+        &fs::read_to_string(source.join("xtask/src/ci/nextest.py"))?,
+    )?;
     let upstream = root.join("target/upstream/codex/codex-rs");
     capture(command(root, "git").args(["init", "--quiet"]))?;
     put(root, ".gitignore", "/target/\n")?;
@@ -166,6 +182,45 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
     if super::artifacts::verified(root, &units, &mut report, &next, &staged).is_ok() {
         return Err("跨 PR 恢复".into());
     }
+    next = plan.clone();
+    next["pipeline"] = json!("mbx");
+    if super::artifacts::verified(root, &units, &mut report, &next, &staged).is_ok() {
+        return Err("标准与 mbx 混用".into());
+    }
+    let inputs = staged.join("15/programs.json");
+    let original = fs::read(&inputs)?;
+    let key = "test-unit-lib-unit";
+    for field in ["file", "sha256"] {
+        let mut broken: serde_json::Value = serde_json::from_slice(&original)?;
+        broken["programs"][key][field] = json!("../../wrong");
+        fs::write(&inputs, serde_json::to_vec(&broken)?)?;
+        if super::artifacts::verified(root, &units, &mut report, &plan, &staged).is_ok() {
+            return Err(format!("未拒绝 {field}").into());
+        }
+    }
+    let mut legacy: serde_json::Value = serde_json::from_slice(&original)?;
+    legacy["programs"][key]
+        .as_object_mut()
+        .unwrap()
+        .remove("nextest");
+    fs::write(&inputs, serde_json::to_vec(&legacy)?)?;
+    let legacy = super::artifacts::verified(root, &units, &mut report, &plan, &staged)?;
+    programs::assemble(
+        root,
+        &upstream,
+        platform,
+        Cache::None,
+        &mut report,
+        &units,
+        legacy,
+    )?;
+    if report["compile_counts"] != json!({"host":0,"mod-a":0,"mod-b":0,"test-unit-lib-unit":1})
+        || report["test_misses"][key].is_null()
+    {
+        return Err("旧清单没有按单元补建".into());
+    }
+    println!("legacy {}", report["compile_counts"]);
+    fs::write(&inputs, original)?;
     next = plan;
     next["source"]["sha"] = json!("c".repeat(40));
     let restored = super::artifacts::verified(root, &units, &mut report, &next, &staged)?;
@@ -196,7 +251,12 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
         "verified artifact restore: {} units, zero builds",
         units.len()
     );
-    programs::run(root, platform)?;
+    programs::run(root, platform, &mut report)?;
+    let path = root.join(super::nextest::BINARIES);
+    fs::write(path, b"{}")?;
+    if super::nextest::verify(root, &report).is_ok() {
+        return Err("接受了被改写的执行清单".into());
+    }
     let program = available.get("mod-b").ok_or("缺少测试 mod")?.path(root)?;
     fs::write(&program, b"changed")?;
     if programs::load(root).is_ok() {
@@ -206,5 +266,108 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
     if programs::load(root).is_ok() {
         return Err("错误接受缺失的程序".into());
     }
+    Ok(())
+}
+
+/// 用实际工作区构建全量清单。随后只恢复作者测试与其 CLI，旧的绝对路径必须失效。
+pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
+    use super::nextest;
+    use crate::ci::fingerprint::Unit;
+    let temp = tempfile::tempdir()?;
+    let before = temp.path().join("before");
+    let after = temp.path().join("after");
+    let files = capture(command(source, "git").args([
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ]))?;
+    for name in std::str::from_utf8(&files.stdout)?.split_terminator('\0') {
+        let dest = before.join(name);
+        fs::create_dir_all(dest.parent().unwrap())?;
+        fs::copy(source.join(name), dest)?;
+    }
+    let units = fingerprint::inventory(source, platform, "none", None)?;
+    let tools = Path::new("target-xtask/ci-tools");
+    let file = format!(
+        "cargo-nextest-{}-{}.tar.gz",
+        crate::ci::tools::NEXTEST_VERSION,
+        platform.sccache_target
+    );
+    let archive = source.join(tools).join(&file);
+    if archive.is_file() {
+        fs::create_dir_all(before.join(tools))?;
+        fs::copy(archive, before.join(tools).join(file))?;
+    }
+    crate::ci::tools::prepare_nextest(&before, platform)?;
+    let cargo = nextest::cargo_metadata(&before)?;
+    let tests = units
+        .iter()
+        .filter(|fp| matches!(fp.unit, Unit::Test { .. }))
+        .collect::<Vec<_>>();
+    let files = nextest::compile(&before, platform, Cache::None, &cargo, &tests)?;
+    let mut programs = programs::Programs::new();
+    for fp in tests {
+        let key = fp.unit.key();
+        let p = programs::Program::record(&before, fp.clone(), &files[&key])?;
+        programs.insert(key, p);
+    }
+    let helper = units
+        .iter()
+        .find(|fp| fp.unit == Unit::AuthorCli)
+        .ok_or("缺少作者程序")?;
+    let path = before
+        .join("target/ci-workspace")
+        .join(nextest::author_binary());
+    programs.insert(
+        helper.unit.key(),
+        programs::Program::record(&before, helper.clone(), &path)?,
+    );
+    let mut report = json!({});
+    nextest::compose(&before, platform, &cargo, &programs, &mut report)?;
+    println!("full targets {}", report["nextest_inputs"]["targets"]);
+    programs.retain(|key, _| matches!(key.as_str(), "test-cargo-cm-test-author" | "aux-cargo-cm"));
+    let author = &programs["test-cargo-cm-test-author"].fingerprint;
+    let single = nextest::compile(&before, platform, Cache::None, &cargo, &[author])?;
+    if single.len() != 1 {
+        return Err("单独构建额外生成了目标".into());
+    }
+    // 单目标编译可能改变 Cargo 统一特性选取，作者程序和测试必须成对取自最后一次编译。
+    let current = programs::Program::record(&before, author.clone(), &single[&author.unit.key()])?;
+    programs.insert(author.unit.key(), current);
+    programs.insert(
+        helper.unit.key(),
+        programs::Program::record(&before, helper.clone(), &path)?,
+    );
+    fs::rename(&before, &after)?;
+    let old = after.join("target/ci-workspace");
+    fs::rename(&old, temp.path().join("removed"))?;
+    for p in programs.values() {
+        let file = p.path(&after)?;
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::copy(
+            temp.path().join("removed").join(file.strip_prefix(&old)?),
+            &file,
+        )?;
+    }
+    let cargo = nextest::cargo_metadata(&after)?;
+    nextest::compose(&after, platform, &cargo, &programs, &mut report)?;
+    nextest::verify(&after, &report)?;
+    report["programs"] = json!({});
+    let cli = programs["aux-cargo-cm"].verify(&after)?;
+    crate::ci::rust_tests::worker(
+        &after,
+        platform,
+        &[
+            "--cargo-metadata",
+            nextest::CARGO,
+            "--binaries-metadata",
+            nextest::BINARIES,
+        ],
+        Some(&cli),
+        &mut report,
+    )?;
+    println!("author relocation {}", report["rust_tests"][0]["counts"]);
     Ok(())
 }

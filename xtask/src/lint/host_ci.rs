@@ -33,10 +33,16 @@ fn builds_host(tokens: &[&str]) -> bool {
             }
         }
     }
-    (has("cargo") || has("cargo.exe") || has("mbx"))
-        && ["build", "run", "rustc", "test", "install", "b", "r"]
-            .iter()
-            .any(|w| has(w))
+    (has("cargo")
+        || has("cargo.exe")
+        || has("mbx")
+        || has("cargo-nextest")
+        || has("cargo-nextest.exe"))
+        && [
+            "build", "run", "rustc", "test", "nextest", "list", "install", "b", "r",
+        ]
+        .iter()
+        .any(|w| has(w))
         && (has("codex-cli")
             || has("-pcodex-cli")
             || tokens.windows(2).any(|w| w == ["--bin", "cm"])
@@ -182,6 +188,22 @@ pub(super) fn check(root: &Path, issues: &mut Vec<String>) -> std::io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nextest_uses_the_same_host_boundaries() {
+        for line in [
+            "cargo nextest run -p codex-cli",
+            "cargo-nextest.exe nextest list --bin cm",
+            "cargo nextest list --manifest-path integration/codex-rs/cli/Cargo.toml",
+        ] {
+            assert!(super::builds_host(&super::words(line)), "{line}");
+        }
+        for line in [
+            "cargo nextest run --workspace",
+            "cargo xtask ci rust-tests windows-x64",
+        ] {
+            assert!(!super::builds_host(&super::words(line)));
+        }
+    }
     #[test]
     fn follows_local_uses_and_scripts_but_not_worker_templates() {
         let dir = tempfile::tempdir().unwrap();
