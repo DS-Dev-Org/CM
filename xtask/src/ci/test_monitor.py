@@ -218,7 +218,7 @@ def evidence():
     assert decision(batch,candidate,quick,[good]) == "success"
     assert decision(batch,candidate,quick,[]) == "failure"
     assert decision(batch,candidate,quick,[dict(good, verified=False)]) == "failure"
-    blocked = dict(platform="macos-arm64",suites=["cli"],blocked_by="m1-11")
+    blocked = dict(platform="macos-arm64",suites=["cli"],blocked_by="m1-13-add-macos-support")
     partial = dict(batch, route=dict(route,targets=[*route["targets"],blocked]))
     assert decision(partial,candidate,quick,[good]) == "pending"
     assert decision(partial,candidate,quick,[dict(good, verified=False)]) == "failure"

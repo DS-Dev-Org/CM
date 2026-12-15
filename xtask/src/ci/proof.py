@@ -7,6 +7,8 @@ import zipfile
 
 from review import matches, require, validate_report
 from cost import consumption
+import catalog
+import witness
 
 
 def date(value):
@@ -28,7 +30,8 @@ def artifact(rows, run, kind, now):
     require(source["id"] == run["id"] and source["head_sha"] == run["head_sha"]
             and source["head_branch"] == "ci-test" and item["id"] > 0, "工件来源 " + key)
     created = date(item["created_at"])
-    require(not item["expired"] and created <= now < min(date(item["expires_at"]), created + timedelta(days=7)),
+    days = 1 if kind == "native" else 7 if kind == "units" else 14 if kind.startswith(("rust-","mod-")) else 30
+    require(not item["expired"] and created <= now < min(date(item["expires_at"]), created + timedelta(days=days)),
             "工件过期 " + key)
     return item
 
@@ -68,12 +71,68 @@ def check_upload(report, rows, run, now):
             "测试程序上传记录")
 
 
-def verify_results(api, plan, run, actor):
+def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
+    import bundles
+    from contract import contract
+    from review import digest
+    contract(plan)
+    base, = [p for p in batch["plans"] if p["platform"] == plan["platform"]]
+    require(all(plan[k] == v for k,v in base.items() if k not in ("schema","stages","suites")), "派发版本漂移")
+    policy = catalog.access(base,batch["candidate"],[base["worker"]])
+    require(plan["scope"] == policy["scope"] and all(report[k] == plan[k] for k in ("role","request","generation")),
+            "任务或生产代次错误")
+    inputs = batch["manifest"]
+    producing = plan["role"] == "produce"
+    if producing:
+        inputs = dict(inputs,units={k:inputs["units"][k] for k in plan["units"]})
+    require(plan["units"].keys() == inputs["units"].keys(), "计划目标与源码不符")
+    witness.verify(plan,run,jobs,report,inputs)
+    require(all(v["status"] == "not_allowed" for v in report["save"].values()),"测试写入了正式缓存")
+    records, downloads = [], {}
+    if producing:
+        outputs = {}
+        for key in plan["units"]:
+            group = bundles.group(key)
+            expected = f"cm-{group}-{run['id']}-{run['run_attempt']}"
+            if any(a["name"] == expected for a in rows):
+                outputs[key] = (group,artifact(rows,run,group,now))
+        # 受限样本可在同一批次传递文件，不能进入维护者索引。
+        records = catalog.published(plan,run,report,outputs,dict(policy,publish=True))
+        for record in records:
+            record.update(shareable=policy["publish"], compilation=plan["units"][record["key"]])
+    else:
+        require(plan["stages"] == base["stages"] and plan["suites"] == base["suites"],"验收范围不符")
+        for ref in plan["origins"]:
+            for key, expected in ref["programs"].items():
+                row = report["programs"][key]
+                source = row["source"]
+                require(all(row[k] == expected[k] for k in ("sha256","fingerprint","size"))
+                        and all(source[k] == ref[k] for k in ("run","attempt","digest","id"))
+                        and source["sha"] == ref["source"],"恢复来源与计划不符")
+                if ref["id"] not in downloads:
+                    target=api(f"repos/{plan['worker']['repository']}/actions/artifacts/{ref['id']}")
+                    require(target["digest"] == ref["digest"] and target["id"] == ref["id"]
+                            and target["workflow_run"]["id"] == ref["run"] and not target["expired"]
+                            and now < catalog.expiry(target,catalog.storage(key)), "工件身份已变")
+                    downloads[ref["id"]] = target["size_in_bytes"]
+        if plan["platform"].startswith("linux-") and "smoke" in plan["stages"]:
+            require(report["native_smoke"]["artifact_id"] == artifact(rows,run,"native",now)["id"],
+                    "原生作业输入与运行不符")
+    return dict(report=report,artifact_id=item["id"],digest=item["digest"],productions=records,
+                usage=consumption(report,rows,downloads))
+
+
+def verify_results(api, plan, run, actor, jobs, batch):
     repo = plan["worker"]["repository"]
     require(matches(plan, run, actor) and run["conclusion"] == "success", "构建库运行身份或结论")
     received, report, item, rows = checked(api, repo, run)
     require(received == plan, "路由计划有差异")
     validate_report(plan, run, report)
+    if plan["schema"] == 3:
+        return checked_split(api,plan,run,jobs,batch,report,rows,item,datetime.now(timezone.utc))
+    if plan["purpose"] == "pr":
+        require(batch and batch.get("manifest") and plan in batch["plans"], "缺少受信任源码清单")
+        witness.verify(plan, run, jobs, report, batch["manifest"])
     now = datetime.now(timezone.utc)
     check_upload(report, rows, run, now)
     if plan["platform"].startswith("linux-") and "smoke" in plan["stages"]:
@@ -122,5 +181,12 @@ def verify_results(api, plan, run, actor):
             require(data["tests"] == "passed" and original["action"] == "executed"
                     and original["status"] == "passed" and original["inputs"] == row["inputs"]
                     and original["fingerprint"] == row["fingerprint"], "原始执行证据")
-    return dict(report=report, artifact_id=item["id"], digest=item["digest"],
+    records = []
+    if plan["purpose"] == "pr":
+        # 注册信息由默认分支的 test_heads 比对远端模板后固定，不能从报告中读取。
+        policy = catalog.access(plan, batch["candidate"], [p["worker"] for p in batch["plans"]])
+        if report["artifact"]["reusable"]:
+            units = artifact(rows, run, "units", now)
+            records = catalog.published(plan, run, report, {k: ("units", units) for k in report["programs"]}, policy)
+    return dict(report=report, artifact_id=item["id"], digest=item["digest"], productions=records,
                 usage=consumption(report, rows, downloads))

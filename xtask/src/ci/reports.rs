@@ -193,7 +193,7 @@ pub(super) fn test_stages_complete(plan: &Value, report: &Value) -> bool {
     let Some(stages) = plan["stages"].as_array() else {
         return false;
     };
-    plan["schema"] == 2
+    matches!(plan["schema"].as_u64(), Some(2 | 3))
         && plan["worker"]["branch"] == "ci-test"
         && matches!(
             plan["purpose"].as_str(),
@@ -207,7 +207,12 @@ pub(super) fn test_stages_complete(plan: &Value, report: &Value) -> bool {
             .as_str()
             .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
         && report["programs"].as_object().is_some_and(|m| {
-            m.contains_key("host")
+            (m.contains_key("host")
+                || (plan["role"] == "produce"
+                    && !m.is_empty()
+                    && plan["units"]
+                        .as_object()
+                        .is_some_and(|u| u.keys().eq(m.keys()))))
                 && m.values()
                     .all(|v| v["sha256"].is_string() && v["fingerprint"].is_string())
         })

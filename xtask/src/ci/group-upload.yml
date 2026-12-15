@@ -1,0 +1,10 @@
+      - name: 保存 @GROUP@ 的生产记录
+        if: steps.split.outcome == 'success' && contains(fromJSON(steps.split.outputs.groups), '@GROUP@')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        continue-on-error: true
+        with:
+          name: cm-@GROUP@-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cm/target/ci-upload/groups-${{ github.run_id }}-${{ github.run_attempt }}/@GROUP@/
+          if-no-files-found: error
+          retention-days: @DAYS@
+          compression-level: 1

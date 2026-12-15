@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import shutil
 import socket
+import stat
+import time
 import tempfile
 import urllib.error
 import zipfile
@@ -23,9 +25,22 @@ def api(path):
     return urllib.request.urlopen(request, timeout=90)
 
 
+def retry_read(operation, delay=time.sleep):
+    # 只重试无副作用的网络读取。404 为缺项，权限、证书和数据完整性错误立即抛出。
+    try:
+        return operation()
+    except OSError as exc:
+        if not unavailable(exc) or getattr(exc,"code",None) == 404:
+            raise
+        delay(1)
+        return operation()
+
+
 def query(path):
-    with api(path) as stream:
-        return json.load(stream)
+    def read():
+        with api(path) as stream:
+            return json.load(stream,object_pairs_hook=unique)
+    return retry_read(read)
 
 
 def scope(plan, previous):
@@ -55,31 +70,57 @@ def eligible(plan, run, item, kind, now):
 
 
 def download(item, dest):
-    with api("artifacts/" + str(item["id"]) + "/zip") as stream, dest.open("xb") as output:
-        shutil.copyfileobj(stream, output)
-    require(dest.stat().st_size == item["size_in_bytes"] and
-            "sha256:" + digest_file(dest) == item["digest"], "artifact.zip")
+    def transfer():
+        with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
+            partial = Path(output.name)
+        try:
+            with api("artifacts/" + str(item["id"]) + "/zip") as stream, partial.open("wb") as output:
+                shutil.copyfileobj(stream, output)
+            require(partial.stat().st_size == item["size_in_bytes"] and
+                    "sha256:" + digest_file(partial) == item["digest"], "artifact.zip")
+            partial.replace(dest)
+        finally:
+            partial.unlink(missing_ok=True)
+    retry_read(transfer)
 
 
-def unpack(path, directory, previous, run):
+def unpack(path, directory, previous, run, selected=None):
     with zipfile.ZipFile(path) as archive:
-        index = json.loads(archive.read("programs.json"), object_pairs_hook=unique)
-        require(index["version"] == 1 and index["plan"] == previous and index["run_id"] == run["id"]
+        info = archive.getinfo("programs.json")
+        require(info.file_size <= 8 << 20 and all(
+            stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG) and not entry.flag_bits & 1
+            for entry in archive.infolist()), "programs.type")
+        index = json.loads(archive.read(info), object_pairs_hook=unique)
+        require(index["version"] == (2 if previous["schema"] == 3 else 1)
+                and index["plan"] == previous and index["run_id"] == run["id"]
                 and index["attempt"] == run["run_attempt"], "programs.source")
         entries = index["programs"]
         require(set(entries) <= set(index["required"]), "programs.required")
         names = {"programs.json"} | {key + ".bin" for key in entries}
         require(entries and len(archive.infolist()) == len(names) and set(archive.namelist()) == names,
                 "programs.files")
+        require(len({name.casefold() for name in names}) == len(names), "programs.alias")
+        if selected is not None:
+            require(selected and selected.keys() <= entries.keys(), "programs.selected")
         for key, record in entries.items():
             require(re.fullmatch("[a-zA-Z0-9_-]+", key) and record["restored"] is None, "unit.key")
             name = key + ".bin"
             require(archive.getinfo(name).file_size == record["size"] > 0, "unit.size")
+            if selected is not None:
+                if key not in selected:
+                    continue
+                proof = selected[key]
+                require(record["sha256"] == proof["sha256"] and record["size"] == proof["size"]
+                        and record["fingerprint"]["digest"] == proof["fingerprint"], "unit.production")
+                if index["version"] == 2 and key.startswith("test-"):
+                    require(record.get("nextest"), "unit.metadata")
             with archive.open(name) as src, (directory / name).open("xb") as out:
                 shutil.copyfileobj(src, out)
             require(digest_file(directory / name) == record["sha256"], "unit.sha256")
+        if selected is not None:
+            index["programs"] = {k:entries[k] for k in selected}
         (directory / "programs.json").write_text(json.dumps(index), encoding="utf-8")
-        return list(entries), index["required"]
+        return list(index["programs"]), index["required"]
 
 
 def prior(plan, run, root, now):
@@ -125,7 +166,7 @@ def unavailable(exc):
 def cache_policy(plan, lookup):
     mode = plan["reuse"]
     deps = mode != "cold"
-    compiler = mode in ("auto", "rebuild")
+    compiler = mode in ("auto","retest", "rebuild")
     reason = "allowed" if compiler else "dependencies only" if deps else "cold start"
     if deps:
         try:
@@ -215,12 +256,89 @@ def history(plan, runs, now):
     return result
 
 
+def load_selected(plan, base, now):
+    # 逐份核对控制端指定的原始运行，只取本轮需要的归档。
+    import concurrent.futures
+    items = {}
+    for ref in plan["origins"]:
+        identity = (ref["run"], ref["attempt"])
+        if identity not in items:
+            rid, attempt = identity
+            run = query(f"runs/{rid}/attempts/{attempt}")
+            require(run["id"] == rid and run["run_attempt"] == attempt and run["status"] == "completed"
+                    and run["head_branch"] == ref["branch"] and run["head_sha"] == ref["worker"]
+                    and run["actor"]["id"] == @APP_ID@ and run["event"] == "workflow_dispatch"
+                    and run["path"] == plan["worker"]["path"]
+                    and run["repository"]["full_name"] == run["head_repository"]["full_name"]
+                    == plan["worker"]["repository"], "production.identity")
+            listing = query(f"runs/{rid}/artifacts?per_page=100")
+            require(listing["total_count"] == len(listing["artifacts"]), "production.history")
+            items[identity] = (run, listing["artifacts"])
+
+    def fetch(ref):
+        started = time.monotonic()
+        run, listing = items[(ref["run"], ref["attempt"])]
+        rid, attempt = ref["run"], ref["attempt"]
+        require(run["head_sha"] == ref["worker"] and run["head_branch"] == ref["branch"], "production.template")
+        matched = [a for a in listing if a["id"] == ref["id"]]
+        if not matched:
+            return None
+        item, = matched
+        require(item["digest"] == ref["digest"] and item["name"] == f"cm-{ref['name']}-{rid}-{attempt}"
+                and item["workflow_run"]["head_sha"] == ref["worker"]
+                and item["workflow_run"]["head_branch"] == ref["branch"]
+                and item["workflow_run"]["id"] == rid, "production.file")
+        ttl = 7 if ref["name"]=="units" else 30 if ref["name"]=="host" else 14
+        created = datetime.fromisoformat(item["created_at"].replace("Z","+00:00"))
+        expires = datetime.fromisoformat(item["expires_at"].replace("Z","+00:00"))
+        if item["expired"] or now >= min(created + timedelta(days=ttl), expires):
+            return None
+        require(created <= now, "production.future")
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch)/"data.zip"
+            download(item,path)
+            with zipfile.ZipFile(path) as packet:
+                require(packet.getinfo("programs.json").file_size <= 8 << 20, "production.metadata")
+                previous = json.loads(packet.read("programs.json"),object_pairs_hook=unique)["plan"]
+            canonical = json.dumps(previous,sort_keys=True,separators=(",",":")).encode()
+            require(hashlib.sha256(canonical).hexdigest() == ref["plan"]
+                    and previous["platform"] == plan["platform"] and previous["pipeline"] == plan["pipeline"]
+                    and previous["worker"]["sha256"] == ref["template"] and previous["worker"]["sha"] == ref["worker"]
+                    and previous["source"]["sha"] == ref["source"], "production.plan")
+            if previous["schema"] == 3:
+                require(previous["role"]=="produce" and previous["scope"]==plan["scope"],"production.scope")
+            else:
+                require(previous["schema"] == 2 and ref["name"] == "units"
+                        and previous["source"]["pr"] == plan["source"]["pr"] and previous["purpose"]=="pr",
+                        "production.legacy")
+            directory=base/str(ref["id"])
+            directory.mkdir()
+            unpack(path,directory,previous,run,ref["programs"])
+        return dict(run=rid,attempt=attempt,id=ref["id"],digest=ref["digest"],sha=ref["source"],
+                    bytes=item["size_in_bytes"],started=started,seconds=time.monotonic()-started)
+
+    # 一个归档一个独立目录，最多两路只读传输，退出线程池后才允许准备清单。
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        refs = list(pool.map(fetch,plan["origins"]))
+    return [ref for ref in refs if ref is not None]
+
+
 def restore(plan):
     base = Path("cm-verified")
     base.mkdir()
     sources, reports = [], []
     reason = "binary reuse disabled"
-    if plan["purpose"] == "pr" and plan["reuse"] == "auto":
+    if plan["schema"] == 3:
+        reason = "production"
+        if plan["role"] == "accept":
+            try:
+                sources = load_selected(plan,base,datetime.now(timezone.utc))
+                reason = "verified" if len(sources)==len(plan["origins"]) else "missing or expired"
+            except OSError as exc:
+                if not unavailable(exc):
+                    raise
+                reason = "temporary input failure"
+    elif plan["purpose"] == "pr" and plan["reuse"] == "auto":
         reason = "no matching test artifact"
         now = datetime.now(timezone.utc)
         try:

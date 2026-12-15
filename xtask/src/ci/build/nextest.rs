@@ -67,13 +67,27 @@ pub(super) fn descriptor(root: &Path, p: &Program) -> Result<Value> {
     Ok(json!({"unit":data,"digest":fingerprint::sha(&serde_json::to_vec(&data)?)}))
 }
 
+// 归档记录生产时的执行器。当前版本只参与本次执行身份，逐字段重建旧描述并复核摘要。
+fn same_descriptor(root: &Path, p: &Program, previous: &Value) -> Result<bool> {
+    let version = previous["unit"]["nextest"]
+        .as_str()
+        .ok_or("缺少 nextest 版本")?;
+    if version.is_empty() || version.len() > 64 {
+        return Err("无效 nextest 版本".into());
+    }
+    let mut expected = descriptor(root, p)?;
+    expected["unit"]["nextest"] = json!(version);
+    expected["digest"] = json!(fingerprint::sha(&serde_json::to_vec(&expected["unit"])?));
+    Ok(expected == *previous)
+}
+
 pub(super) fn filter(root: &Path, programs: &mut Programs, report: &mut Value) -> Result {
     let mut legacy = Vec::new();
     for (key, p) in programs.iter() {
         if matches!(p.fingerprint.unit, Unit::Test { .. }) {
             match &p.nextest {
                 None => legacy.push(key.clone()),
-                Some(meta) if meta != &descriptor(root, p)? => {
+                Some(meta) if !same_descriptor(root, p, meta)? => {
                     return Err(format!("不符的 nextest 单元或摘要 {key}").into());
                 }
                 _ => {}
@@ -238,7 +252,9 @@ pub(super) fn compose(
         .filter(|p| matches!(p.fingerprint.unit, Unit::Test { .. }))
     {
         let id = identity(&p.fingerprint)?;
-        if binaries.get(&id).is_some() || p.nextest.as_ref() != Some(&descriptor(root, p)?) {
+        if binaries.get(&id).is_some()
+            || !same_descriptor(root, p, p.nextest.as_ref().ok_or("缺少测试单元")?)?
+        {
             return Err(format!("测试目标缺少元数据或重名 {id}").into());
         }
         binaries[&id] = row(root, cargo, &p.fingerprint, &p.verify(root)?)?;

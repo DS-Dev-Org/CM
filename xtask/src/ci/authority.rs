@@ -169,6 +169,18 @@ mod tests {
                 text.matches("persist-credentials: false").count()
             );
         };
+        let coordinator = include_str!("../../../.github/workflows/cm-coordinate.yml");
+        inspect(coordinator);
+        for text in [
+            "queue: max",
+            "github.actor_id == '367684286'",
+            "github.ref == 'refs/heads/main'",
+            "ref: ${{ github.workflow_sha }}",
+            "python3 -I -B xtask/src/ci/reservation.py",
+        ] {
+            assert!(coordinator.contains(text));
+        }
+        assert!(!coordinator.contains("cancel-in-progress"));
         inspect(quick);
         inspect(pr);
         let sandbox = include_str!("../../../.github/workflows/cm-linux-sandbox.yml");

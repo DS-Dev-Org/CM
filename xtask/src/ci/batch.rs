@@ -128,8 +128,13 @@ pub(super) fn prepare(
             )?);
         }
     }
+    let manifest = if plans.is_empty() {
+        Value::Null
+    } else {
+        super::fingerprint::git::expected(root, &source.sha)?
+    };
     Ok(
-        json!({"candidate":identity, "route":route, "quick":{"id":quick,"attempt":run["run_attempt"],
+        json!({"manifest":manifest,"candidate":identity, "route":route, "quick":{"id":quick,"attempt":run["run_attempt"],
         "status":run["status"], "conclusion":run["conclusion"]}, "targets":selected,
         "worker_heads":heads, "dispatch":dispatch, "plans":plans}),
     )
@@ -224,7 +229,15 @@ mod tests {
         let package = std::env::current_dir().unwrap();
         let root = package.parent().unwrap();
         let python = if cfg!(windows) { "python" } else { "python3" };
-        capture(command(root, python).args(["-I", "-B", "xtask/src/ci/test_monitor.py"])).unwrap();
+        for script in [
+            "test_monitor.py",
+            "test_catalog.py",
+            "test_coordination.py",
+            "test_flow.py",
+        ] {
+            capture(command(root, python).args(["-I", "-B", &format!("xtask/src/ci/{script}")]))
+                .unwrap();
+        }
         let event = json!({"action":"completed","workflow_run":{"id":19,"run_attempt":2,
             "path":".github/workflows/cm-acceptance.yml","head_branch":"main",
             "repository":{"full_name":REPOSITORY},"display_title":"CM Acceptance PR13"}});

@@ -32,6 +32,6 @@ def consumption(report, artifacts, downloads):
     """ZIP 传输量与解包后的文件长度分别报告。"""
     return dict(upload_bytes=sum(a["size_in_bytes"] for a in artifacts),
                 download_bytes=sum(downloads.values()),
-                host_starts=report["compile_counts"]["host"],
+                host_starts=report["compile_counts"].get("host",0),
                 tests=sum(r.get("starts", 0) for r in report.get("rust_tests", []))
                 + sum(r.get("starts", 0) for r in report.get("suites", {}).values()))

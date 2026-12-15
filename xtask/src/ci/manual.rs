@@ -105,6 +105,7 @@ impl Selection {
         let reuse = match (get("--reuse"), get("--rebuild").is_some()) {
             (Some("rebuild") | None, true) | (Some("rebuild"), false) => Reuse::Rebuild,
             (Some("auto") | None, false) => Reuse::Auto,
+            (Some("retest"), false) => Reuse::Retest,
             (Some("clean"), false) => Reuse::Clean,
             (Some("cold"), false) => Reuse::Cold,
             _ => return Err("复用模式无效或与 --rebuild 冲突".into()),
@@ -245,7 +246,7 @@ mod tests {
 
     #[test]
     fn manual_selection_freezes_revision_and_supports_four_modes() {
-        for mode in ["auto", "rebuild", "clean", "cold"] {
+        for mode in ["auto", "retest", "rebuild", "clean", "cold"] {
             let task = parse(&format!(
                 "--ref demo --platforms linux-x64,windows-arm64 --suites model-io --reuse {mode}"
             ))

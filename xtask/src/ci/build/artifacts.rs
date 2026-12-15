@@ -32,7 +32,7 @@ impl Index {
             return Ok(None);
         };
         let plan: Value = serde_json::from_str(&raw)?;
-        if plan["schema"] != 2 {
+        if plan["schema"] != 2 && plan["schema"] != 3 {
             return Ok(None);
         }
         if plan["worker"]["branch"] != "ci-test"
@@ -163,7 +163,10 @@ pub(super) fn verified(
     staging: &Path,
 ) -> Result<Programs> {
     let mut available = Programs::new();
-    if plan["schema"] != 2 || plan["purpose"] != "pr" || plan["reuse"] != "auto" {
+    let split = plan["schema"] == 3;
+    if (split && plan["role"] != "accept")
+        || (!split && (plan["schema"] != 2 || plan["purpose"] != "pr" || plan["reuse"] != "auto"))
+    {
         report["binary_restore"] = json!({"reason":"binary reuse disabled","sources":[]});
         return Ok(available);
     }
@@ -173,10 +176,60 @@ pub(super) fn verified(
             .as_u64()
             .filter(|n| *n > 0)
             .ok_or("工件运行身份无效")?;
-        let dir = staging.join(id.to_string());
+        let artifact = origin["id"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or("工件编号无效")?;
+        let dir = staging.join(if split { artifact } else { id }.to_string());
         let index: Index = serde_json::from_slice(&fs::read(dir.join("programs.json"))?)?;
-        if !compatible(plan, &index.plan)
-            || index.version != 1
+        if split {
+            let refs = plan["origins"].as_array().ok_or("缺少已核对来源")?;
+            let authorized = refs
+                .iter()
+                .find(|entry| entry["id"] == artifact)
+                .ok_or("工件未获准")?;
+            if authorized["run"] != id
+                || authorized["attempt"] != index.attempt
+                || authorized["digest"] != origin["digest"]
+                || authorized["source"] != origin["sha"]
+                || index.plan["worker"]["sha"] != authorized["worker"]
+                || index.plan["worker"]["sha256"] != authorized["template"]
+                || index.plan["pipeline"] != plan["pipeline"]
+                || index.plan["platform"] != plan["platform"]
+                || index.plan["worker"]["repository"] != plan["worker"]["repository"]
+            {
+                return Err("生产记录不符".into());
+            }
+            if index.version == 2 {
+                if index.plan["schema"] != 3
+                    || index.plan["role"] != "produce"
+                    || index.plan["scope"] != plan["scope"]
+                {
+                    return Err("生产权限不符".into());
+                }
+            } else if index.version != 1
+                || index.plan["schema"] != 2
+                || authorized["name"] != "units"
+            {
+                return Err("未知工件格式".into());
+            }
+            let selected = authorized["programs"]
+                .as_object()
+                .ok_or("缺少核验过的程序")?;
+            if selected.len() != index.programs.len()
+                || index.programs.iter().any(|(key, p)| {
+                    let expected = &authorized["programs"][key];
+                    p.restored.is_some()
+                        || p.fingerprint.unit.key() != *key
+                        || expected["fingerprint"] != p.fingerprint.digest
+                        || expected["sha256"] != p.sha256
+                        || expected["size"] != p.size
+                })
+            {
+                return Err("程序与原始证据不符".into());
+            }
+        }
+        if (!split && (!compatible(plan, &index.plan) || index.version != 1))
             || index.run_id != id
             || origin["attempt"] != index.attempt
             || index.plan["source"]["sha"] != origin["sha"]
@@ -195,6 +248,9 @@ pub(super) fn verified(
             if program.nextest.is_none()
                 && matches!(fp.unit, crate::ci::fingerprint::Unit::Test { .. })
             {
+                if index.version >= 2 {
+                    return Err(format!("新格式程序缺少 nextest 清单 {key}").into());
+                }
                 report["test_misses"][&key] = json!("legacy: missing nextest metadata");
             }
             if program.fingerprint != *fp {
@@ -253,7 +309,7 @@ mod tests {
                 version: 1,
                 digest: "1".repeat(64),
                 files: Default::default(),
-                inputs: Default::default(),
+                inputs: [("platform".to_string(), "windows-x64".to_string())].into(),
                 unknown: Default::default(),
             },
             file: disk.into(),

@@ -101,6 +101,26 @@ fn authorized_stages(
                 && plan.get("source").is_none()
                 && plan.get("purpose").is_none()
         }
+        Some(3) => {
+            let route = &plan["role"];
+            ((route == "produce"
+                && plan["stages"] == json!(["setup", "compile", "report"])
+                && plan["suites"] == json!([]))
+                || (route == "accept" && plan["origins"].as_array().is_some_and(|o| !o.is_empty())))
+                && plan["request"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && plan["generation"].as_u64().is_some_and(|n| n > 0)
+                && plan["source"]["sha"] == sha
+                && plan["cache"]["write"] == false
+                && plan["worker"]["branch"] == "ci-test"
+                && plan["pipeline"]
+                    == if mode == Cache::Mbx {
+                        "mbx"
+                    } else {
+                        "standard"
+                    }
+        }
         Some(2) => {
             plan["source"]["sha"] == sha
                 && plan["cache"]["write"] == false
@@ -260,7 +280,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         && let Ok(repository) = env::var("GITHUB_REPOSITORY")
         && repository.contains("/CM-build-")
     {
-        let branch = if plan["schema"] == 2 {
+        let branch = if matches!(plan["schema"].as_u64(), Some(2 | 3)) {
             "refs/heads/ci-test"
         } else {
             "refs/heads/main"
@@ -364,7 +384,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 Stage::Report if native => {
                     // 编译作业已记录缓存和编译产物。原生作业没有相应的凭据和步骤输出。
                     let plan = dispatch.as_ref().ok_or("缺少派发计划")?;
-                    if plan["schema"] == 2 {
+                    if matches!(plan["schema"].as_u64(), Some(2 | 3)) {
                         report["required_stages_passed"] =
                             json!(super::reports::test_stages_complete(plan, &report));
                     }
@@ -372,7 +392,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 }
                 Stage::Report => (|| -> Result {
                     if let Some(plan) = dispatch.as_ref()
-                        && plan["schema"] == 2
+                        && matches!(plan["schema"].as_u64(), Some(2 | 3))
                     {
                         artifacts::annotate(&mut report, plan)?;
                     }

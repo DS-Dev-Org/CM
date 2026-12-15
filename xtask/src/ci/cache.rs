@@ -234,7 +234,7 @@ pub(super) fn record_worker(root: &Path, plan: Option<&Value>, report: &mut Valu
     let reference = env::var("GITHUB_REF")?;
     let write = plan["cache"]["write"] == true;
     // 测试步骤不持有查询令牌。恢复键来自只读 action，完整作业时间由调度器在结束后取得。
-    let isolated = plan["schema"] == 2;
+    let isolated = matches!(plan["schema"].as_u64(), Some(2 | 3));
     let cache = if isolated {
         Vec::new()
     } else {

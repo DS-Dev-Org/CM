@@ -334,6 +334,27 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     let mut report = json!({});
     nextest::compose(&before, platform, &cargo, &programs, &mut report)?;
     println!("full targets {}", report["nextest_inputs"]["targets"]);
+    let mut index = super::artifacts::Index {
+        version: 1,
+        run_id: 1,
+        attempt: 1,
+        plan: json!({"platform":platform.name}),
+        programs: programs::Programs::new(),
+        required: programs.keys().cloned().collect(),
+    };
+    for program in programs.values() {
+        index.stage(&before, program)?;
+    }
+    let result = capture(
+        command(&before, if cfg!(windows) { "python" } else { "python3" }).args([
+            "-I",
+            "-B",
+            "xtask/src/ci/bundles.py",
+            "target/ci-upload/1-1",
+            "--measure",
+        ]),
+    )?;
+    println!("{}", std::str::from_utf8(&result.stdout)?);
     programs.retain(|key, _| matches!(key.as_str(), "test-cargo-cm-test-author" | "aux-cargo-cm"));
     let author = &programs["test-cargo-cm-test-author"].fingerprint;
     let single = nextest::compile(
@@ -379,6 +400,28 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     if nextest::compose(&after, platform, &cargo, &broken, &mut report).is_ok() {
         return Err("接受了摘要不符的作者程序".into());
     }
+    for path in [
+        "target/ci-workspace/debug/../debug/cargo-cm",
+        "target/ci-workspace/debug/other",
+    ] {
+        let mut swapped = programs.clone();
+        swapped.get_mut("aux-cargo-cm").unwrap().file = path.into();
+        if swapped["aux-cargo-cm"].verify(&after).is_ok() {
+            return Err("错误接受越界或未登记的辅助程序".into());
+        }
+    }
+    let mut prior = programs.clone();
+    let meta = prior
+        .get_mut("test-cargo-cm-test-author")
+        .unwrap()
+        .nextest
+        .as_mut()
+        .unwrap();
+    meta["unit"]["nextest"] = json!("0.9.151");
+    meta["digest"] = json!(fingerprint::sha(&serde_json::to_vec(&meta["unit"])?));
+    nextest::filter(&after, &mut prior, &mut report)?;
+    nextest::compose(&after, platform, &cargo, &prior, &mut report)?;
+    nextest::verify(&after, &report)?;
     let cli = programs["aux-cargo-cm"].verify(&after)?;
     crate::ci::rust_tests::worker(
         &after,

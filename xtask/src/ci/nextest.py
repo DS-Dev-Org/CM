@@ -43,8 +43,9 @@ def execution(tool, scope, target, config, args, data, selection):
     mods = {}
     if scope == "worker":
         directory = Path(os.environ["CM_TEST_MODS_TARGET_DIR"]) / "debug"
-        mods = {file.name: checksum(file) for file in directory.iterdir()
-                if file.is_file() and file.suffix.lower() in (".dll", ".so", ".dylib")}
+        if directory.exists():
+            mods = {file.name: checksum(file) for file in directory.iterdir()
+                    if file.is_file() and file.suffix.lower() in (".dll", ".so", ".dylib")}
     return dict(domain="cm/execution/rust/1", scope=scope, platform=target, profile="ci",
                 nextest=checksum(tool), runner=checksum(__file__), config=config,
                 environment=env, arguments=args, retries=0, fail_fast=False,

@@ -27,11 +27,18 @@ def unique(pairs):
     return obj
 
 
+# @CONTRACT@
+
+
 def verify(raw, env, registered):
     p = json.loads(raw, object_pairs_hook=unique)
-    fields(p, "schema purpose source dispatch worker platform pipeline environment toolchain "
+    split = p.get("schema") == 3
+    if split:
+        contract(p)
+    else:
+        fields(p, "schema purpose source dispatch worker platform pipeline environment toolchain "
               "sccache_version stages suites reuse cache mbx line", "root")
-    require(type(p["schema"]) is int and p["schema"] == 2, "schema")
+    require(type(p["schema"]) is int and p["schema"] in (2,3), "schema")
     fixed = json.loads(r'''@POLICY@''')
     for k in ("platform", "pipeline", "environment", "sccache_version"):
         require(p[k] == fixed[k], k)
@@ -51,9 +58,9 @@ def verify(raw, env, registered):
         require(type(ctl[k]) is int and ctl[k] > 0, "dispatch." + k)
     purpose, stages, suites, mode = (p[k] for k in ("purpose", "stages", "suites", "reuse"))
     require(purpose in ("pr", "manual", "compare", "mbx-upgrade", "protocol"), "purpose")
-    require(mode in ("auto", "rebuild", "clean", "cold"), "reuse")
+    require(mode in ("auto", "retest", "rebuild", "clean", "cold"), "reuse")
     require(purpose != "mbx-upgrade" or p["pipeline"] == "mbx", "purpose.pipeline")
-    require(mode != "auto" or (p["pipeline"] == "standard" and purpose != "compare"), "reuse")
+    require(mode not in ("auto","retest") or (p["pipeline"] == "standard" and purpose != "compare"), "reuse")
     line = "main"
     if purpose == "pr":
         require(type(src["pr"]) is int and src["pr"] > 0 and sha(src["base_sha"])
@@ -72,7 +79,7 @@ def verify(raw, env, registered):
     else:
         phases = ["setup", "compile", "test", "smoke", "package"]
         require(stages in [phases[:i] + ["report"] for i in range(2, 6)], "stages")
-        require(bool(suites) == ("smoke" in stages) and (purpose != "pr" or suites), "suites")
+        require(bool(suites) == ("smoke" in stages) and (purpose != "pr" or suites or split and p["role"]=="produce"), "suites")
     version = r"[0-9]+\.[0-9]+\.[0-9]+"
     toolchain = p["toolchain"]
     require(re.fullmatch(version, toolchain), "toolchain")

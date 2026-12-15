@@ -100,6 +100,7 @@ fn relative(path: &Path) -> Option<String> {
     Some(result.join("/"))
 }
 
+pub(super) mod git;
 mod inputs;
 use inputs::Extra;
 
@@ -128,6 +129,7 @@ impl Fingerprint {
     }
 }
 
+#[derive(Default)]
 struct Sources {
     files: Files,
     extra: BTreeMap<String, Extra>,
