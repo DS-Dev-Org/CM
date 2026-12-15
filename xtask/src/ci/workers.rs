@@ -5,6 +5,7 @@
 
 mod linux;
 pub(super) mod manage;
+mod push;
 
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -103,7 +104,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
     } else {
         ("", "        continue-on-error: true\n", "", String::new())
     };
-    Ok(linux::jobs(include_str!("worker.yml"), platform, false)
+    let legacy = linux::jobs(include_str!("worker.yml"), platform, false)
         .replace("@BUILD@", build)
         .replace("@CACHE@", name)
         .replace("@PRUNE@", prune)
@@ -123,10 +124,43 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         .replace("@SOURCE@", source)
         .replace("@RUNNER@", platform.runner)
         .replace("@PLATFORM@", platform.name)
-        .replace("@HOST@", platform.host))
+        .replace("@HOST@", platform.host);
+    if !shared_entry(source, platform, kind) {
+        return Ok(legacy);
+    }
+    let shared = render_split(source, platform, kind, true)?;
+    let (_, jobs) = shared.split_once("\njobs:\n").ok_or("缺少共享任务")?;
+    let jobs = jobs
+        .replacen("  verify:\n",concat!("  verify:\n",
+            "    if: fromJSON(inputs.plan).schema == 3 && fromJSON(inputs.plan).stages[0] != 'package'\n",
+            "    permissions:\n      contents: read\n      actions: read\n"),1)
+        .replace("  native-smoke:\n","  verify-native:\n");
+    let mut lines = legacy.lines();
+    let name = lines.next().ok_or("缺少工作流名称")?;
+    let title = lines.next().ok_or("缺少工作流标题")?;
+    if !title.starts_with("run-name: CM ") {
+        return Err("无法识别正式任务标题".into());
+    }
+    let header = include_str!("delivery-title.yml")
+        .trim_end()
+        .replace("@PLATFORM@", platform.name);
+    Ok(format!(
+        "{name}\n{header}\n{}\n{jobs}",
+        lines.collect::<Vec<_>>().join("\n")
+    ))
+}
+
+pub(super) fn shared_entry(source: &str, platform: &Platform, kind: Kind) -> bool {
+    source == plan::candidate::REPOSITORY
+        && kind == Kind::Standard
+        && !platform.name.starts_with("macos-")
 }
 
 pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
+    render_split(source, platform, kind, false)
+}
+
+fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool) -> Result<String> {
     if source != plan::candidate::REPOSITORY {
         return Err("测试入口只能绑定 CM 主仓库".into());
     }
@@ -143,6 +177,15 @@ pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Resu
         "size": platform.sccache_size,
     });
     let check = include_str!("verify_plan.py")
+        .replace("@BRANCH@", if production { "main" } else { "ci-test" })
+        .replace(
+            "@PURPOSE@",
+            if production {
+                r#"split and purpose == "push" and mode == "auto" and src["sha"] == ctl["sha"]"#
+            } else {
+                r#"purpose in ("pr", "manual", "compare", "mbx-upgrade", "protocol")"#
+            },
+        )
         .replace("# @CONTRACT@", include_str!("contract.py"))
         .replace("# @RESTORE@", include_str!("restore.py"))
         .replace("@APP_ID@", &DISPATCH_ACTOR.to_string())
@@ -219,8 +262,39 @@ pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Resu
             "",
         )
     };
+    let delivery = if production {
+        let (prelude, _) = check
+            .split_once("          if __name__ == \"__main__\":")
+            .ok_or("校验入口缺失")?;
+        let helper = include_str!("delivery.py")
+            .lines()
+            .map(|line| {
+                if line.is_empty() {
+                    String::new()
+                } else {
+                    format!("          {line}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        include_str!("delivery.yml")
+            .replace("@GUARD@", prelude.trim_end())
+            .replace("@DELIVERY@", &helper)
+            .replace("@APP_ID@", &DISPATCH_ACTOR.to_string())
+            .replace("@POLICY@", &policy.to_string())
+            .replace(
+                "@PYTHON@",
+                if platform.host.contains("windows") {
+                    "python"
+                } else {
+                    "python3"
+                },
+            )
+    } else {
+        String::new()
+    };
     Ok(
-        linux::jobs(&format!("{before}{build}{after}"), platform, true)
+        (linux::jobs(&format!("{before}{build}{after}"), platform, true) + &delivery)
             .replace("@GATE@", &check)
             .replace("@SPLIT_SCRIPT@", &split)
             .replace("@GROUP_UPLOADS@", &uploads)
@@ -422,6 +496,7 @@ pub(super) fn dispatch(
         runs: Vec::new(),
     };
     fs::create_dir_all(root.join("target"))?;
+    let shared = push::prepare(root, &dispatch, &plans, kind, platform.is_none())?;
     for (platform, plan) in plans {
         let repo = kind.worker(org, platform);
         let mut run = WorkerRun {
@@ -432,6 +507,11 @@ pub(super) fn dispatch(
             worker_sha: None,
             seconds: None,
         };
+        if shared.contains(&run.platform) {
+            dispatch.runs.push(run);
+            save_state(root, &dispatch)?;
+            continue;
+        }
         match check_shell(root, &source, platform, kind, &reference)
             .and_then(|()| trigger(root, &run.repo, &reference, &plan))
         {
@@ -475,6 +555,13 @@ fn save_state(root: &Path, state: &Dispatch) -> Result {
 pub(super) fn wait(root: &Path) -> Result {
     let mut state: Dispatch = serde_json::from_slice(&fs::read(root.join(STATE))?)?;
     let start = Instant::now();
+    if push::resume(root, &mut state)? {
+        save_state(root, &state)?;
+        if let Ok(path) = env::var("GITHUB_OUTPUT") {
+            writeln!(OpenOptions::new().append(true).open(path)?, "pending=true")?;
+        }
+        return Ok(());
+    }
     loop {
         for run in state.runs.iter_mut().filter(|run| run.conclusion.is_none()) {
             let id = run.id.ok_or("等待记录缺少运行 ID")?;

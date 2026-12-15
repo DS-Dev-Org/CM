@@ -21,6 +21,7 @@ pub(in crate::ci) const PHASES: &[&str] = &["setup", "compile", "test", "smoke",
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub(in crate::ci) enum Purpose {
+    Push,
     Pr,
     Manual,
     Compare,
@@ -118,6 +119,15 @@ impl Request {
         {
             return Err("非 PR 测试不得携带 PR 身份".into());
         }
+        if self.purpose == Purpose::Push
+            && (kind != Kind::Standard
+                || self.reuse != Reuse::Auto
+                || self.source.sha != self.dispatch.sha
+                || self.stages != ["setup", "compile", "test", "smoke", "report"]
+                || self.suites != super::super::route::FULL)
+        {
+            return Err("仅允许普通 main 推送在标准库核验完整必需范围".into());
+        }
         if self.purpose == Purpose::Protocol {
             if self.stages != ["report"] || !self.suites.is_empty() || self.reuse != Reuse::Cold {
                 return Err("协议检查只允许 report，不能选择套件或恢复缓存".into());
@@ -181,6 +191,28 @@ impl Request {
     }
 }
 
+// 分支、用途和源码必须成组核验。测试来源不能借助主分支的恢复入口获得写权限。
+pub(in crate::ci) fn read_only_entry(plan: &Value) -> bool {
+    plan["cache"]["write"] == false
+        && match plan["worker"]["branch"].as_str() {
+            Some(BRANCH) => {
+                matches!(plan["schema"].as_u64(), Some(2 | 3)) && plan["purpose"] != "push"
+            }
+            Some("main") => {
+                plan["schema"] == 3
+                    && plan["purpose"] == "push"
+                    && plan["line"] == "main"
+                    && plan["pipeline"] == "standard"
+                    && plan["reuse"] == "auto"
+                    && plan["source"]["pr"].is_null()
+                    && plan["source"]["repository"] == REPOSITORY
+                    && plan["source"]["sha"].as_str().is_some_and(is_sha)
+                    && plan["source"]["sha"] == plan["dispatch"]["sha"]
+            }
+            _ => false,
+        }
+}
+
 pub(in crate::ci) fn make(
     root: &Path,
     platform: &Platform,
@@ -191,14 +223,24 @@ pub(in crate::ci) fn make(
     let line = request.line();
     let (toolchain, cache, mbx) = cache_inputs(root, &request.source.sha, platform, kind, line)?;
     let work = kind.worker(REPOSITORY.split_once('/').unwrap().0, platform);
-    let template = crate::ci::workers::render_test(REPOSITORY, platform, kind)?;
+    let (branch, template) = if request.purpose == Purpose::Push {
+        (
+            "main",
+            crate::ci::workers::render(REPOSITORY, platform, kind)?,
+        )
+    } else {
+        (
+            BRANCH,
+            crate::ci::workers::render_test(REPOSITORY, platform, kind)?,
+        )
+    };
     let template_sha = format!("{:x}", sha2::Sha256::digest(template));
     Ok(json!({
         "schema": 2,
         "purpose": request.purpose,
         "source": request.source,
         "dispatch": request.dispatch,
-        "worker": { "repository": work, "branch": BRANCH, "path": WORKFLOW, "sha": request.worker_sha, "sha256": template_sha },
+        "worker": { "repository": work, "branch": branch, "path": WORKFLOW, "sha": request.worker_sha, "sha256": template_sha },
         "platform": platform.name,
         "pipeline": kind,
         "environment": platform.test_environment(),

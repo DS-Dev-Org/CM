@@ -17,8 +17,8 @@ def sha256(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
 
-def worker_identity(run, repository, actor):
-    return (run["event"] == "workflow_dispatch" and run["head_branch"] == "ci-test"
+def worker_identity(run, repository, actor, branch="ci-test"):
+    return (run["event"] == "workflow_dispatch" and run["head_branch"] == branch
             and run["repository"]["full_name"] == run["head_repository"]["full_name"] == repository
             and run["actor"]["id"] == actor and run["path"] == ".github/workflows/build.yml")
 
@@ -38,12 +38,13 @@ def binding(run, repository, actor):
 
 def matches(plan, run, actor):
     worker, source, dispatch = (plan[k] for k in ("worker", "source", "dispatch"))
-    if worker["branch"] != "ci-test" or worker["sha"] != run["head_sha"]:
+    branch = "main" if plan["purpose"] == "push" and plan.get("schema") == 3 else "ci-test"
+    if worker["branch"] != branch or worker["sha"] != run["head_sha"]:
         return False
     if plan.get("schema") == 3:
         title = (f"CM test {plan['platform']} {dispatch['run_id']}-{dispatch['attempt']} {source['sha']} "
                  f"PR{source['pr'] or ''} {plan['role']} {plan['request']} {plan['generation']}")
-        return worker_identity(run, worker["repository"], actor) and run["display_title"] == title
+        return worker_identity(run, worker["repository"], actor, branch) and run["display_title"] == title
     if plan["purpose"] == "pr":
         return (plan["pipeline"] == "standard" and binding(run, worker["repository"], actor)
                 == (source["pr"], dispatch["run_id"], dispatch["attempt"], source["sha"]))

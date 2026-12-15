@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from proof import date, verify_results
 import flow
 import queries
+from coordination import PROBES
 from cost import summarize
 from contract import contract
 from review import binding, cancel_target, decision, infrastructure, matches, require, retry_allowed
@@ -73,13 +74,24 @@ def sweep(api, repositories, actor, number, control, attempt, *, older=False):
 
 
 def enqueue(api, plan):
-    if plan.get("schema") == 3:
-        contract(plan)
     worker = plan["worker"]
     repo = worker["repository"]
-    head = api(f"repos/{repo}/git/ref/heads/ci-test")
-    require(head["object"]["sha"] == worker["sha"], "派发前测试入口变化")
-    body = {"ref": "ci-test", "return_run_details": True,
+    branch = worker["branch"]
+    if branch == "main":
+        require(plan["schema"] == 3 and plan["purpose"] == "push" and plan["pipeline"] == "standard"
+                and plan["source"]["pr"] is None and plan["source"]["sha"] == plan["dispatch"]["sha"]
+                and plan["line"] == "main" and plan["reuse"] == "auto", "禁止使用正式入口")
+    else:
+        require(branch == "ci-test" and plan["purpose"] != "push", "未知派发范围")
+    if plan.get("schema") == 3:
+        if plan["stages"] == ["package","report"]:
+            import delivery
+            delivery.check(plan,dict(repository=repo,platform=plan["platform"],source=CM),contract)
+        else:
+            contract(plan)
+    head = api(f"repos/{repo}/git/ref/heads/{branch}")
+    require(head["object"]["sha"] == worker["sha"], "派发前入口变化")
+    body = {"ref": branch, "return_run_details": True,
             "inputs": {"plan": json.dumps(plan, separators=(",", ":"))}}
     rid = api(f"repos/{repo}/actions/workflows/build.yml/dispatches", body)["workflow_run_id"]
     require(type(rid) is int and rid > 0, "运行编号")
@@ -99,6 +111,11 @@ def timings(run, job):
 
 def execution_jobs(plan, run, jobs):
     """按作业名和本次运行核对。没有冒烟的计划不能执行第二个作业。"""
+    if plan.get("purpose") == "push" and plan.get("schema") == 3:
+        require(all(j["conclusion"] == "skipped" for j in jobs
+                    if j["name"] in ("build","native-smoke","delivery")), "正式任务越过选中阶段")
+        jobs = [dict(j, name="native-smoke" if j["name"]=="verify-native" else j["name"])
+                for j in jobs if j["name"] not in ("build","native-smoke","delivery")]
     by_name = {job["name"]: job for job in jobs}
     linux = plan["platform"].startswith("linux-")
     native = linux and "smoke" in plan["stages"]
@@ -109,7 +126,9 @@ def execution_jobs(plan, run, jobs):
     build = by_name["verify"]
     second = by_name.get("native-smoke")
     if not native:
-        require(not second or second["conclusion"] == "skipped", "计划未包含原生冒烟")
+        require(not second or second["conclusion"] == "skipped" or
+                (run.get("conclusion") == "cancelled" and second["conclusion"] == "cancelled"
+                 and not any(s["conclusion"] == "success" for s in second["steps"])), "计划未包含原生冒烟")
         return [build]
     if build["conclusion"] != "success":
         require(not second or second["conclusion"] in ("skipped", "cancelled"), "编译未通过却执行冒烟")
@@ -119,19 +138,43 @@ def execution_jobs(plan, run, jobs):
     return [build, second]
 
 
+def observe(api, path, run, attempt, platform, now):
+    # 单次查询中断不能撤销生产资格。沉默超限时查步骤，只有终态及失败注释可触发接管。
+    period, threshold = PROBES[platform]
+    require(run["run_attempt"] == attempt["attempt"], "不得接管未登记的尝试")
+    stamp = [run["status"], run.get("updated_at")]
+    probe = attempt.setdefault("observation",dict(progress=now,inspections=0))
+    if probe.get("stamp") != stamp:
+        probe.update(stamp=stamp,progress=now)
+    probe.update(checked=now,next=now+period)
+    if now-probe["progress"] < threshold:
+        return
+    listing = api(path+f"/attempts/{attempt['attempt']}/jobs")
+    steps=[]
+    for job in listing["jobs"]:
+        require(job["run_id"] == run["id"] and job["run_attempt"] == run["run_attempt"],"进度查询身份不同")
+        steps.append([job["id"], job["status"], [s["number"] for s in job["steps"] if s["status"]=="completed"]])
+    if steps != probe.get("steps"):
+        probe.update(steps=steps,progress=now)
+    probe["inspections"] += 1
+
+
 def collect(api, entry, actor, batch=None):
     plan = entry["plan"]
     attempt = entry["attempts"][-1]
     rid = attempt["id"]
     repo = plan["worker"]["repository"]
     path = f"repos/{repo}/actions/runs/{rid}"
+    producing = plan.get("role") == "produce"
+    if producing and time.time() < attempt.get("observation",{}).get("next",0):
+        return
     run = api(path)
     require(run["id"] == rid, "派发返回的运行编号不同")
     if not matches(plan, run, actor):
         # 首次响应未能证明身份时只能继续读同一编号，不重新派发或提前取消。
         fields = (("workflow", run.get("path") != plan["worker"]["path"]),
                   ("event", run.get("event") != "workflow_dispatch"),
-                  ("branch", run.get("head_branch") != "ci-test"),
+                  ("branch", run.get("head_branch") != plan["worker"]["branch"]),
                   ("commit", run.get("head_sha") != plan["worker"]["sha"]),
                   ("actor", run.get("actor", {}).get("id") != actor),
                   ("repository", run.get("repository", {}).get("full_name") != repo),
@@ -145,6 +188,8 @@ def collect(api, entry, actor, batch=None):
             return
         raise ValueError("构建库运行身份不匹配 " + ", ".join(invalid))
     if run["status"] != "completed":
+        if producing:
+            observe(api,path,run,attempt,plan["platform"],time.time())
         return
     jobs = api(path + f"/attempts/{run['run_attempt']}/jobs")["jobs"]
     if not jobs and run["conclusion"] != "success":
@@ -179,7 +224,7 @@ def collect(api, entry, actor, batch=None):
     try:
         entry.update(verify_results(api, plan, run, actor, executed, batch))
         attempt["usage"] = entry.pop("usage")
-        require(api(f"repos/{repo}/git/ref/heads/ci-test")["object"]["sha"] == run["head_sha"], "测试入口变化")
+        require(api(f"repos/{repo}/git/ref/heads/{plan['worker']['branch']}")["object"]["sha"] == run["head_sha"], "测试入口变化")
         entry["verified"] = True
     except (KeyError, ValueError, TypeError) as error:
         entry.update(verified=False, error=str(error))
@@ -286,10 +331,21 @@ def final_summary(state, result):
                               f"[原生 Ubuntu 冒烟]({item['job']})", file=output)
                     times = item["seconds"]
                     print(f"  * 排队 {times['queue']:.1f} s · 作业 {times['job']:.1f} s · 总计 {times['total']:.1f} s", file=output)
+            for change in state.get("flow", {}).get("fallback", []):
+                if change["platform"] == plan["platform"]:
+                    print(f"* 重新准备 · {change['reason']} · 工件 {change['ids']}", file=output)
+            for name, record in sorted(entry.get("programs", {}).items()):
+                origin = record["origin"]
+                number, attempt = origin["run"], origin["attempt"]
+                link = f"https://github.com/{origin['repository']}/actions/runs/{number}/attempts/{attempt}"
+                print(f"* {name} · [原始生产 {number}/{attempt}]({link}) · {origin['source']['sha']} · "
+                      f"工件 {origin['id']} {origin['digest']} · SHA-256 {record['sha256']}", file=output)
             for name,prior in entry.get("choice",{}).get("hits",{}).items():
                 source=prior["origin"]
                 url=f"https://github.com/{source['repository']}/actions/runs/{source['run']}/attempts/{source['attempt']}"
-                print(f"* {name} 继承通过 · [原始运行 {source['run']}]({url}) · {prior['fingerprint']}",file=output)
+                print(f"* {name} 继承通过 · [原始运行 {source['run']}/{source['attempt']}]({url}) · "
+                      f"{source['source']['sha']} · 工件 {source['id']} {source['digest']} · "
+                      f"{prior['fingerprint']}", file=output)
             if entry.get("inherited"):
                 print("* 已核对全部必需证据，未派发构建库",file=output)
             elif entry.get("verified"):

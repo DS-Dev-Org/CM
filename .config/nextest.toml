@@ -3,7 +3,7 @@
 max-threads = 1
 
 [test-groups.heavy]
-max-threads = 1
+max-threads = 2
 
 [profile.default]
 retries = 0

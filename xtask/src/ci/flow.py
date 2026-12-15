@@ -7,7 +7,7 @@ import time
 
 from catalog import access
 from contract import split_plan
-from coordination import consumer
+from coordination import consumer, RETRY
 from reservation import exchange
 from review import digest, matches, require
 
@@ -32,6 +32,9 @@ def reserve(api, batch):
                 units=expected(plan, batch["manifest"]),
                 candidate=batch["candidate"],
                 scripts=execution.sources(plan, batch["manifest"]),
+                execution_template=batch.get("test_templates", {}).get(
+                    plan["platform"], plan["worker"]["sha256"]
+                ),
             )
         )
     require(tasks, "没有待调度范围")
@@ -50,7 +53,12 @@ def reserve(api, batch):
     for task in tasks:
         sub = flow["pending"]["consumers"][consumer(task["plan"])]
         if sub["available"]:
-            stale = execution.verify_locations(api, sub["available"].values(), datetime.now(timezone.utc))
+            images = (
+                flow.setdefault("images", {}) if task["plan"]["platform"].startswith("windows-") else None
+            )
+            stale = execution.verify_locations(
+                api, sub["available"].values(), datetime.now(timezone.utc), images=images
+            )
             if stale:
                 updates.append(dict(task=task, ids=sorted(stale)))
                 flow["fallback"].append(
@@ -69,7 +77,7 @@ def producer(info, scope):
 
 def lookup(api, plan, actor):
     repo = plan["worker"]["repository"]
-    path = f"repos/{repo}/actions/workflows/build.yml/runs?branch=ci-test&event=workflow_dispatch"
+    path = f"repos/{repo}/actions/workflows/build.yml/runs?branch={plan['worker']['branch']}&event=workflow_dispatch"
     found = []
     for page in range(1, 11):
         rows = api(path + f"&per_page=100&page={page}")["workflow_runs"]
@@ -160,7 +168,15 @@ def advance(api, batch, flow, actor, enqueue, collect):
             )
             original = record["plan"]
             require(
-                original["worker"] == plan["worker"]
+                (
+                    original["worker"] == plan["worker"]
+                    or (
+                        original["worker"]["repository"] == plan["worker"]["repository"]
+                        and {original["worker"]["branch"], plan["worker"]["branch"]} == {"main", "ci-test"}
+                        and original["dispatch"]["sha"] == plan["dispatch"]["sha"]
+                        and task["policy"]["read"]
+                    )
+                )
                 and original["platform"] == plan["platform"]
                 and original["pipeline"] == plan["pipeline"],
                 "生产者版本变化",
@@ -225,6 +241,19 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     dict(plan=plan, verified=False, error="生产输入不完整", attempts=attempts)
                 )
                 continue
+            image = None
+            if plan["platform"].startswith("windows-"):
+                image, stale = execution.image_changes(records.values(), flow.get("images", {}))
+                if stale:
+                    require(
+                        set(stale) <= {r["origin"]["id"] for r in sub["available"].values()}
+                        and not task.get("refreshed_image"),
+                        "新生产运行的镜像不一致，停止重复准备",
+                    )
+                    task["refreshed_image"] = image
+                    flow["fallback"].append(dict(platform=plan["platform"], reason="ImageVersion", ids=stale))
+                    update(api, batch, flow, "expire", [dict(task=task, ids=stale)])
+                    continue
             token = digest([key, "accept", sorted(records)])
             now = datetime.now(timezone.utc)
             update(
@@ -238,7 +267,7 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     k not in ("rust", "cli") for k in choice["missing"]
                 ):
                     selected.append(dict(origin=hits["rust"]["fixture"]))
-                stale = execution.verify_locations(api, selected, now)
+                stale = execution.verify_locations(api, selected, now, expected_image=image)
                 if stale:
                     update(
                         api, batch, flow, "invalidate", [dict(consumer=key, request=token, ids=sorted(stale))]
@@ -273,12 +302,32 @@ def advance(api, batch, flow, actor, enqueue, collect):
             )
             initial = start(api, wire, actor, enqueue, True)
             require(initial, "验收派发未确认")
-            result = dict(plan=plan, wire=wire, attempts=[initial], choice=choice)
+            result = dict(plan=plan, wire=wire, attempts=[initial], choice=choice, programs=records)
             flow["results"].append(result)
         if "verified" not in result:
             current = dict(result, plan=result["wire"])
             collect(api, current, actor, dict(batch, choice=result["choice"]))
             result.update(current, plan=plan)
+            if current.get("verified") is False and len(result["attempts"]) == 1:
+                failed = result["attempts"][-1]
+                if failed.get("conclusion") == "failure" and failed.get("infrastructure") in RETRY:
+                    prior = current["plan"]["request"]
+                    detail = {k: failed[k] for k in ("id", "attempt", "conclusion", "infrastructure")}
+                    update(
+                        api, batch, flow, "retry-accept", [dict(consumer=key, request=prior, failure=detail)]
+                    )
+                    recorded = flow["pending"]["consumers"][key]
+                    if recorded.get("retry_of") == failed["id"]:
+                        require(
+                            recorded["execution"] == digest([prior, "retry", failed["id"]]), "重试身份不同"
+                        )
+                        wire = dict(result["wire"], request=recorded["execution"], generation=2)
+                        next_run = start(api, wire, actor, enqueue, True)
+                        require(next_run, "验收重试未确认")
+                        result["attempts"].append(next_run)
+                        result["wire"] = wire
+                        result.pop("verified")
+                        result.pop("error", None)
             if current.get("verified"):
                 update(
                     api,

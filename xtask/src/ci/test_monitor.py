@@ -270,6 +270,20 @@ def summary(report):
         assert source["base_sha"] in text and control["sha"] in text
         assert "工作区测试通过" in text and "cli executed" in text and "没有匹配" in text
         assert "40/1" in text and item["digest"] in text
+        original = dict(repository=repo, run=39, attempt=1, id=413, digest="sha256:"+"9"*64,
+                        source=dict(sha="a"*40))
+        inherited = dict(item, attempts=[], inherited=True,
+                         programs={"host":dict(origin=original,sha256="7"*64)},
+                         choice=dict(hits={"cli":dict(origin=dict(original,run=38,id=305),
+                                                       fingerprint="6"*64)}))
+        state["results"] = [inherited]
+        state["flow"] = {"fallback":[dict(platform=plan["platform"], reason="ImageVersion", ids=[77])]}
+        text = render("success")
+        assert "未派发构建库" in text and "工作区测试通过" not in text
+        assert "原始生产 39/1" in text and "工件 413" in text and "7"*64 in text
+        assert "原始运行 38/1" in text and "工件 305" in text and "6"*64 in text
+        assert "ImageVersion" in text and original["source"]["sha"] in text and source["sha"] in text
+        state["results"] = [item]
         item["plan"] = dict(plan, purpose="mbx-upgrade", pipeline="mbx")
         item.update(verified=False, error="实际测试失败")
         text = render("failure")

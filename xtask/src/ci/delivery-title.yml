@@ -1,0 +1,6 @@
+run-name: >-
+  ${{ fromJSON(inputs.plan).schema == 3 &&
+  format('CM test @PLATFORM@ {0}-{1} {2} PR {3} {4} {5}', fromJSON(inputs.plan).dispatch.run_id,
+  fromJSON(inputs.plan).dispatch.attempt, fromJSON(inputs.plan).source.sha, fromJSON(inputs.plan).role,
+  fromJSON(inputs.plan).request, fromJSON(inputs.plan).generation) ||
+  format('CM @PLATFORM@ {0}', fromJSON(inputs.plan).sha) }}

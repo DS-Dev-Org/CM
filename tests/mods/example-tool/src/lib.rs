@@ -1,5 +1,4 @@
 //! 真实的 ABI v1 测试 mod。
-// M1-10 只更改测试 mod 的输入，保持 ABI 和工具行为不变。
 mod security;
 mod translation;
 use codex_modloader::abi::*;
