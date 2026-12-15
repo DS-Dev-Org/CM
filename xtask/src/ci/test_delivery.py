@@ -105,6 +105,86 @@ class Delivery(unittest.TestCase):
                 delivery.package(plan, root, root, root / "out2", 43, 1)
             self.assertFalse((root / "out2").exists())
 
+    def test_delivery_waits_for_the_original_run_title_and_checks_every_other_field(self):
+        plan = self.make()
+        w = plan["worker"]
+        repo = dict(full_name=w["repository"])
+        current = dict(plan=plan, repository=w["repository"], id=42, attempt=1)
+        run = dict(
+            id=42,
+            run_attempt=1,
+            repository=repo,
+            head_repository=repo,
+            head_sha=w["sha"],
+            head_branch="main",
+            actor=dict(id=push.ACTOR),
+            path=w["path"],
+            event="workflow_dispatch",
+            status="queued",
+            display_title="build.yml",
+        )
+        for delta in (
+            dict(id=43),
+            dict(run_attempt=2),
+            dict(head_branch="ci-test"),
+            dict(head_sha="0" * 40),
+            dict(actor=dict(id=1)),
+            dict(path=".github/workflows/other.yml"),
+            dict(event="push"),
+            dict(head_repository=dict(full_name="another/worker")),
+            dict(status="completed"),
+        ):
+            with self.assertRaises(ValueError):
+                push.observed(deepcopy(current), dict(run, **delta))
+        self.assertFalse(push.observed(current, run))
+        self.assertFalse(push.observed(current, dict(run, status="in_progress")))
+        with self.assertRaisesRegex(ValueError, "标题"):
+            push.observed(deepcopy(current), run)
+        dispatch = plan["dispatch"]
+        title = (
+            f"CM test {plan['platform']} {dispatch['run_id']}-{dispatch['attempt']} "
+            f"{plan['source']['sha']} PR accept {plan['request']} 1"
+        )
+        self.assertTrue(push.observed(current, dict(run, status="completed", display_title=title)))
+
+    def test_all_deliveries_are_submitted_before_observation_even_after_response_loss(self):
+        plans = [
+            dict(self.make(), platform=t)
+            for t in ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
+        ]
+        rows = [dict(plan=p, verified=True) for p in plans]
+        state = dict(flow=dict(results=rows, pending={}), deliveries={})
+        batch = dict(plans=plans)
+        calls = []
+
+        def start(api, plan, *args):
+            calls.append(plan["platform"])
+            return None if len(calls) == 1 else dict(id=len(calls), attempt=1)
+
+        def poll(path):
+            self.assertEqual(len(calls), 4)
+            return dict(id=int(path.split("/")[-1]), status="in_progress")
+
+        with patch.object(push, "packet", side_effect=lambda r, *_: r["plan"]), patch.object(
+            push, "save"
+        ), patch.object(push.flow, "advance", return_value=True), patch.object(
+            push.flow, "start", side_effect=start
+        ), patch.object(
+            push.flow, "lookup", side_effect=[None, dict(id=1, attempt=1)]
+        ) as lookup, patch.object(
+            push, "observed", return_value=True
+        ) as seen:
+            self.assertFalse(push.advance(poll, batch, state, self.now))
+            seen.assert_not_called()
+            lookup.assert_not_called()
+            self.assertEqual(calls, [p["platform"] for p in plans])
+            self.assertFalse(push.advance(poll, batch, state, self.now))
+            self.assertEqual(seen.call_count, 3)
+            self.assertFalse(push.advance(poll, batch, state, self.now))
+            self.assertEqual(seen.call_count, 7)
+            self.assertEqual(len(calls), 4)
+            self.assertEqual([v["id"] for v in state["deliveries"].values()], [1, 2, 3, 4])
+
     def test_missing_mandatory_package_is_not_a_cache_miss(self):
         plan = self.make()
         run = dict(id=42, run_attempt=1, conclusion="success")

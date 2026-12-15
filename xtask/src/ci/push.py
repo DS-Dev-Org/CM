@@ -15,7 +15,7 @@ import monitor
 from contract import contract, split_plan
 from proof import date, decode
 from reservation import ACTOR
-from review import matches, require, digest
+from review import matches, require, digest, worker_identity
 
 STATE = Path("target/ci-main-results.json")
 
@@ -169,32 +169,70 @@ def existing(api, work, plan, now):
     return dict(prior, reused=True)
 
 
+def observed(current, run):
+    """仅对刚派发、身份固定且标题尚未就绪的运行延后核验。"""
+    plan = current["plan"]
+    worker = plan["worker"]
+    require(
+        run["id"] == current["id"]
+        and run["run_attempt"] == current["attempt"] == 1
+        and run["head_sha"] == worker["sha"]
+        and current["repository"] == worker["repository"]
+        and worker_identity(run, current["repository"], ACTOR, "main"),
+        "交付运行、尝试或入口已变化",
+    )
+    if matches(plan, run, ACTOR):
+        return True
+    checks = current.setdefault("identity_checks", [])
+    checks.append(dict(field="display_title", status=run["status"]))
+    require(run["status"] != "completed" and len(checks) < 3, "交付运行标题与计划不符")
+    print(f"delivery run={current['id']} pending=display_title check={len(checks)}")
+    return False
+
+
 def advance(api, batch, state, now):
     work = state["flow"]
     ready = flow.advance(api, batch, work, ACTOR, monitor.enqueue, monitor.collect)
+    deliveries = state["deliveries"]
+    # 先提交所有已经通过验收的独立平台。派发后不能立即按首次 GET 判定身份。
+    submitted = set()
     for row in work["results"]:
-        if "verified" not in row:
-            continue
         platform = row["plan"]["platform"]
-        deliveries = state["deliveries"]
+        if "verified" not in row or platform in deliveries:
+            continue
         if not row["verified"]:
             deliveries[platform] = dict(verified=False)
             continue
-        if platform not in deliveries:
-            plan = packet(row, now, api)
-            previous = existing(api, work, plan, now)
-            if previous is not None:
-                deliveries[platform] = previous
-                continue
-            details = flow.start(api, plan, ACTOR, monitor.enqueue, True)
-            require(details, "正式包派发未确认，禁止重复提交")
-            deliveries[platform] = dict(**details, plan=plan, repository=plan["worker"]["repository"])
-            save(state)
-        current = deliveries[platform]
-        if "verified" in current:
+        plan = packet(row, now, api)
+        previous = existing(api, work, plan, now)
+        if previous is not None:
+            deliveries[platform] = previous
             continue
+        current = deliveries[platform] = dict(
+            plan=plan, repository=plan["worker"]["repository"], created=time.time()
+        )
+        save(state)
+        details = flow.start(api, plan, ACTOR, monitor.enqueue, True)
+        if details:
+            current.update(details)
+        submitted.add(platform)
+        save(state)
+
+    for row in work["results"]:
+        platform = row["plan"]["platform"]
+        current = deliveries.get(platform)
+        if not current or platform in submitted or "verified" in current:
+            continue
+        if "id" not in current:
+            details = flow.lookup(api, current["plan"], ACTOR)
+            if not details:
+                require(time.time() - current["created"] < 300, "正式包派发未确认，禁止重复提交")
+                continue
+            current.update(details)
+            save(state)
         run = api(f"repos/{current['repository']}/actions/runs/{current['id']}")
-        require(run["id"] == current["id"] and matches(current["plan"], run, ACTOR), "交付运行已变化")
+        if not observed(current, run):
+            continue
         if run["status"] == "completed":
             if run["conclusion"] == "success":
                 current["package"] = verify_package(api, current["plan"], run, datetime.now(timezone.utc))
