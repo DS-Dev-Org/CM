@@ -117,8 +117,25 @@ def update(api, batch, flow, action, updates):
     flow["reservations"].append(ack["run"])
 
 
+def launch(api, flow, actor, enqueue):
+    # 先提交全部已持有的生产请求。查询某一运行暂时失败时，其他平台仍有确定的运行编号。
+    for task in flow["tasks"]:
+        sub = flow["pending"]["consumers"][consumer(task["plan"])]
+        for request in sub["requests"]:
+            record = flow["pending"]["producers"][request]
+            if record["phase"] not in ("dispatched", "running") or request in flow["productions"]:
+                continue
+            wire = producer(record, task["policy"]["scope"])
+            job = flow["productions"][request] = dict(plan=wire, attempts=[], created=time.time())
+            if record["owner"] in flow["owners"] and record["run"] is None:
+                initial = start(api, wire, actor, enqueue, True)
+                if initial:
+                    job["attempts"].append(initial)
+
+
 def advance(api, batch, flow, actor, enqueue, collect):
     bases = batch["plans"]
+    launch(api, flow, actor, enqueue)
     attach, publish, failed = [], [], []
     for task in flow["tasks"]:
         plan, scope = task["plan"], task["policy"]["scope"]
@@ -128,12 +145,8 @@ def advance(api, batch, flow, actor, enqueue, collect):
             if record["phase"] in ("published", "partial", "failed", "cancelled"):
                 continue
             wire = producer(record, scope)
-            job = flow["productions"].get(request)
-            if job is None:
-                job = flow["productions"][request] = dict(plan=wire, attempts=[], created=time.time())
-                initial = start(api, wire, actor, enqueue, record["owner"] in flow["owners"])
-                if initial:
-                    job["attempts"].append(initial)
+            job = flow["productions"][request]
+            require(job["plan"] == wire, "生产请求已变化")
             if not job["attempts"]:
                 found = lookup(api, wire, actor)
                 if not found:

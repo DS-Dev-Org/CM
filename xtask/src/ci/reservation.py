@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from catalog import CM, timepoint
 from coordination import Ledger, empty, consumer
 import execution
+import queries
 from proof import decode, exact
 from review import digest, require
 
@@ -23,7 +24,7 @@ BASE = f"repos/{CM}/actions"
 
 
 def read(path, *, binary=False):
-    data = subprocess.check_output(["gh", "api", path], timeout=60)
+    data = queries.read(path, lambda: subprocess.check_output(["gh", "api", path], stderr=subprocess.PIPE, timeout=60))
     return data if binary else json.loads(data, object_pairs_hook=exact)
 
 
@@ -58,21 +59,57 @@ def receipt(api, run, item):
     return row
 
 
-def latest(api):
-    # 不按派发编号排序。前一个串行作业的最后一次写入才是当前状态。
-    page = 1
+def snapshots(api):
+    # 工件 ID 和分页顺序都不代表写入顺序。同一时刻只允许一个默认分支作业写入。
+    page, total = 1, None
+    items = {}
     while True:
         data = api(f"{BASE}/artifacts?name=cm-coordination&per_page=100&page={page}")
-        for item in data["artifacts"]:
-            if item["expired"] or item["workflow_run"]["head_branch"] != "main":
-                continue
-            run = api(f"{BASE}/runs/{item['workflow_run']['id']}")
-            if trusted(run):
-                return receipt(api, run, item)["state"]
-        if page * 100 >= data["total_count"]:
-            return empty()
-        require(len(data["artifacts"]) == 100, "协调记录缺页")
+        if total is None:
+            total = data["total_count"]
+        rows = data["artifacts"]
+        require(data["total_count"] == total and len(rows) == min(100, total - len(items)), "协调记录缺页")
+        for item in rows:
+            require(item["id"] not in items and item["name"] == "cm-coordination", "协调记录重复或名称错误")
+            items[item["id"]] = item
+        if len(items) == total:
+            break
         page += 1
+    return sorted(
+        (i for i in items.values() if i["workflow_run"]["head_branch"] == "main"),
+        key=lambda i: timepoint(i["created_at"]), reverse=True,
+    )
+
+
+def newest(api):
+    selected = None
+    for item in snapshots(api):
+        if selected is not None and timepoint(item["created_at"]) < timepoint(selected[0]["created_at"]):
+            break
+        run = api(f"{BASE}/runs/{item['workflow_run']['id']}")
+        if not trusted(run):
+            continue
+        require(selected is None, "无法确定最近一次协调写入")
+        selected = item, run
+    if selected is None:
+        return None
+    item, run = selected
+    if item["expired"]:
+        return None
+    return receipt(api, run, item)
+
+
+def latest(api):
+    row = newest(api)
+    if row is None:
+        return empty()
+    if "format" not in row:
+        # 旧写入者曾从未排序的第一页分叉。保留原始审计位置，禁止用作订阅、发布或通过依据。
+        state = empty()
+        state["quarantined"] = {k: row[k] for k in ("run", "sha", "digest")}
+        return state
+    require(row["format"] == 2, "未知协调快照版本")
+    return row["state"]
 
 
 def operation(db, msg, now):
@@ -178,8 +215,19 @@ def operation(db, msg, now):
             continue
         token, generation = update["request"], update["generation"]
         p = db.producers[token]
-        if command == "publish" and p["phase"] in ("published", "partial"):
-            require(p["records"] == update["records"], "已发布记录矛盾")
+        if p["phase"] in ("published", "partial", "failed") and command in ("attach", "publish", "failure"):
+            # 另一名订阅者可能已先完成核验。只接受同一运行的重复通知，不能重开旧代次。
+            run = update["run"]
+            require(
+                generation == p["generation"] == run["generation"]
+                and run["request"] == token and run["repository"] == p["plan"]["worker"]["repository"]
+                and (run["id"], run["attempt"]) == (p["run"], p["attempt"]),
+                "重复通知的运行或代次不同",
+            )
+            if command == "publish":
+                require(p["phase"] in ("published", "partial") and p["records"] == update["records"], "已发布记录矛盾")
+            elif command == "failure":
+                require(p["phase"] == "failed", "已发布运行不能改为失败")
             continue
         if command == "cancel" and p["phase"] not in ("reserved", "dispatched", "running"):
             continue
@@ -208,7 +256,7 @@ def commit(state, msg, run, sha, now):
     ledger = Ledger(state)
     operation(ledger, msg, now)
     ledger.validate()
-    return dict(run=run, sha=sha, ticket=expected, state=ledger.data, digest=digest(ledger.data))
+    return dict(format=2, run=run, sha=sha, ticket=expected, state=ledger.data, digest=digest(ledger.data))
 
 
 def encode(msg):
@@ -248,7 +296,9 @@ def exchange(api, caller, action, **fields):
         ]
         require(len(ids) == 1, "协调派发未确认，禁止重复登记")
         rid = ids[0]
-    for _ in range(65):
+    # 生产和正式构建并发时，排队可能长于协调作业本身。始终等待同一编号。
+    deadline = time.monotonic() + 20 * 60
+    while time.monotonic() < deadline:
         run = api(f"{BASE}/runs/{rid}")
         if run["status"] == "completed":
             require(
@@ -256,9 +306,9 @@ def exchange(api, caller, action, **fields):
             )
             (item,) = api(f"{BASE}/runs/{rid}/artifacts")["artifacts"]
             output = receipt(api, run, item)
-            require(output["ticket"] == ticket, "登记请求不符")
+            require(output.get("format") == 2 and output["ticket"] == ticket, "登记版本或请求不符")
             return output
-        time.sleep(5)
+        time.sleep(15 if run["status"] in ("pending", "queued", "waiting") else 5)
     raise TimeoutError("等待登记超时，必须先核对原始运行")
 
 

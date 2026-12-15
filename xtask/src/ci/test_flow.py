@@ -6,12 +6,17 @@ import json
 from pathlib import Path
 import sys
 import unittest
+import subprocess
+import contextlib
+import io
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from catalog import CM
 from coordination import empty
 import flow
+import monitor
+import queries
 import reservation
 from review import digest
 
@@ -199,6 +204,85 @@ class Flow(unittest.TestCase):
             self.assertEqual(len(self.jobs), 4)
             self.assertEqual(repeat["results"][0]["choice"]["hits"], {})
             self.assertEqual(repeat["results"][0]["choice"]["missing"], ["cli", "rust"])
+
+    def test_owner_submits_all_requests_before_polling_and_never_resubmits(self):
+        a = batch(1)
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            first = flow.reserve(None, a)
+            def unavailable(*args):
+                self.assertEqual(len(self.jobs), 2)
+                raise TimeoutError()
+            with self.assertRaises(TimeoutError):
+                flow.advance(None, a, first, 7, self.enqueue, unavailable)
+            self.assertTrue(flow.advance(None, a, first, 7, self.enqueue, self.collect))
+            self.assertEqual([p["role"] for p in self.jobs], ["produce", "produce", "accept"])
+            info = flow.binding(next(iter(first["productions"].values())))
+            revision = self.ledger["revision"]
+            self.exchange(None, a["dispatch"], "attach", updates=[info])
+            self.assertEqual(revision, self.ledger["revision"])
+            info["run"]["id"] += 1
+            with self.assertRaises(ValueError):
+                self.exchange(None, a["dispatch"], "attach", updates=[info])
+
+    def test_latest_uses_write_time_across_pages_and_isolates_forked_history(self):
+        base = self.now
+        rows = [
+            dict(name="cm-coordination", id=n+1, expired=False,
+                 workflow_run=dict(id=n+1, head_branch="main"),
+                 created_at=(base-timedelta(seconds=n)).isoformat())
+            for n in reversed(range(101))
+        ]
+
+        def read(path):
+            if "/runs/" in path:
+                return {"id": int(path.split("/")[-1])}
+            page = int(path.split("=")[-1])
+            return dict(total_count=101, artifacts=rows[100*(page-1):100*page])
+
+        state = dict(revision=27)
+        row = dict(run=1, sha="a"*40, digest=digest(state), state=state)
+        with patch.object(reservation, "trusted", return_value=True), patch.object(
+            reservation, "receipt", return_value=row
+        ) as decoded:
+            isolated = reservation.latest(read)
+            self.assertEqual(isolated["quarantined"]["run"], 1)
+            self.assertFalse(isolated["active"])
+            self.assertEqual(decoded.call_args.args[1]["id"], 1)
+            row["format"] = 2
+            self.assertEqual(reservation.latest(read), state)
+            row["format"] = 3
+            with self.assertRaisesRegex(ValueError, "版本"):
+                reservation.latest(read)
+            row["format"] = 2
+            rows[-1]["created_at"] = rows[-2]["created_at"]
+            with self.assertRaisesRegex(ValueError, "无法确定"):
+                reservation.latest(read)
+            rows[-1] = rows[0]
+            with self.assertRaisesRegex(ValueError, "重复"):
+                reservation.latest(read)
+            rows.pop()
+            with self.assertRaisesRegex(ValueError, "缺页"):
+                reservation.latest(read)
+
+    def test_transient_read_after_dispatch_does_not_retry_posts_or_permissions(self):
+        path = "repos/org/name/actions/runs/42"
+        def error(code):
+            return subprocess.CalledProcessError(1, ["gh"], stderr=f"gh: hidden (HTTP {code})".encode())
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            with patch("subprocess.run", side_effect=[error(404),error(503),subprocess.CompletedProcess(
+                [],0,stdout=b'{"id":42}')]) as send, patch.object(queries.time,"sleep") as wait:
+                self.assertEqual(monitor.api(path),{"id":42})
+                self.assertEqual((send.call_count,wait.call_count),(3,2))
+            for code,body in ((401,None),(403,None),(503,{}),(404,{}),(422,None)):
+                with patch("subprocess.run",side_effect=error(code)) as send:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        monitor.api(path,body)
+                    self.assertEqual(send.call_count,1)
+            with patch("subprocess.run",side_effect=error(503)) as send, patch.object(queries.time,"sleep"):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    monitor.api(path)
+                self.assertEqual(send.call_count,5)
+        self.assertNotIn("hidden",output.getvalue())
 
     def test_mismatched_ledger_is_rejected(self):
         request = dict(caller=batch(1)["dispatch"], action="leave", control=batch(1)["dispatch"])
