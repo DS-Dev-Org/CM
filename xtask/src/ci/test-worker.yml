@@ -13,6 +13,9 @@ cache-mode: read
 
 jobs:
   verify:
+    concurrency:
+      group: cm-${{ fromJSON(inputs.plan).request || github.run_id }}
+      queue: max
     runs-on: @RUNNER@
 @CONTAINER@    timeout-minutes: 100
 @LINUX_OUTPUT@
@@ -131,6 +134,15 @@ jobs:
         if: steps.compile.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'test')
         id: test
         run: cargo xtask ci @PLATFORM@ --stage test --cache @CACHE@
+      - name: 保留已核对的冒烟夹具
+        if: steps.test.outcome == 'success' && fromJSON(inputs.plan).role == 'accept' && !fromJSON(inputs.plan).carry
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        continue-on-error: true
+        with:
+          name: cm-fixtures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: cm/target/host-fixtures/
+          retention-days: 14
+          if-no-files-found: error
 @POST_TEST@
       - name: 验证 Host 套件
         if: steps.test.outcome == 'success' && contains(fromJSON(inputs.plan).stages, 'smoke')

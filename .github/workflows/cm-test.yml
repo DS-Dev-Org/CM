@@ -65,7 +65,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
-        id: app
+        id: app1
         with:
           client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
           private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
@@ -73,15 +73,74 @@ jobs:
           repositories: CM,${{ needs.resolve.outputs.repositories }}
           permission-actions: write
           permission-contents: read
-      - name: 只派发已锁定的测试计划
+      - name: 核对已锁定的手动验收批次
+        id: manual1
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ steps.app1.outputs.token }}
+          CM_RESUME: 'false'
           CM_TEST_SELECTION: ${{ needs.resolve.outputs.selection }}
         run: cargo xtask ci schedule manual
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app2
+        if: steps.manual1.outputs.pending == 'true'
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: CM,${{ needs.resolve.outputs.repositories }}
+          permission-actions: write
+          permission-contents: read
+      - name: 核对已锁定的手动验收批次
+        id: manual2
+        if: steps.manual1.outputs.pending == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app2.outputs.token }}
+          CM_RESUME: 'true'
+          CM_TEST_SELECTION: ${{ needs.resolve.outputs.selection }}
+        run: cargo xtask ci schedule manual
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app3
+        if: steps.manual2.outputs.pending == 'true'
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: CM,${{ needs.resolve.outputs.repositories }}
+          permission-actions: write
+          permission-contents: read
+      - name: 核对已锁定的手动验收批次
+        id: manual3
+        if: steps.manual2.outputs.pending == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app3.outputs.token }}
+          CM_RESUME: 'true'
+          CM_TEST_SELECTION: ${{ needs.resolve.outputs.selection }}
+        run: cargo xtask ci schedule manual
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app4
+        if: steps.manual3.outputs.pending == 'true'
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: CM,${{ needs.resolve.outputs.repositories }}
+          permission-actions: write
+          permission-contents: read
+      - name: 核对已锁定的手动验收批次
+        id: manual4
+        if: steps.manual3.outputs.pending == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app4.outputs.token }}
+          CM_RESUME: 'true'
+          CM_TEST_SELECTION: ${{ needs.resolve.outputs.selection }}
+        run: cargo xtask ci schedule manual
+      - name: 检查手动调度等待上限
+        if: steps.manual4.outputs.pending == 'true'
+        run: exit 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: cm-test-runs
           path: target/ci-test-runs.json
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: error

@@ -221,7 +221,7 @@ def describe(entry, output):
     plan = entry["plan"]
     print(f"* Host 编译 {report['compile_counts']['host']} 次 · {host_reason(plan, report)}", file=output)
     print(f"* 报告 {entry['artifact_id']} {entry['digest']}", file=output)
-    if "test" in plan["stages"]:
+    if "test" in plan["stages"] and not plan.get("carry"):
         print("* 工作区测试通过", file=output)
     print(f"* Host SHA-256 {host['sha256']} · 输入 {host['fingerprint']}", file=output)
     for name, row in [("Host", host), *report.get("suites", {}).items()]:
@@ -283,8 +283,14 @@ def final_summary(state, result):
                               f"[原生 Ubuntu 冒烟]({item['job']})", file=output)
                     times = item["seconds"]
                     print(f"  * 排队 {times['queue']:.1f} s · 作业 {times['job']:.1f} s · 总计 {times['total']:.1f} s", file=output)
-            if entry.get("verified"):
-                describe(entry, output)
+            for name,prior in entry.get("choice",{}).get("hits",{}).items():
+                source=prior["origin"]
+                url=f"https://github.com/{source['repository']}/actions/runs/{source['run']}/attempts/{source['attempt']}"
+                print(f"* {name} 继承通过 · [原始运行 {source['run']}]({url}) · {prior['fingerprint']}",file=output)
+            if entry.get("inherited"):
+                print("* 已核对全部必需证据，未派发构建库",file=output)
+            elif entry.get("verified"):
+                describe(dict(entry,plan=entry.get("wire",entry["plan"])), output)
         for task in state.get("flow",{}).get("productions",{}).values():
             p = task["plan"]
             for item in task["attempts"]:
@@ -383,7 +389,46 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
     return state
 
 
+def manual(data):
+    batch=data["batch"]
+    actor=data["actor"]
+    deadline=time.monotonic()+45*60
+    if os.getenv("CM_RESUME")=="true":
+        state=json.loads(LEDGER.read_text(encoding="utf-8"))
+        require(state["batch"]==batch,"手动验收来源已变化")
+    else:
+        state=dict(batch=batch,flow=flow.reserve(api,batch))
+        persist(state)
+    work=state["flow"]
+    try:
+        while True:
+            ready=flow.advance(api,batch,work,actor,enqueue,collect)
+            state["results"]=work["results"]
+            persist(state)
+            if ready:
+                break
+            if time.monotonic()>=deadline:
+                with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as output:
+                    print("pending=true",file=output)
+                return 0
+            time.sleep(25)
+    except Exception:
+        flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
+        raise
+    flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
+    with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as output:
+        for entry in state["results"]:
+            print(f"### {entry['plan']['platform']} · {entry['plan']['reuse']} · {outcome(entry)}",file=output)
+            for row in entry["attempts"]:
+                print(f"* [{row['id']}]({row['url']})",file=output)
+            if entry["verified"]:
+                describe(entry,output)
+    return int(any(not r.get("verified") for r in state["results"]))
+
+
 def main(data):
+    if data.get("manual"):
+        return manual(data)
     actor = data["actor"]
     repositories = data["repositories"]
     if "cancel" in data:

@@ -323,6 +323,47 @@ def load_selected(plan, base, now):
     return [ref for ref in refs if ref is not None]
 
 
+def restore_fixtures(plan,base,now):
+    destination=base/"fixtures"
+    destination.mkdir()
+    if plan["carry"]["fixture"] is None:
+        require(not (set(plan["suites"])-{"cli"}),"missing fixtures")
+        return
+    ref=plan["carry"]["fixture"]
+    rid,attempt=ref["run"],ref["attempt"]
+    item=query(f"artifacts/{ref['id']}")
+    run=query(f"runs/{rid}/attempts/{attempt}")
+    require(run["id"]==rid and run["run_attempt"]==attempt and run["conclusion"]=="success"
+            and run["actor"]["id"]==@APP_ID@ and run["event"]=="workflow_dispatch"
+            and run["path"]==plan["worker"]["path"] and run["head_sha"]==plan["worker"]["sha"]
+            and run["head_branch"]==plan["worker"]["branch"],"fixture.run")
+    created=datetime.fromisoformat(item["created_at"].replace("Z","+00:00"))
+    expires=datetime.fromisoformat(item["expires_at"].replace("Z","+00:00"))
+    require(item["name"]==f"cm-fixtures-{rid}-{attempt}" and item["workflow_run"]["id"]==rid
+            and item["id"]==ref["id"] and item["digest"]==ref["digest"] and not item["expired"]
+            and created<=now<min(expires,created+timedelta(days=14)),"fixture.origin")
+    with tempfile.TemporaryDirectory() as folder:
+        path=Path(folder)/"fixtures.zip"
+        download(item,path)
+        with zipfile.ZipFile(path) as z:
+            used=set()
+            for info in z.infolist():
+                name=info.filename
+                parts=name.split("/")
+                require(name.casefold() not in used and len(parts)<=2
+                        and (len(parts)==1 or parts[0] in ("mods","model-io"))
+                        and all(re.fullmatch("[a-zA-Z0-9_][a-zA-Z0-9_.-]*",k) for k in parts)
+                        and name.endswith((".toml",".cmod"))
+                        and stat.S_IFMT(info.external_attr>>16) in (0,stat.S_IFREG),
+                        "fixture.path")
+                used.add(name.casefold())
+                target=destination/name
+                target.parent.mkdir(exist_ok=True)
+                with z.open(info) as src, target.open("xb") as out:
+                    shutil.copyfileobj(src,out)
+            require(used,"fixture.empty")
+
+
 def restore(plan):
     base = Path("cm-verified")
     base.mkdir()
@@ -333,6 +374,8 @@ def restore(plan):
         if plan["role"] == "accept":
             try:
                 sources = load_selected(plan,base,datetime.now(timezone.utc))
+                if plan["carry"] is not None:
+                    restore_fixtures(plan,base,datetime.now(timezone.utc))
                 reason = "verified" if len(sources)==len(plan["origins"]) else "missing or expired"
             except OSError as exc:
                 if not unavailable(exc):

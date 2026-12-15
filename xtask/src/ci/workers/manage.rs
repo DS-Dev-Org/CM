@@ -32,7 +32,7 @@ impl Branch {
     fn version(self) -> u8 {
         match self {
             Self::Production => 1,
-            Self::Test => 2,
+            Self::Test => 3,
         }
     }
 
@@ -72,6 +72,11 @@ impl Entry {
         };
         let version = match &self.actual {
             Some(content) if content.contains("fromJSON(inputs.plan).schema == 1") => "1",
+            Some(content)
+                if content.contains("def contract(p):") && content.contains("CM_VERIFY") =>
+            {
+                "3"
+            }
             Some(content) if content.contains("CM_VERIFY") => "2",
             _ => "-",
         };

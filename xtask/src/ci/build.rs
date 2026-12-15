@@ -355,6 +355,26 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 {
                     Err("需要先成功执行 compile 阶段".into())
                 }
+                Stage::Test
+                    if dispatch
+                        .as_ref()
+                        .is_some_and(|p| p["role"] == "accept" && p["carry"].is_object()) =>
+                {
+                    let carry = &dispatch.as_ref().unwrap()["carry"];
+                    let source = root
+                        .parent()
+                        .ok_or("缺少受信任目录")?
+                        .join("cm-verified/fixtures");
+                    if !source.symlink_metadata()?.is_dir()
+                        || carry["report"].as_u64().is_none_or(|n| n == 0)
+                    {
+                        return Err("缺少 Rust 原始记录或夹具".into());
+                    }
+                    fs::rename(source, root.join("target/host-fixtures"))?;
+                    report["test_source"] = carry.clone();
+                    report["tests"] = json!("passed");
+                    Ok(())
+                }
                 Stage::Test => {
                     let result = programs::run(root, platform, &mut report).and_then(|()| {
                         if dispatch.as_ref().is_some_and(|p| {

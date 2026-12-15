@@ -212,6 +212,28 @@ pub(super) fn queue(root: &Path) -> Result {
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    if selected.pipeline == Kind::Standard
+        && matches!(selected.reuse, Reuse::Auto | Reuse::Retest)
+        && selected.stages.iter().any(|s| s == "test")
+        && selected.sha == dispatch.sha
+    {
+        use std::process::Stdio;
+        let batch = json!({"candidate":{"authorized":true,"ref":"refs/heads/main",
+            "source":plans[0]["source"],"head_repo":REPOSITORY,"approval":null},
+            "plans":plans,"dispatch":dispatch,"manifest": super::fingerprint::git::expected(root,&selected.sha)?});
+        let mut child = command(root, "python3")
+            .args(["-I", "-B", "xtask/src/ci/monitor.py"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        serde_json::to_writer(
+            child.stdin.take().ok_or("手动调度输入缺失")?,
+            &json!({"actor":workers::DISPATCH_ACTOR,"manual":true,"batch":batch}),
+        )?;
+        if !child.wait()?.success() {
+            return Err("手动验收失败，检查原始运行与调度报告".into());
+        }
+        return Ok(());
+    }
     submit(root, &plans)
 }
 
@@ -242,6 +264,15 @@ mod tests {
     fn parse(line: &str) -> Result<Selection> {
         let args: Vec<_> = line.split_whitespace().map(String::from).collect();
         Selection::parse(&args, |_| Ok("a".repeat(40)))
+    }
+
+    #[test]
+    fn retest_cli_requires_new_execution_without_forcing_compilation() {
+        let task=parse("--ref main --platforms windows-arm64 --pipeline standard --stages smoke --suites cli --reuse retest").unwrap();
+        assert_eq!(task.reuse, Reuse::Retest);
+        assert_eq!(task.suites, ["cli"]);
+        assert_eq!(task.stages, ["setup", "compile", "test", "smoke", "report"]);
+        assert!(parse("--ref main --pipeline mbx --reuse retest").is_err());
     }
 
     #[test]

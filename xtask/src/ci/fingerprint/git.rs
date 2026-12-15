@@ -178,7 +178,33 @@ pub(in crate::ci) fn expected(root: &Path, revision: &str) -> Result<Value> {
         inputs[key] = json!({"files":fp.files,"dir":dir,"unit":fp.unit,
             "profile":fp.inputs["profile"],"recipe":fp.inputs["recipe"],"unknown":fp.unknown});
     }
-    Ok(json!({"sha":revision,"version":VERSION,"units":inputs}))
+    let mut execution = Files::new();
+    let mut author = Files::new();
+    for (path, value) in &tree.files {
+        if matches!(
+            path.as_str(),
+            "Cargo.toml"
+                | "upstream.toml"
+                | ".config/nextest.toml"
+                | "xtask/src/ci/nextest.py"
+                | "xtask/src/ci/rust_tests.rs"
+                | "xtask/src/ci/tools.rs"
+                | "xtask/src/ci/smoke.py"
+        ) || path.starts_with("integration/codex/tests/") && path.ends_with(".py")
+        {
+            execution.insert(path.clone(), value.clone());
+        }
+        if matches!(path.as_str(), "Cargo.toml" | "Cargo.lock")
+            || ["crates/", "tests/support/", "xtask/", "templates/"]
+                .iter()
+                .any(|p| path.starts_with(p))
+        {
+            author.insert(path.clone(), value.clone());
+        }
+    }
+    Ok(
+        json!({"sha":revision,"version":VERSION,"units":inputs,"execution":execution,"author":sha(&serde_json::to_vec(&author)?)}),
+    )
 }
 
 #[cfg(test)]

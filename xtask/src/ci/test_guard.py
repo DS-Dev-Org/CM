@@ -74,6 +74,23 @@ def reject(call):
     raise AssertionError("accepted untrusted evidence")
 
 
+def fence():
+    actor={"id":int(env["GITHUB_ACTOR_ID"])}
+    row=dict(id=101,actor=actor,run_attempt=1,head_sha=worker["sha"],path=worker["path"],
+        display_title=f"CM test {production['platform']} 3456-2 {production['source']['sha']} PR12 produce {'a'*64} 1")
+    actual=dict(env,GITHUB_RUN_ID="101",GITHUB_RUN_ATTEMPT="1")
+    def verify(items,e=actual):
+        gate["verify_producer"](production,e,lambda path:dict(workflow_runs=items))
+    verify([row])
+    reject(lambda:verify([dict(row,id=100),row]))
+    reject(lambda:verify([row],dict(actual,GITHUB_RUN_ATTEMPT="2")))
+    reject(lambda:verify([dict(row,head_sha="2"*40)]))
+    reject(lambda:verify([]))
+
+
+fence()
+
+
 def exercise_metadata():
     from datetime import datetime, timezone
     import hashlib

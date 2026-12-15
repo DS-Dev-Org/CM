@@ -67,9 +67,9 @@ Linux 构建库在 manylinux_2_28 编译并运行工作区测试。需要冒烟�
 
 ### 固定入口和协议
 
-六个平台各有标准库与 mbx 对照库。每库的 `main` 与 `ci-test` 都只用 `.github/workflows/build.yml`，唯一输入为 `plan`。默认分支 `main` 接收第一版正式计划。测试分支 `ci-test` 接收第二版计划，使用只读缓存并禁止写 Git。新套件在 CM 的 `xtask/src/ci/suites.txt` 登记，入口从调度提交读取名单，构建库不需要为每个套件更新模板。
+六个平台各有标准库与 mbx 对照库。每库的 `main` 与 `ci-test` 都只用 `.github/workflows/build.yml`，唯一输入为 `plan`。默认分支 `main` 接收第一版正式计划。测试分支 `ci-test` 在第三版中分开接收生产和验收请求，保留独立样本和过渡期的第二版入口，使用只读缓存并禁止写 Git。新套件在 CM 的 `xtask/src/ci/suites.txt` 登记，入口从调度提交读取名单，构建库不需要为每个套件更新模板。
 
-用 `cargo xtask ci dispatch-plan linux-x64 standard --test request.json` 生成测试计划。请求包含用途 `purpose`、源码 `source`、调度来源 `dispatch`、预期入口提交 `worker_sha`、有序阶段 `stages`、套件列表 `suites` 和复用模式 `reuse`。源码提交指向 CM 的完整 SHA，PR 使用实际目标分支与来源生成的模拟合并提交。调度提交负责决定范围。入口提交指向构建库的 `ci-test`，与前两个提交分别核对。缓存路径、平台和目标库由 xtask 填充，测试请求不能覆盖它们或传入命令。测试计划不能投递给正式入口。
+用 `cargo xtask ci dispatch-plan linux-x64 standard --test request.json` 生成基础计划。受信任调度器按所缺项目加入 `role`、`request`、`generation`、`units`、`origins` 等字段。请求包含用途 `purpose`、源码 `source`、调度来源 `dispatch`、预期入口提交 `worker_sha`、有序阶段 `stages`、套件列表 `suites` 和复用模式 `reuse`。源码提交指向 CM 的完整 SHA，PR 使用实际目标分支与来源生成的模拟合并提交。调度提交负责决定范围。入口提交指向构建库的 `ci-test`，与前两个提交分别核对。缓存路径、平台和目标库由 xtask 填充，测试请求不能覆盖它们或传入命令。测试计划不能投递给正式入口。
 
 ### 审批、路由与专项测试
 
@@ -84,6 +84,7 @@ Linux 构建库在 manylinux_2_28 编译并运行工作区测试。需要冒烟�
 ```sh
 cargo xtask ci manual --ref main --platforms linux-x64 --pipeline standard --stages smoke --suites model-io --reuse auto
 cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard --stages smoke --suites cli,extensions --reuse rebuild
+cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard --stages smoke --suites cli --reuse retest
 ```
 
 部署后由维护者在默认分支运行 **CM 手动 Host 测试**，选择相同参数。多个平台用逗号分隔。先查看解析出的提交，再按固定提交派发。阶段选择会补齐之前的步骤，默认执行到 smoke。显式选择 package 只验证测试包。对照流水线使用 `mbx` 并选择重编模式。专项选择只产生手动测试结果，不能传入 PR 身份、修改自动路由、写缓存或发布。完整 PR 检查仍须覆盖全部必需项。
@@ -146,7 +147,7 @@ cargo xtask ci linux-x64 --stage smoke --cache sccache --suites translation,budg
 
 检查 `target/cache-report.json` 的 `steps.smoke` 和 `suites`。每项的 `status`、`seconds`、`error` 标记结果、耗时与失败原因。用 `inputs` 比对当前脚本、共享函数、夹具、执行环境、目标参数和二进制 SHA-256。`action=executed` 表示本次执行，`reused` 可沿 `source.url`、`run`、`attempt`、`id` 和 `digest` 追溯到执行记录。
 
-同一 PR 的标准库 `auto` 计划只继承相同目标分支、工作流提交和输入指纹的通过项。按新到旧核对至多 8 次已完成运行，失败、缺项、报告过期或找不到原始执行记录都会触发重跑。修改共享 PTY 会使所有使用它的套件重新执行。手动选择或强制重编始终运行选定项。
+第三版用 `flow.reservations` 查协调记录，`flow.productions` 查原始生产和尝试，`results[].choice` 查当前选择和继承依据。只接受同一授权范围内与当前执行输入相符的原始记录，索引中的最近 8 项按执行范围分别核对。新失败、取消、缺页或未决的执行不能被旧通过覆盖。修改共享 PTY 会使所有依赖它的套件重新执行。使用 `retest` 时重新跑选中范围，复用合格程序。
 
 ### 编译单元和复用
 
@@ -178,12 +179,13 @@ cargo xtask ci linux-x64 --stage smoke --cache sccache --suites translation,budg
 
 | 模式 | 测试程序 | 编译缓存 | 依赖缓存 |
 | --- | --- | --- | --- |
-| `auto` | 同一 PR 及可信范围内的合格程序 | 可恢复 | 可恢复 |
+| `auto` | 复用已核验的同范围程序，按缺口验收 | 可恢复 | 可恢复 |
+| `retest` | 复用已核验的同范围程序，选中范围重新执行 | 可恢复 | 可恢复 |
 | `rebuild` | 重编 | 可恢复 | 可恢复 |
 | `clean` | 重编 | 跳过 | 可恢复 |
 | `cold` | 从空目录重编 | 跳过 | 跳过 |
 
-测试程序与测试报告保留 7 天。测试程序上传失败会失去复用资格，当前独立验收证据完整时仍按实际测试结论判定。反向演练可在手动入口选择 `artifact-probe` 和 `rebuild`，它在测试阶段故意失败。核对测试程序在测试前完成上传，报告中有 ID 和摘要，且没有正式包。正式推送包保留 14 天，缓存报告保留 90 天。正式任务独立编译和验收，禁止使用 PR 产物或旧的通过记录。标准库必交包上传失败或缺失时对应平台失败。
+旧版整体工件保留原始的 7 天上限。第三版各类工件的上限见下文。测试程序上传失败会失去复用资格，当前独立验收证据完整时仍按实际测试结论判定。反向演练可在手动入口选择 `artifact-probe` 和 `rebuild`，它在测试阶段故意失败。核对测试程序在测试前完成上传，报告中有 ID 和摘要，且没有正式包。正式推送包保留 14 天，缓存报告保留 90 天。当前构建库正式分支沿用第一版并独立构建。普通 main 补包流程在正式入口完成切换后启用，例如程序与验收证据都已核验而当前提交没有正式包时，只恢复打包输入并生成绑定当前提交的包。维护线、标签、补发和基准对照仍独立编译并验收。标准库必交包上传失败或缺失时对应平台失败。
 
 ### 检查和维护模板
 

@@ -6,6 +6,7 @@ import json
 import zipfile
 
 from review import matches, require, validate_report
+import execution
 from cost import consumption
 import catalog
 import witness
@@ -88,7 +89,7 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
     require(plan["units"].keys() == inputs["units"].keys(), "计划目标与源码不符")
     witness.verify(plan,run,jobs,report,inputs)
     require(all(v["status"] == "not_allowed" for v in report["save"].values()),"测试写入了正式缓存")
-    records, downloads = [], {}
+    records, downloads, proofs = [], {}, {}
     if producing:
         outputs = {}
         for key in plan["units"]:
@@ -101,7 +102,18 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
         for record in records:
             record.update(shareable=policy["publish"], compilation=plan["units"][record["key"]])
     else:
-        require(plan["stages"] == base["stages"] and plan["suites"] == base["suites"],"验收范围不符")
+        choice=batch["choice"]
+        require((plan["stages"],plan["suites"])==execution.stages(base,choice),"验收范围不符")
+        origin=catalog.location(plan,run,item,"report","test-report")
+        fixture=None
+        if "rust" in choice["missing"] and any(a["name"]==f"cm-fixtures-{run['id']}-{run['run_attempt']}" for a in rows):
+            fixture=catalog.location(plan,run,artifact(rows,run,"fixtures",now),"rust","fixtures")
+        proofs=execution.facts(plan,report,origin,fixture,{k:choice["keys"][k] for k in choice["missing"]})
+        if "rust" in choice["hits"]:
+            require(plan["carry"]["report"]==choice["hits"]["rust"]["origin"]["id"]
+                    and plan["carry"]["fingerprint"]==choice["hits"]["rust"]["fingerprint"]
+                    and report["test_source"]==plan["carry"] and not report.get("rust_tests"),
+                    "Rust 继承来源不符")
         for ref in plan["origins"]:
             for key, expected in ref["programs"].items():
                 row = report["programs"][key]
@@ -118,7 +130,7 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
         if plan["platform"].startswith("linux-") and "smoke" in plan["stages"]:
             require(report["native_smoke"]["artifact_id"] == artifact(rows,run,"native",now)["id"],
                     "原生作业输入与运行不符")
-    return dict(report=report,artifact_id=item["id"],digest=item["digest"],productions=records,
+    return dict(report=report,artifact_id=item["id"],digest=item["digest"],productions=records,proofs=proofs,
                 usage=consumption(report,rows,downloads))
 
 
