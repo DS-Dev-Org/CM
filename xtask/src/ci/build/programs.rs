@@ -13,7 +13,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Cache, Platform, Result, TEST_MODS, compile_host, compile_mod, host_binary, nextest};
+use super::{Cache, Platform, Result, TEST_MODS, host_binary, meter, nextest, recipe};
 use crate::ci::fingerprint::{self, Fingerprint, Unit, hash_file};
 
 pub(super) const MANIFEST: &str = "target/ci-programs.json";
@@ -147,10 +147,15 @@ pub(super) fn assemble(
     report["programs"] = json!({});
     for (key, program) in &programs {
         program.verify(root)?;
-        report["programs"][key] = json!({"action":"restored","fingerprint":program.fingerprint.digest,"sha256":program.sha256,"source":program.restored});
+        report["programs"][key] = json!({"action":"restored","size":program.size,"fingerprint":program.fingerprint.digest,"sha256":program.sha256,"source":program.restored});
     }
     let needed = missing(units, &programs);
-    let mut compiled = BTreeMap::<String, u64>::new();
+    report["compile_counts"] = json!({});
+    report["compiler_runs"] = json!([]);
+    for unit in units {
+        report["compile_counts"][unit.unit.key()] = json!(0);
+    }
+    super::save_report(root, report)?;
     let mut test_files = BTreeMap::new();
     let all_tests = units
         .iter()
@@ -173,11 +178,21 @@ pub(super) fn assemble(
         let key = fp.unit.key();
         let path = match &fp.unit {
             Unit::Host => {
-                compile_host(root, upstream, platform, mode)?;
+                meter::launch(
+                    root,
+                    report,
+                    vec![key.clone()],
+                    &mut recipe::host(root, upstream, platform, mode)?,
+                )?;
                 host_binary(upstream, platform)
             }
             Unit::Mod { name } => {
-                compile_mod(root, platform, mode, &root.join(&fp.dir))?;
+                meter::launch(
+                    root,
+                    report,
+                    vec![key.clone()],
+                    &mut recipe::test_mod(root, platform, mode, &root.join(&fp.dir)),
+                )?;
                 let filename = format!(
                     "{}{}{}",
                     env::consts::DLL_PREFIX,
@@ -196,7 +211,7 @@ pub(super) fn assemble(
                     } else {
                         std::slice::from_ref(&fp)
                     };
-                    test_files = nextest::compile(root, platform, mode, &cargo, inputs)?;
+                    test_files = nextest::compile(root, platform, mode, &cargo, inputs, report)?;
                 }
                 test_files
                     .remove(&key)
@@ -204,9 +219,11 @@ pub(super) fn assemble(
             }
         };
         let program = Program::record(root, fp.clone(), &path)?;
-        compiled.insert(key.clone(), 1);
+        if report["compile_counts"][&key] != 1 {
+            return Err(format!("未单次启动编译 {key}").into());
+        }
         report["programs"][&key] = json!({
-            "action":"compiled","fingerprint":fp.digest,"unknown":fp.unknown,"sha256":program.sha256,
+            "action":"compiled","size":program.size,"fingerprint":fp.digest,"unknown":fp.unknown,"sha256":program.sha256,
             "seconds":start.elapsed().as_secs_f64()
         });
         if let Some(index) = &mut upload
@@ -220,10 +237,19 @@ pub(super) fn assemble(
         programs.insert(key, program);
         record(root, &programs)?;
     }
-    for fp in units {
-        compiled.entry(fp.unit.key()).or_insert(0);
-    }
-    report["compile_counts"] = json!(compiled);
+    report["transfers"]["recovered_bytes"] = json!(
+        programs
+            .values()
+            .filter(|p| p.restored.is_some())
+            .map(|p| p.size)
+            .sum::<u64>()
+    );
+    report["transfers"]["staged_bytes"] = json!(
+        upload
+            .as_ref()
+            .map(|index| index.programs.values().map(|p| p.size).sum::<u64>())
+            .unwrap_or(0)
+    );
     report["manifest_sha256"] = json!(hash_file(&root.join(MANIFEST))?);
     if programs.len() != units.len()
         || !test_files.is_empty()

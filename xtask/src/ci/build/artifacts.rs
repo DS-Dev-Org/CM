@@ -198,6 +198,8 @@ pub(super) fn verified(
                 report["test_misses"][&key] = json!("legacy: missing nextest metadata");
             }
             if program.fingerprint != *fp {
+                report["input_changes"][&key][id.to_string()] =
+                    json!(fp.differences(&program.fingerprint));
                 continue;
             }
             let source = dir.join(format!("{key}.bin"));

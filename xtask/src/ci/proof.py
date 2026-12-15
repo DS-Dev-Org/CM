@@ -6,6 +6,7 @@ import json
 import zipfile
 
 from review import matches, require, validate_report
+from cost import consumption
 
 
 def date(value):
@@ -81,6 +82,8 @@ def verify_results(api, plan, run, actor):
     require(all(v["status"] == "not_allowed" for v in report["save"].values()), "测试写入了正式缓存")
     prior = {}
 
+    downloads = {}
+
     def origin(record, binary):
         rid = record["run"]
         require(type(rid) is int and rid > 0 and rid != run["id"], "来源运行编号")
@@ -102,6 +105,7 @@ def verify_results(api, plan, run, actor):
             output = artifact(files, old, "units", datetime.now(timezone.utc))
             require(data["artifact"]["reusable"] is True, "来源程序未获准复用")
             check_upload(data, files, old, datetime.now(timezone.utc))
+            downloads[output["id"]] = output["size_in_bytes"]
         require(record["sha"] == data["sha"] and record["attempt"] == old["run_attempt"]
                 and output["id"] == record["id"] and output["digest"] == record["digest"], "来源工件身份")
         return data
@@ -118,4 +122,5 @@ def verify_results(api, plan, run, actor):
             require(data["tests"] == "passed" and original["action"] == "executed"
                     and original["status"] == "passed" and original["inputs"] == row["inputs"]
                     and original["fingerprint"] == row["fingerprint"], "原始执行证据")
-    return dict(report=report, artifact_id=item["id"], digest=item["digest"])
+    return dict(report=report, artifact_id=item["id"], digest=item["digest"],
+                usage=consumption(report, rows, downloads))

@@ -54,12 +54,42 @@ class Evidence(unittest.TestCase):
             nextest.parse(b"<broken", expected, False)
 
     def test_missing_report_after_zero_exit(self):
-        listing = {"rust-suites": {"a": {"binary-id": "a", "status": "listed",
+        listing = {"rust-suites": {"a": {"binary-id": "a", "status": "listed", "binary-path": TOOL,
                    "testcases": {"case": {"ignored": False, "filter-match": {"status": "matches"}}}}}}
         outputs = [subprocess.CompletedProcess([], 0, json.dumps(listing)), subprocess.CompletedProcess([], 0)]
-        with patch.object(subprocess, "run", side_effect=outputs):
-            self.assertNotEqual(nextest.run("fake", "missing", "local", Path("missing"), []), 0)
-            self.assertIn("error", json.loads(Path("missing/result.json").read_bytes()))
+        with patch.object(subprocess, "run", side_effect=outputs), patch.object(subprocess, "Popen") as proc:
+            proc.return_value.__enter__.return_value.wait.return_value = 0
+            self.assertNotEqual(nextest.run(TOOL, "missing", "local", Path("missing"), []), 0)
+            row = json.loads(Path("missing/result.json").read_bytes())
+            self.assertIn("error", row)
+            self.assertEqual(row["starts"], 1)
+            self.assertFalse(row["evidence"]["passed"])
+
+    def test_execution_and_evidence_have_distinct_identities(self):
+        Path("fixture").write_bytes(b"rust")
+        data = {"rust-suites": {"a": {"binary-path": "fixture", "testcases": {
+            "excluded": {"ignore-reason": "slow", "filter-match": {"reason": "ignored"}}}}}}
+        selected = [["a", "test", "selected"], ["a", "excluded", "ignored"]]
+
+        def key(**kw):
+            args = dict(tool=TOOL, scope="probe", target="windows-x64", config="timeout=1 group=A",
+                        args=[], data=data, selection=selected)
+            return nextest.digest(nextest.execution(**{**args, **kw}))
+
+        first = key()
+        for field in [dict(tool="fixture"), dict(args=["-E", "test(=x)"]),
+                      dict(config="timeout=2 group=A"), dict(config="timeout=1 group=B"),
+                      dict(target="windows-arm64"), dict(selection=selected[:1])]:
+            self.assertNotEqual(first, key(**field))
+        with patch.dict(os.environ, ImageVersion="new"):
+            self.assertNotEqual(first, key())
+        row = dict(exit=1, fingerprint=first)
+        origin = nextest.evidence(row)
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="999999"):
+            self.assertEqual(first, key())
+            self.assertNotEqual(origin, nextest.evidence(row))
+        data["rust-suites"]["a"]["testcases"]["excluded"]["ignore-reason"] = "new"
+        self.assertNotEqual(first, key())
 
     def test_real_failures_and_docs(self):
         code = """

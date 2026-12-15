@@ -8,6 +8,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from proof import date, verify_results
+from cost import summarize
 from review import binding, cancel_target, decision, infrastructure, matches, require, retry_allowed
 
 CM = "DS-Dev-Org/CM"
@@ -150,6 +151,7 @@ def collect(api, entry, actor):
         native = timings(run, job)
         times["steps"].extend(native["steps"])
         times["job"] += native["job"]
+        times["total"] = native["total"]
         times["queue"] = max(0, times["total"] - times["job"])
         attempt["build_job"] = executed[0]["html_url"]
     attempt.update(attempt=run["run_attempt"], conclusion=run["conclusion"], job=job["html_url"],
@@ -169,6 +171,7 @@ def collect(api, entry, actor):
         return
     try:
         entry.update(verify_results(api, plan, run, actor))
+        attempt["usage"] = entry.pop("usage")
         require(api(f"repos/{repo}/git/ref/heads/ci-test")["object"]["sha"] == run["head_sha"], "测试入口变化")
         entry["verified"] = True
     except (KeyError, ValueError, TypeError) as error:
@@ -243,6 +246,11 @@ def verify_quick_jobs(api, run):
 def final_summary(state, result):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         print(f"## CM Acceptance · {result}", file=output)
+        if "cost" in state:
+            total = state["cost"]["totals"]
+            print(f"实际任务 {state['cost']['runs']}，runner 占用 {total.get('runner', 0):.1f} s，"
+                  f"排队 {total.get('queue', 0):.1f} s，共享等待 {state.get('shared_wait', 0):.1f} s，"
+                  f"候选等待 {state.get('elapsed', 0):.1f} s。", file=output)
         batch = state["batch"]
         source = batch["candidate"]["source"]
         print(f"PR #{source['pr']} · head {source['head_sha']} · base {source['base_sha']}", file=output)
@@ -339,6 +347,9 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
         stop()
         raise
     state["decision"] = result
+    if run.get("created_at"):
+        state["elapsed"] = max(0, time.time() - date(run["created_at"]).timestamp())
+    state["cost"] = summarize([state])
     save(state)
     return state
 

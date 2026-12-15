@@ -306,7 +306,14 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         .iter()
         .filter(|fp| matches!(fp.unit, Unit::Test { .. }))
         .collect::<Vec<_>>();
-    let files = nextest::compile(&before, platform, Cache::None, &cargo, &tests)?;
+    let files = nextest::compile(
+        &before,
+        platform,
+        Cache::None,
+        &cargo,
+        &tests,
+        &mut json!({}),
+    )?;
     let mut programs = programs::Programs::new();
     for fp in tests {
         let key = fp.unit.key();
@@ -329,7 +336,14 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     println!("full targets {}", report["nextest_inputs"]["targets"]);
     programs.retain(|key, _| matches!(key.as_str(), "test-cargo-cm-test-author" | "aux-cargo-cm"));
     let author = &programs["test-cargo-cm-test-author"].fingerprint;
-    let single = nextest::compile(&before, platform, Cache::None, &cargo, &[author])?;
+    let single = nextest::compile(
+        &before,
+        platform,
+        Cache::None,
+        &cargo,
+        &[author],
+        &mut json!({}),
+    )?;
     if single.len() != 1 {
         return Err("单独构建额外生成了目标".into());
     }

@@ -5,20 +5,22 @@
 
 mod artifacts;
 mod matrix;
+mod meter;
 mod nextest;
 mod programs;
+mod recipe;
 pub(super) use matrix::{verify_matrix, verify_move};
+use recipe::Cache;
 
 use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 
 use super::plan::{Stage, stages};
-use super::{Platform, Result, SCCACHE_DIR, capture, command, run_command, tools};
+use super::{Platform, Result, capture, command, run_command, tools};
 
 const UPSTREAM: &str = "target/upstream/codex/codex-rs";
 const OUTPUT: &str = "target/ci-output";
@@ -59,51 +61,6 @@ pub(super) fn prepare(root: &Path, platform: &Platform) -> Result {
         ]))?;
     }
     Ok(())
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Cache {
-    None,
-    Sccache,
-    Mbx,
-}
-
-impl Cache {
-    fn name(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Sccache => "sccache",
-            Self::Mbx => "mbx",
-        }
-    }
-
-    fn cargo(self, root: &Path, platform: &Platform, directory: &Path) -> Command {
-        let mut cargo = command(directory, if self == Self::Mbx { "mbx" } else { "cargo" });
-        cargo.envs([
-            ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
-            ("CARGO_PROFILE_TEST_DEBUG", "line-tables-only"),
-        ]);
-        if self == Self::Sccache {
-            Self::sccache_env(root, platform, &mut cargo);
-            cargo
-                .env("RUSTC_WRAPPER", tools::sccache(root, platform))
-                .env("CARGO_INCREMENTAL", "0");
-        } else if self == Self::None {
-            cargo.env("CARGO_INCREMENTAL", "0");
-        }
-        cargo
-    }
-
-    fn sccache_env(root: &Path, platform: &Platform, cmd: &mut Command) {
-        cmd.env("SCCACHE_DIR", root.join(SCCACHE_DIR))
-            .env(
-                "SCCACHE_CACHE_SIZE",
-                env::var("SCCACHE_CACHE_SIZE")
-                    .as_deref()
-                    .unwrap_or(platform.sccache_size),
-            )
-            .env("SCCACHE_IDLE_TIMEOUT", "0");
-    }
 }
 
 fn authorized_stages(
@@ -466,6 +423,8 @@ fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
         && let Some(report) = report.as_object_mut()
     {
         report.remove("compile_counts");
+        report.remove("compiler_runs");
+        report.remove("transfers");
         report.remove("programs");
         report.remove("manifest_sha256");
         report.remove("nextest_inputs");
@@ -572,42 +531,10 @@ fn compile_mods(root: &Path, platform: &Platform, mode: Cache) -> Result {
     for fixture in fs::read_dir(root.join("tests/mods"))? {
         let directory = fixture?.path();
         if directory.join("Cargo.toml").is_file() {
-            compile_mod(root, platform, mode, &directory)?;
+            run_command(&mut recipe::test_mod(root, platform, mode, &directory))?;
         }
     }
     Ok(())
-}
-
-fn compile_mod(root: &Path, platform: &Platform, mode: Cache, directory: &Path) -> Result {
-    run_command(
-        mode.cargo(root, platform, directory)
-            .args(["build", "--lib", "--locked"])
-            .env_remove("CARGO_BUILD_TARGET")
-            .env("CARGO_TARGET_DIR", root.join(TEST_MODS)),
-    )
-}
-
-fn compile_host(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
-    let toolchain = upstream_toolchain(upstream)?;
-    let mut build = mode.cargo(root, platform, upstream);
-    build.env("RUSTUP_TOOLCHAIN", toolchain);
-    build.args([
-        "build",
-        "--locked",
-        "--release",
-        "-p",
-        "codex-cli",
-        "--bin",
-        "cm",
-    ]);
-    build.env("CARGO_TARGET_DIR", upstream.join("target"));
-    build.env("CARGO_PROFILE_RELEASE_DEBUG", "0");
-    build.env("CARGO_PROFILE_RELEASE_LTO", "false");
-    build.env("CARGO_PROFILE_RELEASE_STRIP", "symbols");
-    if let Some(target) = platform.target() {
-        build.args(["--target", target]);
-    }
-    run_command(&mut build)
 }
 
 pub(super) fn windows_temp(platform: &Platform) -> Result<Option<tempfile::TempDir>> {

@@ -16,7 +16,7 @@ use super::programs::{Program, Programs};
 use super::{Cache, Platform, Result, capture, command, tools};
 use crate::ci::fingerprint::{self, Fingerprint, Unit, hash_file};
 
-const TARGET: &str = "target/ci-workspace";
+pub(super) const TARGET: &str = "target/ci-workspace";
 pub(super) const CARGO: &str = "target/ci-cargo.json";
 pub(super) const BINARIES: &str = "target/ci-binaries.json";
 const AUTHOR: &str = "test-cargo-cm-test-author";
@@ -190,49 +190,15 @@ pub(super) fn compile(
     mode: Cache,
     cargo: &Value,
     selected: &[&Fingerprint],
+    report: &mut Value,
 ) -> Result<BTreeMap<String, PathBuf>> {
-    let runner = tools::runner(root, platform)?;
     let target = root.join(TARGET);
-    let mut cmd = mode.cargo(root, platform, root);
-    let path = env::join_paths(
-        std::iter::once(Path::new(runner.get_program()).parent().unwrap().to_owned())
-            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
-    )?;
-    cmd.env("PATH", path)
-        .env("CARGO_TARGET_DIR", &target)
-        .args([
-            "nextest",
-            "list",
-            "--locked",
-            "--list-type",
-            "binaries-only",
-            "--message-format",
-            "json",
-        ])
-        .stderr(Stdio::inherit());
-    if let [fp] = selected {
-        let Unit::Test {
-            package,
-            target,
-            kind_name,
-        } = &fp.unit
-        else {
-            return Err("非测试目标".into());
-        };
-        cmd.args(["-p", package]);
-        match kind_name.as_str() {
-            "test" => cmd.args(["--test", target]),
-            "bin" => cmd.args(["--bin", target]),
-            "lib" | "proc-macro" => cmd.arg("--lib"),
-            _ => return Err("未知测试类型".into()),
-        };
-    } else {
-        cmd.arg("--workspace");
+    let mut cmd = super::recipe::tests(root, platform, mode, selected)?;
+    let mut keys = selected.iter().map(|fp| fp.unit.key()).collect::<Vec<_>>();
+    if keys.iter().any(|key| key == AUTHOR) {
+        keys.push(Unit::AuthorCli.key());
     }
-    let output = cmd.output()?;
-    if !output.status.success() {
-        return Err(format!("nextest 编译失败 {}", output.status).into());
-    }
+    let output = super::meter::launch(root, report, keys, cmd.stdout(Stdio::piped()))?;
     let data: Value = serde_json::from_slice(&output.stdout)?;
     let meta = &data["rust-build-meta"];
     let binaries = &data["rust-binaries"];

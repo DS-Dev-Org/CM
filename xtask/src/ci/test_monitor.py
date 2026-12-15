@@ -280,6 +280,26 @@ def summary(report):
         assert "等待维护者批准" in render("pending")
 
 
+def shared_cost():
+    from cost import summarize
+    def sample(sha, shared, elapsed, count):
+        data = dict(id=81, attempt=1, seconds=dict(queue=3, job=14, total=17),
+                    usage=dict(host_starts=1, upload_bytes=130, download_bytes=80, tests=0))
+        return dict(batch=dict(candidate=dict(source=dict(sha=sha))), shared_wait=shared, elapsed=elapsed,
+                    results=[dict(plan=plan, attempts=[data])] * count)
+
+    a, b, c = sample("a", 15, 19, 1), sample("b", 11, 13, 1), sample("c", 0, 4, 0)
+    result = summarize([a, b, c])
+    assert result["runs"] == 1
+    assert result["totals"] == dict(queue=3,runner=14,upload_bytes=130,download_bytes=80,host_starts=1,tests=0)
+    assert [v["elapsed"] for v in result["candidates"].values()] == [19, 13, 4]
+    assert [v["shared"] for v in result["candidates"].values()] == [15,11,0]
+    assert result["candidates"]["c"]["worker_runs"] == 0
+    b["results"][0]["attempts"][0]["usage"]["host_starts"] = 3
+    reject(lambda: summarize([a, b]))
+
+
+shared_cost()
 simulate()
 failed_quick()
 retry()

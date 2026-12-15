@@ -107,7 +107,7 @@ def context(target, programs, fixtures):
 
 
 def inputs(case, ctx, tests=TESTS, posix=os.name == "posix"):
-    record = {**ctx, "case": case, "code": scripts(case, tests, posix)}
+    record = {**ctx, "domain": "cm/execution/host/1", "case": case, "code": scripts(case, tests, posix)}
     if case == "cli":
         record["binaries"] = {"host": ctx["binaries"]["host"]}
         record["data"] = {}
@@ -138,11 +138,11 @@ def previous(case, fingerprint, history, now):
     return None
 
 
-def execute(cases, current, history, force, invoke):
+def execute(cases, current, history, force, invoke, checkpoint=lambda data: None):
     results = {}
     for name in cases:
         start = time.monotonic()
-        row = results[name] = {"status": "failed", "action": "executed"}
+        row = results[name] = {"status": "failed", "action": "executed", "starts": 0}
         try:
             record = current(name)
             key = digest(record)
@@ -151,12 +151,16 @@ def execute(cases, current, history, force, invoke):
             if origin:
                 row.update(action="reused", source=origin)
             else:
+                row.update(starts=1, status="running")
+                checkpoint(results)
                 invoke(name)
             row["status"] = "passed"
         except Exception as error:
             traceback.print_exc()
+            row["status"] = "failed"
             row["error"] = f"{type(error).__name__}: {error}"
         row["seconds"] = time.monotonic() - start
+        checkpoint(results)
         print(f"suite {name} {row['action']} {row['status']} {row.get('source', '')}", flush=True)
     return results
 
@@ -246,10 +250,14 @@ def main():
             force.update(names)
     programs = json.loads((ROOT / "target/ci-programs.json").read_text(encoding="utf-8"))
     ctx = context(args.target, programs, args.fixtures)
+    def save(data):
+        temp = output.with_suffix(".tmp")
+        temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        temp.replace(output)
+
     with executable(args.cm.resolve(), ctx["binaries"]["host"], os.name == "nt") as cm:
         results = execute(cases, lambda case: inputs(case, ctx), history, force,
-                          lambda case: run_case(case, cm, args.target, args.fixtures))
-    output.write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
+                          lambda case: run_case(case, cm, args.target, args.fixtures), save)
     return int(any(v["status"] != "passed" for v in results.values()))
 
 
