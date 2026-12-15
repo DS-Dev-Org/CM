@@ -7,6 +7,9 @@
 
 mod metadata;
 mod pack;
+#[path = "fs/sys.rs"]
+mod sys;
+pub use sys::directory;
 
 use std::{env, fs, path::Path, process::Command};
 
@@ -105,7 +108,11 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         }
         ["check"] => pack::project(true),
         ["check", path] => {
-            cm_runtime::author::check_archive(&env::current_dir()?.join(path))?;
+            let input = env::current_dir()?.join(path);
+            let parent = directory(input.parent().ok_or("missing archive directory")?)?;
+            cm_runtime::author::check_archive(
+                &parent.join(input.file_name().ok_or("missing archive name")?),
+            )?;
             println!("Checked {path}");
             Ok(())
         }

@@ -118,14 +118,14 @@ fn attach(stage: &Path, resources: &mut Vec<Value>, path: &str, data: &[u8]) -> 
 }
 
 pub(super) fn project(check: bool) -> Result<()> {
-    let root = env::current_dir()?;
+    let root = super::directory(&env::current_dir()?)?;
     let source = author::resource(&root, "mod.toml")?;
     let mut t: toml::Table =
         toml::from_str(std::str::from_utf8(&source)?).map_err(|_| "invalid mod.toml")?;
     if t.contains_key("binary") || t.contains_key("contributions") {
         return Err("binary and contributions are generated from the cdylib".into());
     }
-    let staging = tempfile::tempdir()?;
+    let staging = tempfile::tempdir_in(&root)?;
     let stage = staging.path();
     let mut caps = BTreeSet::new();
     if root.join("Cargo.toml").try_exists()? {

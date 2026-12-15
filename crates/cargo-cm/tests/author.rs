@@ -155,7 +155,7 @@ fn new_test_pack_update_and_rejections() {
     fs::write(dir.join("broken.cmod"), damaged).unwrap();
     cm(&dir, &["check", "broken.cmod"], false);
     fs::remove_file(dir.join("broken.cmod")).unwrap();
-    let home = temp.path().join("home");
+    let home = cargo_cm::directory(temp.path()).unwrap().join("home");
     runtime::create_home(&home).unwrap();
     let package = home.join("mods").join(file.file_name().unwrap());
     fs::write(&package, &before).unwrap();
@@ -214,6 +214,8 @@ fn call(home: &Path, result: &str) {
         child
             .args(["--exact", "invoke_native"])
             .env("CM_AUTHOR_TEST_HOME", home)
+            .env("TEMP", home.parent().unwrap())
+            .env("TMP", home.parent().unwrap())
             .env("CM_AUTHOR_EXPECT", result)
             .status()
             .unwrap()
