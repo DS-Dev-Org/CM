@@ -11,7 +11,8 @@ slow-timeout = { period = "30s", terminate-after = 6 }
 
 [[profile.default.overrides]]
 platform = 'cfg(windows)'
-filter = 'package(=cm-runtime) & (binary(=state) | binary(=upgrade) | test(/^state::/) | test(/^trust::windows::/))'
+# 在 TEMP 上同步父目录的 home 创建与首次创建 cm-snapshots 也不能重叠。
+filter = 'package(=cm-runtime) & (binary(=state) | binary(=upgrade) | test(/^(state|trust::windows|store::mod_install|store::profile|plan::lock|loader::dl::windows)::/) | test(=loader::tests::seals_pin_bytes_and_disallow_writes))'
 test-group = "windows-home"
 
 [[profile.default.overrides]]

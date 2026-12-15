@@ -17,7 +17,7 @@ cargo xtask lint
 
 测试支持库提供 Host 身份，本地按需构建动态库，文件锁和本轮 nextest 运行编号让多个进程共享相同的构建结果。快速通道由 `cargo xtask ci test-mods linux-x64` 预构建，Windows 改用 `windows-x64`。随后执行 `cargo xtask ci rust-tests linux-x64` 或 `cargo xtask ci rust-tests windows-x64`。显式指定的 `CM_TEST_MODS_TARGET_DIR` 必须已经包含产物，缺文件时立即失败。构建库从同样的预构建目录向 `CM_HOST_FIXTURES_DIR` 导出冒烟夹具。
 
-普通用例按 CPU 并发。Windows 的 state、upgrade 和验证器用例共享一个互斥组。runtime、crash、reload、store 和 cargo-cm 的作者集成测试最多并发两项。普通用例每 30 秒报告慢测，180 秒终止。作者用例含独立项目冷编译，阈值分别为 60 和 600 秒。Windows 临时目录优先使用 RUNNER_TEMP，每次测试调用结束后检查回收结果。
+普通用例按 CPU 并发。Windows 上的 state、upgrade、验证器、加载器快照以及直接在 TEMP 下创建私有 home 的安装、配置和锁文件用例共享一个互斥组，避免同步父目录时与其他进程持有的句柄冲突。runtime、crash、reload、store 和 cargo-cm 的作者集成测试最多并发两项。普通用例每 30 秒报告慢测，180 秒终止。作者用例含独立项目冷编译，阈值分别为 60 和 600 秒。Windows 临时目录优先使用 RUNNER_TEMP，每次测试调用结束后检查回收结果。
 
 ## CI
 

@@ -32,8 +32,12 @@ def inventory(data):
 
 
 def group(target, name, windows):
+    # 与 .config/nextest.toml 的 windows-home 范围保持一致。
+    shared = ("state::", "trust::windows::", "store::mod_install::", "store::profile::",
+              "plan::lock::", "loader::dl::windows::")
+    native_temp = name.startswith(shared) or name == "loader::tests::seals_pin_bytes_and_disallow_writes"
     if windows and (target in ("cm-runtime::state", "cm-runtime::upgrade") or
-                    target == "cm-runtime" and name.startswith(("state::", "trust::windows::"))):
+                    target == "cm-runtime" and native_temp):
         return "windows-home"
     if target in ("cargo-cm::author", "cm-runtime::runtime", "cm-runtime::reload",
                   "cm-runtime::crash", "cm-runtime::store"):
