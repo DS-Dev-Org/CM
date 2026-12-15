@@ -44,10 +44,10 @@ def verify(raw, env, registered):
         require(p[k] == fixed[k], k)
     require(env["GITHUB_REPOSITORY"] == fixed["repository"], "repository")
     require(env["GITHUB_ACTOR_ID"] == "@APP_ID@", "dispatch actor")
-    require(env["GITHUB_REF"] == "refs/heads/ci-test", "branch")
+    require(env["GITHUB_REF"] == "refs/heads/@BRANCH@", "branch")
     require(sha(env["GITHUB_SHA"]) and env["GITHUB_SHA"] == env["CM_WORKFLOW_SHA"], "workflow sha")
     require(re.fullmatch("[0-9a-f]{64}", p["worker"]["sha256"]), "worker.sha256")
-    require(p["worker"] == {"sha256": p["worker"]["sha256"], "branch": "ci-test", "repository": fixed["repository"],
+    require(p["worker"] == {"sha256": p["worker"]["sha256"], "branch": "@BRANCH@", "repository": fixed["repository"],
             "path": ".github/workflows/build.yml", "sha": env["GITHUB_SHA"]}, "worker")
     src, ctl = p["source"], p["dispatch"]
     fields(src, "repository sha pr base_ref base_sha head_sha", "source")
@@ -57,7 +57,7 @@ def verify(raw, env, registered):
     for k in ("run_id", "attempt"):
         require(type(ctl[k]) is int and ctl[k] > 0, "dispatch." + k)
     purpose, stages, suites, mode = (p[k] for k in ("purpose", "stages", "suites", "reuse"))
-    require(purpose in ("pr", "manual", "compare", "mbx-upgrade", "protocol"), "purpose")
+    require(@PURPOSE@, "purpose")
     require(mode in ("auto", "retest", "rebuild", "clean", "cold"), "reuse")
     require(purpose != "mbx-upgrade" or p["pipeline"] == "mbx", "purpose.pipeline")
     require(mode not in ("auto","retest") or (p["pipeline"] == "standard" and purpose != "compare"), "reuse")
@@ -129,7 +129,7 @@ def verify_producer(plan, env, lookup):
     found=[]
     page=1
     while page<=10:
-        path="workflows/build.yml/runs?event=workflow_dispatch&branch=ci-test&per_page=100"
+        path="workflows/build.yml/runs?event=workflow_dispatch&branch=@BRANCH@&per_page=100"
         body=lookup(path+f"&page={page}")
         rows=body["workflow_runs"]
         found.extend(r for r in rows if r["actor"]["id"]==@APP_ID@ and r["display_title"].endswith(request))

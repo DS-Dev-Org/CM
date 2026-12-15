@@ -1,0 +1,59 @@
+  delivery:
+    if: fromJSON(inputs.plan).schema == 3 && fromJSON(inputs.plan).stages[0] == 'package'
+    runs-on: @RUNNER@
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: @SOURCE@
+          ref: ${{ fromJSON(inputs.plan).source.sha }}
+          path: cm
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /LICENSE-APACHE
+            /LICENSE-MIT
+            /LICENSE-MPL
+            /NOTICE
+      - name: 核验原始执行并交付当前提交
+        shell: bash
+        env:
+          CM_PLAN: ${{ inputs.plan }}
+          CM_READ_TOKEN: ${{ github.token }}
+          CM_WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          @PYTHON@ -I - <<'CM_DELIVERY'
+@GUARD@
+@DELIVERY@
+          import subprocess
+          fixed = json.loads(r'''@POLICY@''')
+          env = os.environ
+          require(env["GITHUB_ACTOR_ID"] == "@APP_ID@" and env["GITHUB_REPOSITORY"] == fixed["repository"]
+                  and env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_RUN_ATTEMPT"] == "1", "delivery")
+          plan = check(json.loads(env["CM_PLAN"], object_pairs_hook=unique), fixed, contract)
+          require(plan["worker"]["sha"] == env["CM_WORKFLOW_SHA"] == env["GITHUB_SHA"], "worker.sha")
+          require(subprocess.check_output(["git", "-C", "cm", "rev-parse", "HEAD"], text=True).strip()
+                  == plan["source"]["sha"], "checkout")
+          now = datetime.now(timezone.utc)
+          verify_reports(plan,query,@APP_ID@,now)
+          verified = Path("cm-verified")
+          verified.mkdir()
+          require(len(load_selected(plan,verified,now)) == 1, "host")
+          report = package(plan,Path("cm"),verified,Path("release"),int(env["GITHUB_RUN_ID"]),1)
+          Path("cache-report.json").write_text(json.dumps(report),encoding="utf-8")
+          CM_DELIVERY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-@PLATFORM@
+          path: release/cm-@PLATFORM@.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cache-report
+          path: cache-report.json
+          if-no-files-found: error
+          retention-days: 90

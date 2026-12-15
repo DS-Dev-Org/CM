@@ -12,7 +12,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from catalog import CM, timepoint
-from coordination import Ledger, empty, consumer
+from coordination import Ledger, empty, consumer, RETRY
 import execution
 import queries
 from proof import decode, exact
@@ -24,7 +24,9 @@ BASE = f"repos/{CM}/actions"
 
 
 def read(path, *, binary=False):
-    data = queries.read(path, lambda: subprocess.check_output(["gh", "api", path], stderr=subprocess.PIPE, timeout=60))
+    data = queries.read(
+        path, lambda: subprocess.check_output(["gh", "api", path], stderr=subprocess.PIPE, timeout=60)
+    )
     return data if binary else json.loads(data, object_pairs_hook=exact)
 
 
@@ -77,7 +79,8 @@ def snapshots(api):
         page += 1
     return sorted(
         (i for i in items.values() if i["workflow_run"]["head_branch"] == "main"),
-        key=lambda i: timepoint(i["created_at"]), reverse=True,
+        key=lambda i: timepoint(i["created_at"]),
+        reverse=True,
     )
 
 
@@ -156,6 +159,62 @@ def operation(db, msg, now):
                 db.unsubscribe(cid, now)
         return
     for update in msg["updates"]:
+        if command == "retry-accept":
+            cid = update["consumer"]
+            sub = db.consumers[cid]
+            failed = update["failure"]
+            before = update["request"]
+            require(
+                sub["active"]
+                and sub["caller"] == msg["caller"]
+                and failed["conclusion"] == "failure"
+                and failed["infrastructure"] in RETRY
+                and failed["attempt"] == 1
+                and type(failed["id"]) is int
+                and failed["id"] > 0,
+                "不允许重试验收",
+            )
+            after = digest([before, "retry", failed["id"]])
+            if sub["execution"] == after:
+                continue
+            require(sub["execution"] == before, "过时的重试请求")
+            if db.budget([cid], before):
+                choice = sub["choice"]
+                execution.begin(db.data, after, {k: choice["keys"][k] for k in choice["missing"]}, now)
+                sub.update(execution=after, retry_of=failed["id"])
+                db.data["audit"].append(
+                    dict(
+                        operation="retry-accept",
+                        at=now,
+                        consumer=cid,
+                        request=after,
+                        run=failed["id"],
+                        cause=failed["infrastructure"],
+                    )
+                )
+                db.data["revision"] += 1
+            continue
+        if command == "deliver":
+            sub = db.consumers[update["consumer"]]
+            entry = update["entry"]
+            plan = entry["plan"]
+            require(
+                sub["active"]
+                and sub["caller"] == msg["caller"] == plan["dispatch"]
+                and plan["source"]["sha"] == msg["caller"]["sha"]
+                and plan["purpose"] == "push"
+                and plan["worker"]["branch"] == "main"
+                and plan["scope"] == sub["scope"]
+                and plan["line"] == "main"
+                and plan["pipeline"] == "standard"
+                and plan["stages"] == ["package", "report"]
+                and entry["verified"]
+                and entry["package"]["id"] > 0,
+                "禁止跨批次登记正式包",
+            )
+            key = digest({k: v for k, v in plan.items() if k not in ("dispatch", "request")})
+            db.data.setdefault("packages", {})[key] = entry
+            continue
         if command == "expire":
             task = update["task"]
             plan = task["plan"]
@@ -220,12 +279,16 @@ def operation(db, msg, now):
             run = update["run"]
             require(
                 generation == p["generation"] == run["generation"]
-                and run["request"] == token and run["repository"] == p["plan"]["worker"]["repository"]
+                and run["request"] == token
+                and run["repository"] == p["plan"]["worker"]["repository"]
                 and (run["id"], run["attempt"]) == (p["run"], p["attempt"]),
                 "重复通知的运行或代次不同",
             )
             if command == "publish":
-                require(p["phase"] in ("published", "partial") and p["records"] == update["records"], "已发布记录矛盾")
+                require(
+                    p["phase"] in ("published", "partial") and p["records"] == update["records"],
+                    "已发布记录矛盾",
+                )
             elif command == "failure":
                 require(p["phase"] == "failed", "已发布运行不能改为失败")
             continue
@@ -255,6 +318,11 @@ def commit(state, msg, run, sha, now):
     require(expected == msg["ticket"] and msg["caller"]["sha"] == sha, "协调版本或请求摘要不同")
     ledger = Ledger(state)
     operation(ledger, msg, now)
+    # 已退订的批次仍保留请求、代次与审计信息。来源和选择已存在于原快照及对应的批次报告。
+    for sub in ledger.consumers.values():
+        if not sub["active"]:
+            sub.pop("available", None)
+            sub.pop("choice", None)
     ledger.validate()
     return dict(format=2, run=run, sha=sha, ticket=expected, state=ledger.data, digest=digest(ledger.data))
 
@@ -297,9 +365,14 @@ def exchange(api, caller, action, **fields):
         require(len(ids) == 1, "协调派发未确认，禁止重复登记")
         rid = ids[0]
     # 生产和正式构建并发时，排队可能长于协调作业本身。始终等待同一编号。
-    deadline = time.monotonic() + 20 * 60
+    # 49602888771 在两批正式构建重叠时花了 1514 秒才完成。给排队和实际执行分开计时。
+    deadline = time.monotonic() + 30 * 60
+    started = False
     while time.monotonic() < deadline:
         run = api(f"{BASE}/runs/{rid}")
+        if run["status"] == "in_progress" and not started:
+            started = True
+            deadline = time.monotonic() + 6 * 60
         if run["status"] == "completed":
             require(
                 run["conclusion"] == "success" and run["head_sha"] == caller["sha"], "登记未完成或主线前移"

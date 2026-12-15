@@ -71,6 +71,7 @@ impl Entry {
             "drift"
         };
         let version = match &self.actual {
+            Some(content) if content.contains("CM_DELIVERY") => "1+3",
             Some(content) if content.contains("fromJSON(inputs.plan).schema == 1") => "1",
             Some(content)
                 if content.contains("def contract(p):") && content.contains("CM_VERIFY") =>
@@ -85,7 +86,11 @@ impl Entry {
             self.repo,
             self.branch.name(),
             self.sha.as_deref().unwrap_or("-"),
-            self.branch.version(),
+            if self.expected.contains("CM_DELIVERY") {
+                "1+3".to_owned()
+            } else {
+                self.branch.version().to_string()
+            },
             Sha256::digest(&self.expected)
         )
     }
@@ -220,6 +225,14 @@ pub(in crate::ci) fn test_heads(
     kind: Kind,
     targets: &[String],
 ) -> Result<Vec<String>> {
+    heads(root, kind, targets, Branch::Test)
+}
+
+pub(super) fn production_heads(root: &Path, targets: &[String]) -> Result<Vec<String>> {
+    heads(root, Kind::Standard, targets, Branch::Production)
+}
+
+fn heads(root: &Path, kind: Kind, targets: &[String], branch: Branch) -> Result<Vec<String>> {
     let rows = snapshot(root, Some(kind))?;
     let org = owner(REPOSITORY)?;
     targets
@@ -228,12 +241,12 @@ pub(in crate::ci) fn test_heads(
             let repo = kind.worker(org, Platform::find(target)?);
             let row = rows
                 .iter()
-                .find(|r| r.repo == repo && r.branch == Branch::Test)
+                .find(|r| r.repo == repo && r.branch == branch)
                 .ok_or("没有目标构建库")?;
             if !row.current() {
                 return Err(row.summary().into());
             }
-            row.sha.clone().ok_or("未找到测试入口提交".into())
+            row.sha.clone().ok_or("未找到构建入口提交".into())
         })
         .collect()
 }

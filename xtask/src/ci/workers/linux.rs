@@ -55,7 +55,32 @@ mod tests {
                         assert!(!workflow.contains("CM_LINUX_PHASE"));
                         continue;
                     }
-                    let (build, native) = workflow.split_once("\n  native-smoke:\n").unwrap();
+                    let (original, shared) = if !test
+                        && let Some((original, shared)) = workflow.split_once("\n  verify:\n")
+                    {
+                        (original, Some(shared))
+                    } else {
+                        (workflow.as_str(), None)
+                    };
+                    if super::super::shared_entry(REPOSITORY, p, kind) && !test {
+                        let (verify, rest) = shared
+                            .expect("缺少普通推送验收")
+                            .split_once("\n  verify-native:\n")
+                            .unwrap();
+                        let (native, delivery) = rest.split_once("\n  delivery:\n").unwrap();
+                        assert!(verify.contains(&format!("container: {}", p.image.unwrap())));
+                        assert!(!verify.contains(" --stage smoke "));
+                        assert!(verify.contains("steps.handoff.outputs.artifact-id"));
+                        assert!(native.contains("needs: verify"));
+                        assert!(native.contains(&format!("runs-on: {}", p.runner)));
+                        assert!(!native.contains("container:"));
+                        assert!(!native.contains("GH_TOKEN"));
+                        assert!(native.contains("digest-mismatch: error"));
+                        assert_eq!(native.matches(" --stage smoke ").count(), 1);
+                        assert!(!delivery.contains(" --stage smoke "));
+                        assert!(!delivery.contains("cargo xtask"));
+                    }
+                    let (build, native) = original.split_once("\n  native-smoke:\n").unwrap();
                     assert!(build.contains(&format!("container: {}", p.image.unwrap())));
                     assert!(build.contains(" --stage test "));
                     assert!(!build.contains(" --stage smoke "));

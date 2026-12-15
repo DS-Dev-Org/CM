@@ -1,0 +1,199 @@
+"""普通推送交付只使用已核对的原始 Host 和执行范围。"""
+
+from copy import deepcopy
+from datetime import datetime, timezone, timedelta
+from hashlib import sha256
+from pathlib import Path
+import sys
+import tempfile
+import tarfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delivery
+import push
+import catalog
+from test_flow import batch
+from contract import contract
+from review import digest
+
+
+class Delivery(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        self.contents = b"non executable input"
+        plan = batch(2)["plans"][0]
+        plan.update(purpose="push", suites=["cli", "extensions", "model-io"])
+        plan["source"].update(
+            pr=None, sha=plan["dispatch"]["sha"], head_sha=None, base_ref=None, base_sha=None
+        )
+        plan["worker"]["branch"] = "main"
+        origin = dict(
+            repository=plan["worker"]["repository"],
+            worker=dict(plan["worker"], branch="ci-test"),
+            id=33,
+            run=40,
+            attempt=1,
+            digest="sha256:" + "1" * 64,
+            source=dict(plan["source"], sha="2" * 40),
+            name="host",
+            plan="d" * 64,
+            platform=plan["platform"],
+            pipeline="standard",
+            created=self.now.isoformat(),
+            expires=(self.now + timedelta(days=1)).isoformat(),
+        )
+        host = dict(
+            key="host",
+            origin=origin,
+            scope="c" * 64,
+            shareable=True,
+            compilation="3" * 64,
+            size=len(self.contents),
+            sha256=sha256(self.contents).hexdigest(),
+            fingerprint="d" * 64,
+        )
+        keys = {n: digest(n) for n in delivery.required(plan["platform"])}
+        hits = {
+            n: dict(
+                name=n,
+                key=k,
+                origin=dict(origin, id=34, run=41, name="test-report"),
+                complete=True,
+                status="passed",
+                fingerprint="4" * 64,
+                created=origin["created"],
+                expires=origin["expires"],
+            )
+            for n, k in keys.items()
+        }
+        self.entry = dict(
+            plan=plan, programs={"host": host}, verified=True, choice=dict(hits=hits, keys=keys, missing=[])
+        )
+        self.fixed = dict(source=catalog.CM, platform=plan["platform"], repository=origin["repository"])
+        self.seen = patch.object(push.execution, "verify_locations", return_value=set())
+        self.check = self.seen.start()
+        self.addCleanup(self.seen.stop)
+
+    def make(self):
+        return push.packet(self.entry, self.now, None)
+
+    def test_package_uses_only_bound_host_and_current_licenses(self):
+        plan = self.make()
+        self.assertEqual(plan["stages"], ["package", "report"])
+        self.assertEqual(list(plan["units"]), ["host"])
+        self.assertEqual(plan["source"]["sha"], "c" * 40)
+        self.assertEqual(plan["origins"][0]["source"], "2" * 40)
+        self.assertEqual(len(self.check.call_args.args[1]), 8)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "33").mkdir()
+            host = root / "33/host.bin"
+            host.write_bytes(self.contents)
+            for name in delivery.DOCUMENTS:
+                (root / name).write_text("from main", encoding="utf-8")
+            report = delivery.package(plan, root, root, root / "out", 42, 1)
+            self.assertEqual(report["compile_counts"], {"host": 0})
+            self.assertEqual(report["test_starts"], 0)
+            with tarfile.open(root / "out/cm-linux-x64.tar.gz") as archive:
+                self.assertEqual(archive.getnames(), ["./cm", *("./" + x for x in delivery.DOCUMENTS)])
+                self.assertEqual(archive.extractfile("./cm").read(), self.contents)
+                self.assertEqual(archive.extractfile("./NOTICE").read(), b"from main")
+            host.write_bytes(b"x" * len(self.contents))
+            with self.assertRaises(ValueError):
+                delivery.package(plan, root, root, root / "out2", 43, 1)
+            self.assertFalse((root / "out2").exists())
+
+    def test_missing_mandatory_package_is_not_a_cache_miss(self):
+        plan = self.make()
+        run = dict(id=42, run_attempt=1, conclusion="success")
+        job = dict(name="delivery", run_id=42, run_attempt=1, conclusion="success")
+
+        def api(path):
+            if path.endswith("/jobs"):
+                return dict(jobs=[job])
+            return dict(total_count=1, artifacts=[dict(name="cache-report")])
+
+        with patch.object(push, "matches", return_value=True):
+            with self.assertRaisesRegex(ValueError, "正式包或缓存报告缺失"):
+                push.verify_package(api, plan, run, self.now)
+
+    def test_no_foreign_or_incomplete_execution_can_be_shipped(self):
+        safe = deepcopy(self.entry)
+        for field, value in [
+            ("key", "a" * 64),
+            ("complete", False),
+            ("expires", self.now.isoformat()),
+            ("status", "failed"),
+        ]:
+            self.entry = deepcopy(safe)
+            self.entry["choice"]["hits"]["cli"][field] = value
+            with self.assertRaises(ValueError):
+                self.make()
+        self.entry = deepcopy(safe)
+        del self.entry["choice"]["hits"]["rust"]
+        with self.assertRaises(ValueError):
+            self.make()
+        self.entry = safe
+        self.check.return_value = {33}
+        with self.assertRaises(ValueError):
+            self.make()
+
+    def test_only_standard_main_is_eligible_and_input_is_closed(self):
+        p = self.make()
+        for change in [dict(purpose=k) for k in ("pr", "manual", "tag", "backfill", "warmup")] + [
+            dict(pipeline="mbx"),
+            dict(command="anything"),
+            dict(line="release/1"),
+            dict(reuse="cold"),
+            dict(worker=dict(p["worker"], branch="ci-test")),
+            dict(source=dict(p["source"], pr=9)),
+            dict(source=dict(p["source"], sha="7" * 40)),
+            dict(cache={"write": True}),
+            dict(evidence={}),
+        ]:
+            altered = dict(p, **change)
+            altered["request"] = delivery.identity({k: v for k, v in altered.items() if k != "request"})
+            with self.assertRaises(ValueError):
+                delivery.check(altered, self.fixed, contract)
+        self.assertEqual(delivery.check(p, self.fixed, contract), p)
+
+    def test_expiry_or_report_exchange_stops_worker(self):
+        plan = self.make()
+        old = plan["origins"][0]
+        info = dict(
+            id=41,
+            run_attempt=1,
+            status="completed",
+            conclusion="success",
+            actor=dict(id=17),
+            event="workflow_dispatch",
+            head_branch="ci-test",
+            path=plan["worker"]["path"],
+            head_sha=old["worker"],
+            repository=dict(full_name=self.fixed["repository"]),
+            head_repository=dict(full_name=self.fixed["repository"]),
+        )
+        item = dict(
+            id=34,
+            name="cm-test-report-41-1",
+            digest=old["digest"],
+            expired=False,
+            expires_at=(self.now + timedelta(days=1)).isoformat(),
+            workflow_run=dict(id=41, head_sha=old["worker"], head_branch="ci-test"),
+        )
+
+        def read(path):
+            return item if path.startswith("artifacts/") else info
+
+        delivery.verify_reports(plan, read, 17, self.now)
+        with self.assertRaises(ValueError):
+            delivery.verify_reports(plan, read, 17, self.now + timedelta(days=1))
+        item["digest"] = "sha256:" + "6" * 64
+        with self.assertRaises(ValueError):
+            delivery.verify_reports(plan, read, 17, self.now)
+
+
+if __name__ == "__main__":
+    unittest.main()
