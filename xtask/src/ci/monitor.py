@@ -9,6 +9,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from proof import date, verify_results
 import flow
+import queries
 from cost import summarize
 from contract import contract
 from review import binding, cancel_target, decision, infrastructure, matches, require, retry_allowed
@@ -26,8 +27,10 @@ def api(path, body=None, *, binary=False, status=False):
     token = env.pop("CM_STATUS_TOKEN", None)
     if status:
         env["GH_TOKEN"] = token
-    result = subprocess.run(command, env=env, capture_output=True, check=True, timeout=60,
-                            input=json.dumps(body).encode() if body is not None else None)
+    def send():
+        return subprocess.run(command, env=env, capture_output=True, check=True, timeout=60,
+                              input=json.dumps(body).encode() if body is not None else None)
+    result = send() if body is not None else queries.read(path, send)
     return result.stdout if binary else json.loads(result.stdout or b"{}")
 
 
