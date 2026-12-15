@@ -90,6 +90,9 @@ def verify_cli(cm, official, cm_version, upstream_version):
         actual_version = invoke(cm, codex_directory, "--version").strip()
         if actual_version != f"cm {upstream_version}-{cm_version}":
             raise AssertionError(f"unexpected CM version {actual_version!r}")
+        if actual_version.split(maxsplit=1)[0] != "cm":
+            raise AssertionError("unexpected CLI name")
+        print("M1-10 CLI assertion 1 passed", flush=True)
         if invoke(official, reference_directory, "--version").strip() != f"codex-cli {upstream_version}":
             raise AssertionError("official binary version differs from upstream.toml")
 
