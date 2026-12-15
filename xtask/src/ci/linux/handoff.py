@@ -53,6 +53,14 @@ def inventory(root, binding):
                 digest(path) == item["sha256"] == data["programs"][key]["sha256"], key)
         files.append(path)
     fixtures = root / "host-fixtures"
+    # 单独执行 CLI 且继承 Rust 时没有夹具，文件归档不会保留空目录。
+    carry = plan.get("carry")
+    if (not fixtures.exists() and not fixtures.is_symlink() and plan["schema"] == 3
+            and plan.get("role") == "accept" and plan.get("suites") == ["cli"]
+            and isinstance(carry, dict) and carry.get("fixture", False) is None
+            and type(carry.get("report")) is int and carry["report"] > 0
+            and data.get("test_source") == carry):
+        return files, programs
     require(fixtures.is_dir() and not fixtures.is_symlink(), "缺少 Host 夹具")
     for path in sorted(fixtures.rglob("*")):
         if path.is_dir() and not path.is_symlink():
