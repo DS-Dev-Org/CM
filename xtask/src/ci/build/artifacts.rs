@@ -35,8 +35,7 @@ impl Index {
         if plan["schema"] != 2 && plan["schema"] != 3 {
             return Ok(None);
         }
-        if plan["worker"]["branch"] != "ci-test"
-            || plan["cache"]["write"] != false
+        if !crate::ci::plan::candidate::read_only_entry(&plan)
             || plan["worker"]["repository"] != env::var("GITHUB_REPOSITORY")?
             || plan["worker"]["sha"] != env::var("GITHUB_SHA")?
         {

@@ -1,6 +1,7 @@
 """逐项选择最近的真实执行。未完成的意图也是屏障，不能越过它去查旧通过。"""
 
 from datetime import datetime, timezone
+import hashlib
 import subprocess
 import tempfile
 from pathlib import Path
@@ -77,7 +78,7 @@ def requests(task, programs):
                 version,
                 relevant,
                 plan["environment"],
-                plan["worker"]["sha256"],
+                task.get("execution_template", plan["worker"]["sha256"]),
                 plan["toolchain"],
             ]
         )
@@ -138,15 +139,88 @@ def decision(task, programs, history, now=None):
     # 通过记录可以独立有效，执行新的 Host 断言还需要上一次 Rust 产出的夹具。
     if "rust" in hits and any(k != "rust" and k != "cli" for k in missing):
         fixture = hits["rust"][0].get("fixture")
-        if not fixture or timepoint(fixture["expires"]) <= (now or datetime.now(timezone.utc)):
+        if (
+            not fixture
+            or fixture.get("worker") != task["plan"]["worker"]
+            or timepoint(fixture["expires"]) <= (now or datetime.now(timezone.utc))
+        ):
             del hits["rust"]
             missing["rust"] = 1
     return dict(keys=keys, hits={k: v[0] for k, v in hits.items()}, missing=sorted(missing))
 
 
-def verify_locations(api, records, now):
+def built_image(report, name):
+    value = report["build_inputs"][name]["inputs"]["env/ImageVersion"]
+    require(sha256(value), "缺少编译镜像摘要")
+    return value
+
+
+def tested_image(row):
+    value = row["inputs"]["environment"]["ImageVersion"]
+    require(isinstance(value, str) and value, "缺少执行镜像版本")
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def origin_image(api, record, run, items, now, reports):
+    """旧快照没有镜像字段。只从同一次受信任运行的原始报告补读。"""
+    from proof import artifact, decode
+
+    source = record["origin"]
+    if record.get("image"):
+        require(sha256(record["image"]), "镜像摘要不合法")
+        return record["image"]
+    rid = source["run"]
+    if rid not in reports:
+        item = artifact(items.values(), run, "test-report", now)
+        require(item["size_in_bytes"] <= 8 << 20, "原始报告过大")
+        raw = api(f"repos/{source['repository']}/actions/artifacts/{item['id']}/zip", binary=True)
+        data = decode(raw, item, "cache-report.json")
+        require(
+            (data["run_id"], data["attempt"], data["sha"], data["platform"], data["worker"], data["dispatch"])
+            == (
+                rid,
+                source["attempt"],
+                source["source"]["sha"],
+                source["platform"],
+                source["worker"],
+                source["dispatch"],
+            ),
+            "原始镜像记录身份不符",
+        )
+        reports[rid] = data
+    data = reports[rid]
+    if source["name"] == "test-report":
+        name = record["name"]
+        row = data["rust_tests"][0] if name == "rust" else data["suites"][name]
+        require(row["fingerprint"] == record["fingerprint"] == digest(row["inputs"]), "执行环境指纹不符")
+        return tested_image(row)
+    key = record["key"]
+    require(
+        all(record[k] == data["programs"][key][k] for k in ("fingerprint", "sha256", "size")),
+        "编译环境指纹不符",
+    )
+    return built_image(data, key)
+
+
+def image_changes(records, known):
+    """按工件实际创建时间选择最近的已验证镜像。时间相同且冲突时停止。"""
+    versions = {}
+    for record in records:
+        source = record["origin"]
+        image = record.get("image") or known.get(str(source["id"]))
+        require(sha256(image), "未核对生产镜像")
+        versions.setdefault(image, {})[source["id"]] = timepoint(source["created"])
+    latest = max(max(items.values()) for items in versions.values())
+    current = [version for version, items in versions.items() if latest in items.values()]
+    require(len(current) == 1, "生产镜像顺序不明确")
+    return current[0], sorted(
+        i for version, items in versions.items() if version != current[0] for i in items
+    )
+
+
+def verify_locations(api, records, now, *, images=None, expected_image=None):
     """先按原始运行和尝试号核对工件。未发现与到期表示失效，篡改立即终止。"""
-    checked = {}
+    checked, reports = {}, {}
     missing = set()
     for record in records:
         source = record["origin"]
@@ -185,6 +259,13 @@ def verify_locations(api, records, now):
         )
         if item["expired"] or now >= min(timepoint(source["expires"]), timepoint(item["expires_at"])):
             missing.add(source["id"])
+            continue
+        if images is not None:
+            image = origin_image(api, record, run, items, now, reports)
+            require(images.setdefault(str(source["id"]), image) == image, "同一工件的生产镜像不符")
+        if expected_image and source["name"] == "test-report":
+            if origin_image(api, record, run, items, now, reports) != expected_image:
+                missing.add(source["id"])
     return missing
 
 
@@ -222,6 +303,8 @@ def facts(plan, report, where, fixture, keys):
             environment=digest(row["inputs"]["environment"]),
             fixture=fixture if name == "rust" else None,
         )
+        if plan.get("platform", "").startswith("windows-"):
+            output[name]["image"] = tested_image(row)
     return output
 
 

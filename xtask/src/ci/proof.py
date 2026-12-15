@@ -29,7 +29,7 @@ def artifact(rows, run, kind, now):
     item = items[0]
     source = item["workflow_run"]
     require(source["id"] == run["id"] and source["head_sha"] == run["head_sha"]
-            and source["head_branch"] == "ci-test" and item["id"] > 0, "工件来源 " + key)
+            and source["head_branch"] == run["head_branch"] and item["id"] > 0, "工件来源 " + key)
     created = date(item["created_at"])
     days = 1 if kind == "native" else 7 if kind == "units" else 14 if kind.startswith(("rust-","mod-")) else 30
     require(not item["expired"] and created <= now < min(date(item["expires_at"]), created + timedelta(days=days)),
@@ -101,6 +101,8 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
         records = catalog.published(plan,run,report,outputs,dict(policy,publish=True))
         for record in records:
             record.update(shareable=policy["publish"], compilation=plan["units"][record["key"]])
+            if plan["platform"].startswith("windows-"):
+                record["image"] = execution.built_image(report, record["key"])
     else:
         choice=batch["choice"]
         require((plan["stages"],plan["suites"])==execution.stages(base,choice),"验收范围不符")

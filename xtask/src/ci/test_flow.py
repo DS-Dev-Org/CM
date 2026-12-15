@@ -153,6 +153,12 @@ class Flow(unittest.TestCase):
             self.assertEqual(self.events, ["reserve", "attach", "reserve"])
             self.assertTrue(flow.advance(None, a, first, 7, self.enqueue, self.collect))
             flow.withdraw(None, 7, a["dispatch"], a["dispatch"])
+            departed = self.ledger["consumers"][flow.consumer(a["plans"][0])]
+            self.assertNotIn("available", departed)
+            self.assertNotIn("choice", departed)
+            self.assertTrue(departed["requests"])
+            with self.assertRaisesRegex(ValueError, "订阅已撤销"):
+                flow.reserve(None, a)
 
             def find(api, wire, actor):
                 return dict(id=self.jobs.index(wire) + 1, attempt=1, url="link")
@@ -173,6 +179,45 @@ class Flow(unittest.TestCase):
                 [current["results"][0]["plan"]["source"]["pr"] for current in [first, second, recovered]],
                 [1, 2, 3],
             )
+
+    def test_mixed_runner_images_return_only_old_programs_to_preparation(self):
+        a, b = batch(1), batch(2)
+        for item in (a, b):
+            item["plans"][0]["platform"] = "windows-arm64"
+            item["plans"][0]["worker"]["repository"] = CM + "-build-windows-arm64"
+        b["manifest"]["units"]["mod-example"]["files"]["mod-example"] = "6" * 64
+        old, new = "a" * 64, "b" * 64
+
+        def collect(api, entry, actor, context):
+            self.collect(api, entry, actor, context)
+            for row in entry["productions"]:
+                row["image"] = old if entry["plan"]["source"]["pr"] == 1 else new
+                row["origin"]["created"] = (self.now + timedelta(seconds=row["origin"]["run"])).isoformat()
+                if row["image"] == new:
+                    row["sha256"] = "6" * 64
+
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            first = flow.reserve(None, a)
+            self.assertTrue(flow.advance(None, a, first, 7, self.enqueue, collect))
+            second = flow.reserve(None, b)
+            self.assertFalse(flow.advance(None, b, second, 7, self.enqueue, collect))
+            self.assertEqual(second["results"], [])
+            self.assertEqual(self.jobs[-1]["role"], "produce")
+            self.assertEqual(list(self.jobs[-1]["units"]), ["mod-example"])
+            self.assertEqual(second["fallback"][0]["reason"], "ImageVersion")
+            self.assertTrue(flow.advance(None, b, second, 7, self.enqueue, collect))
+            self.assertEqual([p["role"] for p in self.jobs[3:]], ["produce", "produce", "produce", "accept"])
+            self.assertEqual(
+                {k for p in self.jobs[4:6] for k in p["units"]}, {"host", "test-example-lib-example"}
+            )
+            self.assertEqual({r["run"] for r in self.jobs[-1]["origins"]}, {4, 5, 6})
+            self.assertFalse(second["results"][0]["choice"]["hits"])
+            records = list(second["results"][0]["programs"].values())
+            records[0]["image"] = old
+            for r in records:
+                r["origin"]["created"] = self.now.isoformat()
+            with self.assertRaisesRegex(ValueError, "顺序不明确"):
+                flow.execution.image_changes(records, {})
 
     def test_expired_artifact_is_rebuilt_but_a_forgery_stops(self):
         with patch.object(flow, "exchange", side_effect=self.exchange):
@@ -209,9 +254,11 @@ class Flow(unittest.TestCase):
         a = batch(1)
         with patch.object(flow, "exchange", side_effect=self.exchange):
             first = flow.reserve(None, a)
+
             def unavailable(*args):
                 self.assertEqual(len(self.jobs), 2)
                 raise TimeoutError()
+
             with self.assertRaises(TimeoutError):
                 flow.advance(None, a, first, 7, self.enqueue, unavailable)
             self.assertTrue(flow.advance(None, a, first, 7, self.enqueue, self.collect))
@@ -227,9 +274,13 @@ class Flow(unittest.TestCase):
     def test_latest_uses_write_time_across_pages_and_isolates_forked_history(self):
         base = self.now
         rows = [
-            dict(name="cm-coordination", id=n+1, expired=False,
-                 workflow_run=dict(id=n+1, head_branch="main"),
-                 created_at=(base-timedelta(seconds=n)).isoformat())
+            dict(
+                name="cm-coordination",
+                id=n + 1,
+                expired=False,
+                workflow_run=dict(id=n + 1, head_branch="main"),
+                created_at=(base - timedelta(seconds=n)).isoformat(),
+            )
             for n in reversed(range(101))
         ]
 
@@ -237,10 +288,10 @@ class Flow(unittest.TestCase):
             if "/runs/" in path:
                 return {"id": int(path.split("/")[-1])}
             page = int(path.split("=")[-1])
-            return dict(total_count=101, artifacts=rows[100*(page-1):100*page])
+            return dict(total_count=101, artifacts=rows[100 * (page - 1) : 100 * page])
 
         state = dict(revision=27)
-        row = dict(run=1, sha="a"*40, digest=digest(state), state=state)
+        row = dict(run=1, sha="a" * 40, digest=digest(state), state=state)
         with patch.object(reservation, "trusted", return_value=True), patch.object(
             reservation, "receipt", return_value=row
         ) as decoded:
@@ -266,23 +317,135 @@ class Flow(unittest.TestCase):
 
     def test_transient_read_after_dispatch_does_not_retry_posts_or_permissions(self):
         path = "repos/org/name/actions/runs/42"
+
         def error(code):
             return subprocess.CalledProcessError(1, ["gh"], stderr=f"gh: hidden (HTTP {code})".encode())
+
         with contextlib.redirect_stderr(io.StringIO()) as output:
-            with patch("subprocess.run", side_effect=[error(404),error(503),subprocess.CompletedProcess(
-                [],0,stdout=b'{"id":42}')]) as send, patch.object(queries.time,"sleep") as wait:
-                self.assertEqual(monitor.api(path),{"id":42})
-                self.assertEqual((send.call_count,wait.call_count),(3,2))
-            for code,body in ((401,None),(403,None),(503,{}),(404,{}),(422,None)):
-                with patch("subprocess.run",side_effect=error(code)) as send:
+            with patch(
+                "subprocess.run",
+                side_effect=[error(404), error(503), subprocess.CompletedProcess([], 0, stdout=b'{"id":42}')],
+            ) as send, patch.object(queries.time, "sleep") as wait:
+                self.assertEqual(monitor.api(path), {"id": 42})
+                self.assertEqual((send.call_count, wait.call_count), (3, 2))
+            for code, body in ((401, None), (403, None), (503, {}), (404, {}), (422, None)):
+                with patch("subprocess.run", side_effect=error(code)) as send:
                     with self.assertRaises(subprocess.CalledProcessError):
-                        monitor.api(path,body)
-                    self.assertEqual(send.call_count,1)
-            with patch("subprocess.run",side_effect=error(503)) as send, patch.object(queries.time,"sleep"):
+                        monitor.api(path, body)
+                    self.assertEqual(send.call_count, 1)
+            with patch("subprocess.run", side_effect=error(503)) as send, patch.object(queries.time, "sleep"):
                 with self.assertRaises(subprocess.CalledProcessError):
                     monitor.api(path)
-                self.assertEqual(send.call_count,5)
-        self.assertNotIn("hidden",output.getvalue())
+                self.assertEqual(send.call_count, 5)
+        self.assertNotIn("hidden", output.getvalue())
+
+    def test_ordinary_main_and_pull_requests_share_both_directions(self):
+        def ordinary(number):
+            b = batch(number)
+            p = b["plans"][0]
+            p["source"].update(sha=p["dispatch"]["sha"], pr=None, base_ref=None, base_sha=None, head_sha=None)
+            b["candidate"].update(ref="refs/heads/main")
+            b["manifest"]["sha"] = p["dispatch"]["sha"]
+            b["test_templates"] = {p["platform"]: p["worker"]["sha256"]}
+            p["worker"].update(branch="main", sha256="0" * 64)
+            p.update(purpose="push")
+            return b
+
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            for creator, consumer in ((batch(1), ordinary(2)), (ordinary(3), batch(4))):
+                self.ledger = empty()
+                self.jobs = []
+                original = flow.reserve(None, creator)
+                self.assertTrue(flow.advance(None, creator, original, 7, self.enqueue, self.collect))
+                following = flow.reserve(None, consumer)
+                self.assertTrue(flow.advance(None, consumer, following, 7, self.enqueue, self.collect))
+                self.assertEqual(len(self.jobs), 3)
+                result = following["results"][0]
+                self.assertTrue(result["inherited"])
+                self.assertFalse(result["attempts"])
+                self.assertEqual(
+                    result["programs"]["host"]["origin"]["worker"], creator["plans"][0]["worker"]
+                )
+                self.assertEqual(result["plan"]["worker"], consumer["plans"][0]["worker"])
+                self.assertEqual(len(result["choice"]["hits"]), 2)
+
+    def test_busy_queue_waits_for_original_run_without_reissuing(self):
+        sent = []
+        clock = [0]
+        caller = batch(1)["dispatch"]
+
+        def poll(path, body=None):
+            if body is not None:
+                sent.append(body["inputs"]["plan"])
+                return dict(workflow_run_id=49602888771)
+            if path.endswith("/artifacts"):
+                return dict(artifacts=[{}])
+            self.assertTrue(path.endswith("/49602888771"))
+            phase = "queued" if clock[0] < 1500 else "in_progress" if clock[0] < 1514 else "completed"
+            return dict(status=phase, conclusion="success", head_sha=caller["sha"])
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        def ack(*args):
+            return dict(ticket=reservation.unpack(sent[0])["ticket"], format=2)
+
+        with patch.object(reservation.time, "monotonic", side_effect=lambda: clock[0]), patch.object(
+            reservation.time, "sleep", side_effect=sleep
+        ), patch.object(reservation, "receipt", side_effect=ack):
+            reservation.exchange(poll, caller, "leave", control=caller)
+        self.assertEqual(len(sent), 1)
+        self.assertGreaterEqual(clock[0], 1514)
+
+    def test_acceptance_spends_remaining_infrastructure_budget_once(self):
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+
+            def failed(api, job, actor, context):
+                if job["plan"]["role"] == "produce":
+                    self.collect(api, job, actor, context)
+                else:
+                    job["attempts"][-1].update(conclusion="failure", infrastructure="network")
+                    job["verified"] = False
+
+            for spent in (False, True):
+                self.ledger = empty()
+                self.jobs = []
+                a = batch(1)
+                state = flow.reserve(None, a)
+                key = flow.consumer(a["plans"][0])
+                if spent:
+                    self.ledger["retries"][key] = "production"
+                self.assertEqual(flow.advance(None, a, state, 7, self.enqueue, failed), spent)
+                if not spent:
+                    self.assertTrue(flow.advance(None, a, state, 7, self.enqueue, failed))
+                result = state["results"][0]
+                self.assertFalse(result["verified"])
+                self.assertEqual(len(result["attempts"]), 1 if spent else 2)
+                self.assertEqual(
+                    [p["generation"] for p in self.jobs if p["role"] == "accept"], [1] if spent else [1, 2]
+                )
+                self.assertEqual(len(self.ledger["retries"]), 1)
+
+    def test_slow_remote_is_inspected_but_never_replaced_by_time(self):
+        for target, (period, threshold) in monitor.PROBES.items():
+            attempt = dict(id=44, attempt=1)
+            run = dict(id=44, run_attempt=1, status="in_progress")
+            observations = []
+
+            def jobs(path):
+                observations.append(path)
+                return dict(jobs=[dict(id=999, status="in_progress", run_id=44, run_attempt=1, steps=[])])
+
+            monitor.observe(jobs, "run", run, attempt, target, 10)
+            self.assertEqual(attempt["observation"]["next"], 10 + period)
+            monitor.observe(jobs, "run", run, attempt, target, 9 + threshold)
+            self.assertFalse(observations)
+            monitor.observe(jobs, "run", run, attempt, target, 10 + threshold)
+            self.assertEqual(observations, ["run/attempts/1/jobs"])
+            self.assertEqual(attempt["observation"]["inspections"], 1)
+            self.assertNotIn("conclusion", attempt)
+            with self.assertRaises(ValueError):
+                monitor.observe(jobs, "run", dict(run, run_attempt=2), attempt, target, 12 + threshold)
 
     def test_mismatched_ledger_is_rejected(self):
         request = dict(caller=batch(1)["dispatch"], action="leave", control=batch(1)["dispatch"])

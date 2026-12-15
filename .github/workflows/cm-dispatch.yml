@@ -45,6 +45,10 @@ jobs:
         run: |
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           names="$(cargo xtask ci worker-names "$KIND")"
+          if [[ "$KIND" == standard && "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && -z "$CM_CI_TRIGGER" ]]; then
+            names="CM,$names"
+            echo 'shared=true' >> "$GITHUB_OUTPUT"
+          fi
           echo "names=$names" >> "$GITHUB_OUTPUT"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: dispatch-token
@@ -72,7 +76,8 @@ jobs:
           private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.repositories.outputs.names }}
-          permission-actions: read
+          permission-actions: ${{ steps.repositories.outputs.shared == 'true' && 'write' || 'read' }}
+          permission-contents: read
       - name: 继续等待
         if: steps.wait.outputs.pending == 'true'
         env:
@@ -87,7 +92,9 @@ jobs:
         if: ${{ !cancelled() && steps.dispatch-token.outcome == 'success' }}
         with:
           name: cm-cache-${{ inputs.kind }}
-          path: target/ci-cache-results.json
+          path: |
+            target/ci-cache-results.json
+            target/ci-main-results.json
           if-no-files-found: error
           retention-days: 90
           overwrite: true

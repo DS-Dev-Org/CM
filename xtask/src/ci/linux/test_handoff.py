@@ -68,6 +68,37 @@ def check():
         assert (copy.parent / "cm-verified/sources.json").read_bytes() == history.read_bytes()
 
 
+def cli_only():
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp) / "producer/cm"
+        carry = dict(report=89, fingerprint="a"*64, fixture=None)
+        plan = dict(schema=3, role="accept", suites=["cli"], carry=carry,
+                    source=dict(sha="b"*40), platform="linux-x64")
+        binding = dict(attempt=1, run=47, plan=plan)
+        fixture(work, binding)
+        report = work / "target/cache-report.json"
+        data = json.loads(report.read_bytes())
+        data["test_source"] = carry
+        report.write_text(json.dumps(data), encoding="utf-8")
+        (work / "target/host-fixtures/example.cmod").unlink()
+        prepare(work, binding)
+        copy = Path(tmp) / "consumer/cm"
+        shutil.copytree(work / "target/ci-native", copy / "target")
+        assert not (copy / "target/host-fixtures").exists()
+        restore(copy, binding)
+        for invalid in (dict(suites=["cli", "extensions"]), dict(suites=["model-io"]),
+                        dict(carry=None), dict(carry=dict(carry, report=90)),
+                        dict(carry=dict(carry, fixture={"id": 1})), dict(role="produce")):
+            value = dict(binding, plan=dict(plan, **invalid))
+            (copy / "target/binding.json").write_text(json.dumps(value), encoding="utf-8")
+            try:
+                restore(copy, value)
+            except ValueError as err:
+                assert "夹具" in str(err)
+            else:
+                raise AssertionError("错误接受了缺少夹具的输入")
+
+
 def probe(work, binding):
     restore(work, binding)
     machine = {"linux-x64": "x86_64", "linux-arm64": "aarch64"}[binding["plan"]["platform"]]
@@ -100,6 +131,7 @@ else:
 
 if __name__ == "__main__":
     check()
+    cli_only()
     if sys.argv[1:] == ["prepare"]:
         binding = identity(os.environ)
         fixture(Path.cwd(), binding)

@@ -194,11 +194,12 @@ pub(super) fn test_stages_complete(plan: &Value, report: &Value) -> bool {
         return false;
     };
     matches!(plan["schema"].as_u64(), Some(2 | 3))
-        && plan["worker"]["branch"] == "ci-test"
-        && matches!(
-            plan["purpose"].as_str(),
-            Some("pr" | "manual" | "compare" | "mbx-upgrade")
-        )
+        && ((plan["worker"]["branch"] == "ci-test"
+            && matches!(
+                plan["purpose"].as_str(),
+                Some("pr" | "manual" | "compare" | "mbx-upgrade")
+            ))
+            || (plan["purpose"] == "push" && super::plan::candidate::read_only_entry(plan)))
         && plan["source"]["sha"] == report["sha"]
         && plan["platform"] == report["platform"]
         && plan["worker"] == report["worker"]
@@ -316,7 +317,15 @@ pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
                         }
                     }
                     if success {
-                        passed &= build["steps"]["compile"]["status"] == "passed"
+                        passed &= (build["steps"]["compile"]["status"] == "passed"
+                            || (state.trigger == "push"
+                                && state.reference == "main"
+                                && state.pipeline == "sccache"
+                                && build["steps"]["compile"]["status"] == "inherited"
+                                && build["compile_counts"]["host"] == 0
+                                && build["test_starts"] == 0
+                                && build["evidence"].is_object()
+                                && build["request"].is_string()))
                             && (state.trigger == "warmup"
                                 || state.pipeline == "mbx"
                                 || build["steps"]["package"]["status"] == "passed");

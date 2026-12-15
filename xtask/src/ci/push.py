@@ -1,0 +1,272 @@
+"""默认分支按原始证据补验。只有每个必需范围已通过后，才允许请求正式包。"""
+
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delivery
+import execution
+import flow
+import monitor
+from contract import contract, split_plan
+from proof import date, decode
+from reservation import ACTOR
+from review import matches, require, digest
+
+STATE = Path("target/ci-main-results.json")
+
+
+def packet(result, now, api):
+    base = result["plan"]
+    worker = base["worker"]
+    require(
+        result["verified"]
+        and worker["branch"] == "main"
+        and base["purpose"] == "push"
+        and base["source"]["sha"] == base["dispatch"]["sha"],
+        "当前 main 尚未验收",
+    )
+    choice = result["choice"]
+    hits, fresh = choice["hits"], result.get("proofs", {})
+    evidence = {**hits, **fresh}
+    require(
+        set(fresh) == set(choice["missing"])
+        and not set(hits).intersection(fresh)
+        and set(evidence) == delivery.required(base["platform"]) == set(choice["keys"]),
+        "缺少正式验收范围",
+    )
+    host = result["programs"]["host"]
+    require(
+        host["shareable"]
+        and host["origin"]["repository"] == worker["repository"]
+        and host["origin"]["platform"] == base["platform"]
+        and host["origin"]["pipeline"] == "standard",
+        "不能交付其他范围的 Host",
+    )
+    receipts = {}
+    for name, row in evidence.items():
+        origin = row["origin"]
+        require(
+            row["name"] == name
+            and row["complete"]
+            and row["status"] == "passed"
+            and row["key"] == choice["keys"][name]
+            and origin["repository"] == worker["repository"]
+            and origin["platform"] == base["platform"]
+            and origin["pipeline"] == "standard"
+            and date(row["created"]) <= now < date(row["expires"]),
+            "验收记录与当前选择不符",
+        )
+        receipts[name] = {k: origin[k] for k in ("run", "attempt", "id", "digest")}
+        receipts[name].update(key=row["key"], fingerprint=row["fingerprint"], expires=row["expires"])
+    require(not execution.verify_locations(api, [host, *evidence.values()], now), "正式包依赖已失效")
+    envelope = split_plan(
+        dict(base, stages=["setup", "compile", "test", "report"], suites=[]),
+        "accept",
+        "0" * 64,
+        1,
+        host["scope"],
+        {"host": host["compilation"]},
+        [host],
+    )
+    envelope.update(stages=["package", "report"], evidence=receipts)
+    del envelope["request"]
+    envelope["request"] = delivery.identity(envelope)
+    return delivery.check(
+        envelope,
+        dict(source=monitor.CM, platform=base["platform"], repository=worker["repository"]),
+        contract,
+    )
+
+
+def verify_package(api, plan, run, now):
+    require(
+        matches(plan, run, ACTOR) and run["run_attempt"] == 1 and run["conclusion"] == "success",
+        "交付任务身份不符",
+    )
+    repo = plan["worker"]["repository"]
+    path = f"repos/{repo}/actions/runs/{run['id']}"
+    jobs = api(path + "/attempts/1/jobs")["jobs"]
+    actual = [j for j in jobs if j["conclusion"] != "skipped"]
+    require(
+        len(actual) == 1
+        and actual[0]["name"] == "delivery"
+        and actual[0]["conclusion"] == "success"
+        and actual[0]["run_id"] == run["id"]
+        and actual[0]["run_attempt"] == 1,
+        "交付运行包含其他任务",
+    )
+    listing = api(path + "/artifacts?per_page=100")
+    require(listing["total_count"] == len(listing["artifacts"]) == 2, "正式包或缓存报告缺失")
+    files = {a["name"]: a for a in listing["artifacts"]}
+    item = files["cm-" + plan["platform"]]
+    report = files["cache-report"]
+    for entry in [item, report]:
+        binding = entry["workflow_run"]
+        require(
+            binding["id"] == run["id"]
+            and binding["head_sha"] == run["head_sha"]
+            and binding["head_branch"] == "main"
+            and not entry["expired"]
+            and now < date(entry["expires_at"])
+            and entry["size_in_bytes"] > 0,
+            "交付工件身份不符",
+        )
+    require(date(item["created_at"]) <= now < date(item["created_at"]) + timedelta(days=14), "正式包过期")
+    data = decode(
+        api(f"repos/{repo}/actions/artifacts/{report['id']}/zip", binary=True), report, "cache-report.json"
+    )
+    require(
+        data["request"] == plan["request"]
+        and data["run_id"] == run["id"]
+        and data["attempt"] == 1
+        and data["sha"] == plan["source"]["sha"]
+        and data["worker"] == plan["worker"]
+        and data["evidence"] == plan["evidence"]
+        and data["steps"]["package"]["status"] == "passed"
+        and data["host_sha256"] == plan["origins"][0]["programs"]["host"]["sha256"]
+        and data["compile_counts"] == {"host": 0}
+        and data["test_starts"] == 0,
+        "交付内容不匹配",
+    )
+    expiry = min(date(item["expires_at"]), date(item["created_at"]) + timedelta(days=14))
+    return dict(
+        id=item["id"], digest=item["digest"], sha256=data["package_sha256"], expires=expiry.isoformat()
+    )
+
+
+def save(state):
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(STATE)
+
+
+def existing(api, work, plan, now):
+    key = digest({k: v for k, v in plan.items() if k not in ("dispatch", "request")})
+    prior = work["pending"].get("packages", {}).get(key)
+    if not prior or now >= date(prior["package"]["expires"]):
+        return None
+    old = prior["plan"]
+    require(
+        key == digest({k: v for k, v in old.items() if k not in ("dispatch", "request")})
+        and old["source"]["sha"] == old["dispatch"]["sha"]
+        and prior["verified"]
+        and prior["repository"] == plan["worker"]["repository"],
+        "正式包索引冲突",
+    )
+    path = f"repos/{prior['repository']}/actions/runs/{prior['id']}"
+    run = api(path)
+    require(run["id"] == prior["id"] and matches(old, run, ACTOR), "正式包原始运行不符")
+    listing = api(path + "/artifacts?per_page=100")
+    require(listing["total_count"] == len(listing["artifacts"]), "正式包缺页")
+    if not any(a["id"] == prior["package"]["id"] and not a["expired"] for a in listing["artifacts"]):
+        return None
+    require(verify_package(api, old, run, now) == prior["package"], "正式包被替换")
+    return dict(prior, reused=True)
+
+
+def advance(api, batch, state, now):
+    work = state["flow"]
+    ready = flow.advance(api, batch, work, ACTOR, monitor.enqueue, monitor.collect)
+    for row in work["results"]:
+        if "verified" not in row:
+            continue
+        platform = row["plan"]["platform"]
+        deliveries = state["deliveries"]
+        if not row["verified"]:
+            deliveries[platform] = dict(verified=False)
+            continue
+        if platform not in deliveries:
+            plan = packet(row, now, api)
+            previous = existing(api, work, plan, now)
+            if previous is not None:
+                deliveries[platform] = previous
+                continue
+            details = flow.start(api, plan, ACTOR, monitor.enqueue, True)
+            require(details, "正式包派发未确认，禁止重复提交")
+            deliveries[platform] = dict(**details, plan=plan, repository=plan["worker"]["repository"])
+            save(state)
+        current = deliveries[platform]
+        if "verified" in current:
+            continue
+        run = api(f"repos/{current['repository']}/actions/runs/{current['id']}")
+        require(run["id"] == current["id"] and matches(current["plan"], run, ACTOR), "交付运行已变化")
+        if run["status"] == "completed":
+            if run["conclusion"] == "success":
+                current["package"] = verify_package(api, current["plan"], run, datetime.now(timezone.utc))
+                current["verified"] = True
+                flow.update(
+                    api, batch, work, "deliver", [dict(consumer=flow.consumer(row["plan"]), entry=current)]
+                )
+            else:
+                current.update(verified=False, conclusion=run["conclusion"])
+    return (
+        ready
+        and len(state["deliveries"]) == len(batch["plans"])
+        and all("verified" in d for d in state["deliveries"].values())
+    )
+
+
+def main(batch):
+    require(
+        batch["candidate"]["ref"] == "refs/heads/main"
+        and batch["plans"]
+        and all(
+            p["purpose"] == "push"
+            and p["source"] == batch["candidate"]["source"]
+            and p["dispatch"] == batch["dispatch"]
+            for p in batch["plans"]
+        ),
+        "推送计划无效",
+    )
+    control = batch["dispatch"]
+    deadline = time.monotonic() + 42 * 60
+    if STATE.is_file():
+        state = json.loads(STATE.read_bytes())
+        require(state["identity"] == digest(batch) and state["pending"], "拒绝恢复无关或已完成的推送")
+    else:
+        state = dict(
+            identity=digest(batch),
+            dispatch=control,
+            flow=flow.reserve(monitor.api, batch),
+            pending=True,
+            deliveries={},
+        )
+        save(state)
+    try:
+        while True:
+            state["pending"] = not advance(monitor.api, batch, state, datetime.now(timezone.utc))
+            save(state)
+            if not state["pending"] or time.monotonic() >= deadline:
+                break
+            time.sleep(25)
+    except Exception:
+        flow.withdraw(monitor.api, ACTOR, control, control)
+        raise
+    if state["pending"]:
+        return
+    flow.withdraw(monitor.api, ACTOR, control, control)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+        print("### CM main · " + control["sha"], file=out)
+        for item in state["flow"]["results"]:
+            name = item["plan"]["platform"]
+            shipment = state["deliveries"][name]
+            print(f"* {name} · 交付 {shipment.get('url','无')} · 通过 {shipment['verified']}", file=out)
+            for label, records in [
+                ("实跑", item.get("proofs", {})),
+                ("继承", item.get("choice", {}).get("hits", {})),
+            ]:
+                for scope, record in records.items():
+                    src = record["origin"]
+                    print(
+                        f"  * {label} {scope} · {src['repository']} {src['run']}/{src['attempt']} {src['digest']}",
+                        file=out,
+                    )
+
+
+if __name__ == "__main__":
+    main(json.load(sys.stdin))

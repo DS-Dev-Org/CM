@@ -112,8 +112,7 @@ fn authorized_stages(
                     .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                 && plan["generation"].as_u64().is_some_and(|n| n > 0)
                 && plan["source"]["sha"] == sha
-                && plan["cache"]["write"] == false
-                && plan["worker"]["branch"] == "ci-test"
+                && super::plan::candidate::read_only_entry(plan)
                 && plan["pipeline"]
                     == if mode == Cache::Mbx {
                         "mbx"
@@ -123,8 +122,7 @@ fn authorized_stages(
         }
         Some(2) => {
             plan["source"]["sha"] == sha
-                && plan["cache"]["write"] == false
-                && plan["worker"]["branch"] == "ci-test"
+                && super::plan::candidate::read_only_entry(plan)
                 && plan["pipeline"]
                     == if mode == Cache::Mbx {
                         "mbx"
@@ -280,7 +278,9 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         && let Ok(repository) = env::var("GITHUB_REPOSITORY")
         && repository.contains("/CM-build-")
     {
-        let branch = if matches!(plan["schema"].as_u64(), Some(2 | 3)) {
+        let branch = if matches!(plan["schema"].as_u64(), Some(2 | 3))
+            && plan["worker"]["branch"] == "ci-test"
+        {
             "refs/heads/ci-test"
         } else {
             "refs/heads/main"

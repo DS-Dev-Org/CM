@@ -234,6 +234,7 @@ mod tests {
             "test_catalog.py",
             "test_coordination.py",
             "test_flow.py",
+            "test_delivery.py",
             "test_execution.py",
         ] {
             capture(command(root, python).args(["-I", "-B", &format!("xtask/src/ci/{script}")]))
