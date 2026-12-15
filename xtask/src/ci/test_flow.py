@@ -1,4 +1,5 @@
 """回放申请、派发、发布、断点恢复和收尾，不需要外部令牌。"""
+# M1-10 临时验证 A。两个候选使用相同的编译和验收输入。
 
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
