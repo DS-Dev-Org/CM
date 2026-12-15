@@ -698,9 +698,11 @@ mod tests {
     #[cfg(not(windows))]
     use std::os::unix::fs::DirBuilderExt;
 
-    fn root() -> PathBuf {
+    fn root() -> (cm_test_support::TempHome, PathBuf) {
         crate::host::bind_fixture();
-        let path = std::env::temp_dir().join(temporary("cm-profile-test"));
+        // Windows 在创建 home 后刷新父目录，整个用例期间由该用例持有父目录。
+        let parent = cm_test_support::TempHome::new().unwrap();
+        let path = parent.path().join("profile");
         #[cfg(windows)]
         Directory::create_home(&path).unwrap();
         #[cfg(not(windows))]
@@ -708,7 +710,7 @@ mod tests {
             .mode(0o700)
             .create(&path)
             .unwrap();
-        path
+        (parent, path)
     }
 
     fn host() -> ManagedHost {
@@ -722,7 +724,7 @@ mod tests {
 
     #[test]
     fn nonempty_unmarked_home_and_concurrent_writer_are_rejected() {
-        let home = root();
+        let (_home_parent, home) = root();
         std::fs::write(home.join("official-state"), b"preserve").unwrap();
         assert!(Transaction::begin(&home, host()).is_err());
         assert_eq!(
@@ -744,7 +746,7 @@ mod tests {
             Checkpoint::BeforeDescriptorRename,
             Checkpoint::DescriptorRenamed,
         ] {
-            let home = root();
+            let (_home_parent, home) = root();
             let mut transaction = Transaction::begin(&home, host()).unwrap();
             let old = b"old descriptor bytes";
             transaction.root.create_file("current", old).unwrap();
@@ -778,7 +780,7 @@ mod tests {
     #[test]
     fn swapped_profile_inputs_never_commit() {
         for name in ["current", ".cm-owner", ".cm-write.lock"] {
-            let home = root();
+            let (_home_parent, home) = root();
             let mut transaction = Transaction::begin(&home, host()).unwrap();
             let old = b"old descriptor bytes";
             transaction.root.create_file("current", old).unwrap();
@@ -815,8 +817,8 @@ mod tests {
     fn distribution_sidecar_and_verifier_pins_are_revalidated_before_commit() {
         for name in ["receipt.json", "proof.jsonl", "gh"] {
             for change in ["replace", "edit", "remove"] {
-                let home = root();
-                let source = root();
+                let (_home_parent, home) = root();
+                let (_source_parent, source) = root();
                 let mut transaction = Transaction::begin(&home, host()).unwrap();
                 let old = b"accepted profile";
                 transaction.root.create_file("current", old).unwrap();
@@ -846,7 +848,7 @@ mod tests {
 
     #[test]
     fn cas_publication_never_replaces_existing_content() {
-        let home = root();
+        let (_home_parent, home) = root();
         let directory = Directory::open(&home).unwrap();
         directory.create_file("old", b"old").unwrap();
         directory.create_file("new", b"new").unwrap();
@@ -859,8 +861,8 @@ mod tests {
 
     #[test]
     fn upgrade_commit_revalidates_source_at_publication() {
-        let home = root();
-        let source = root();
+        let (_home_parent, home) = root();
+        let (_source_parent, source) = root();
         let path = source.join("source-input");
         std::fs::write(&path, b"pinned source").unwrap();
         let pin = loader::read_input(&path, LIMIT).unwrap().1;

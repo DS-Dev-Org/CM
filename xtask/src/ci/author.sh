@@ -12,7 +12,16 @@ rustc --version
 cargo install --locked --debug --path /src/crates/cargo-cm
 cargo cm new hello
 cd hello
+if command -v cargo-nextest; then exit 1; fi
+cp src/lib.rs original.rs
+sed -i '/let host = MockHost::new();/a\        std::fs::write("mock-ran", "yes").unwrap();' src/lib.rs
 cargo cm test
+test -s mock-ran
+rm mock-ran
+sed -i 's/hello, cm/wrong/' src/lib.rs
+if cargo cm test; then exit 1; fi
+test -s mock-ran
+mv original.rs src/lib.rs
 cargo cm pack
 sha256sum hello-0.1.0-linux-x64.cmod
 cp /host/cm "$CARGO_HOME/bin/cm"

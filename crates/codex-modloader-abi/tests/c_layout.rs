@@ -7,7 +7,6 @@
 
 use codex_modloader_abi::layout::{ENUMS, STRUCTS};
 use std::fmt::Write as _;
-use std::path::Path;
 use std::process::{Command, Output};
 
 fn succeeded(output: Output) -> String {
@@ -50,7 +49,7 @@ fn c_header_matches_each_rust_field() {
     std::fs::write(path.join("layout-checks.inc"), checks).unwrap();
     std::fs::write(path.join("layout.c"), include_bytes!("layout.c")).unwrap();
     let binary = path.join(format!("layout{}", std::env::consts::EXE_SUFFIX));
-    let include = Path::new(env!("CARGO_MANIFEST_DIR")).join("include");
+    let include = std::env::current_dir().unwrap().join("include");
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let version = succeeded(Command::new(rustc).arg("-vV").output().unwrap());
     let target = version

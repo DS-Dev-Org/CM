@@ -7,18 +7,13 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{
-    Cache, Platform, Result, TEST_MODS, command, compile_host, compile_mod, host_binary,
-    run_command, windows_temp,
-};
+use super::{Cache, Platform, Result, TEST_MODS, compile_host, compile_mod, host_binary, nextest};
 use crate::ci::fingerprint::{self, Fingerprint, Unit, hash_file};
 
 pub(super) const MANIFEST: &str = "target/ci-programs.json";
@@ -31,12 +26,14 @@ pub(in crate::ci) struct Program {
     pub sha256: String,
     pub size: u64,
     pub restored: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nextest: Option<Value>,
 }
 
 pub(in crate::ci) type Programs = BTreeMap<String, Program>;
 
 impl Program {
-    fn record(root: &Path, fp: Fingerprint, path: &Path) -> Result<Self> {
+    pub(super) fn record(root: &Path, fp: Fingerprint, path: &Path) -> Result<Self> {
         let meta = path.symlink_metadata()?;
         if !meta.is_file() || meta.len() == 0 {
             return Err("编译没有生成常规程序文件".into());
@@ -46,13 +43,17 @@ impl Program {
             .to_str()
             .ok_or("程序路径不是 UTF-8")?
             .replace('\\', "/");
-        let item = Self {
+        let mut item = Self {
             fingerprint: fp,
             file,
             sha256: hash_file(path)?,
             size: meta.len(),
             restored: None,
+            nextest: None,
         };
+        if matches!(item.fingerprint.unit, Unit::Test { .. }) {
+            item.nextest = Some(nextest::descriptor(root, &item)?);
+        }
         item.path(root)?;
         Ok(item)
     }
@@ -68,7 +69,10 @@ impl Program {
                     )
             }
             Unit::Mod { .. } => file.starts_with("target/cm-test-mods/debug"),
-            Unit::Test { .. } => file.starts_with("target/ci-workspace/debug/deps"),
+            Unit::Test { target, .. } => nextest::valid_path(target, &self.file),
+            Unit::AuthorCli => {
+                self.file == format!("target/ci-workspace/{}", nextest::author_binary())
+            }
         };
         if !valid
             || self.file.contains(['\\', ':'])
@@ -91,78 +95,6 @@ impl Program {
         }
         Ok(path)
     }
-}
-
-fn tests(
-    root: &Path,
-    platform: &Platform,
-    mode: Cache,
-    selected: &[&Fingerprint],
-) -> Result<BTreeMap<String, PathBuf>> {
-    let mut cmd = mode.cargo(root, platform, root);
-    cmd.args([
-        "test",
-        "--locked",
-        "--no-run",
-        "--message-format=json-render-diagnostics",
-    ])
-    .env("CARGO_TARGET_DIR", root.join("target/ci-workspace"))
-    .stdout(Stdio::piped());
-    if selected.len() == 1 {
-        let Unit::Test {
-            package,
-            target,
-            kind_name,
-        } = &selected[0].unit
-        else {
-            return Err("缺少工作区测试目标".into());
-        };
-        cmd.args(["-p", package]);
-        match kind_name.as_str() {
-            "test" => cmd.args(["--test", target]),
-            "bin" => cmd.args(["--bin", target]),
-            "lib" | "proc-macro" => cmd.arg("--lib"),
-            _ => return Err(format!("不支持的测试目标 {kind_name}").into()),
-        };
-    } else {
-        cmd.arg("--workspace");
-    }
-    let mut child = cmd.spawn()?;
-    let out = child.stdout.take().ok_or("Cargo 测试程序清单不可用")?;
-    let mut results = BTreeMap::new();
-    for line in BufReader::new(out).lines() {
-        let line = line?;
-        let Ok(row) = serde_json::from_str::<Value>(&line) else {
-            eprintln!("{line}");
-            continue;
-        };
-        if row["reason"] != "compiler-artifact" || row["profile"]["test"] != true {
-            continue;
-        }
-        let (Some(path), Some(manifest)) =
-            (row["executable"].as_str(), row["manifest_path"].as_str())
-        else {
-            continue;
-        };
-        for input in selected {
-            let Unit::Test {
-                target, kind_name, ..
-            } = &input.unit
-            else {
-                continue;
-            };
-            if row["target"]["name"] == *target
-                && row["target"]["kind"][0] == *kind_name
-                && Path::new(manifest).ends_with(Path::new(&input.dir).join("Cargo.toml"))
-            {
-                results.insert(input.unit.key(), PathBuf::from(path));
-            }
-        }
-    }
-    if !child.wait()?.success() {
-        return Err("工作区测试程序编译失败".into());
-    }
-    Ok(results)
 }
 
 fn record(root: &Path, programs: &Programs) -> Result {
@@ -210,6 +142,8 @@ pub(super) fn assemble(
             .iter()
             .any(|u| u.unit.key() == *key && u.unknown.is_empty() && *u == p.fingerprint)
     });
+    nextest::filter(root, &mut programs, report)?;
+    let cargo = nextest::cargo_metadata(root)?;
     report["programs"] = json!({});
     for (key, program) in &programs {
         program.verify(root)?;
@@ -252,6 +186,9 @@ pub(super) fn assemble(
                 );
                 root.join(TEST_MODS).join("debug").join(filename)
             }
+            Unit::AuthorCli => root
+                .join("target/ci-workspace")
+                .join(nextest::author_binary()),
             Unit::Test { .. } => {
                 if test_files.is_empty() {
                     let inputs = if test_targets.len() == all_tests {
@@ -259,7 +196,7 @@ pub(super) fn assemble(
                     } else {
                         std::slice::from_ref(&fp)
                     };
-                    test_files = tests(root, platform, mode, inputs)?;
+                    test_files = nextest::compile(root, platform, mode, &cargo, inputs)?;
                 }
                 test_files
                     .remove(&key)
@@ -288,10 +225,17 @@ pub(super) fn assemble(
     }
     report["compile_counts"] = json!(compiled);
     report["manifest_sha256"] = json!(hash_file(&root.join(MANIFEST))?);
-    if programs.len() != units.len() {
+    if programs.len() != units.len()
+        || !test_files.is_empty()
+        || units.iter().any(|fp| {
+            programs
+                .get(&fp.unit.key())
+                .is_none_or(|p| p.fingerprint != *fp)
+        })
+    {
         return Err("编译单元不完整".into());
     }
-    Ok(())
+    nextest::compose(root, platform, &cargo, &programs, report)
 }
 
 pub(super) fn load(root: &Path) -> Result<Programs> {
@@ -317,33 +261,18 @@ pub(super) fn load(root: &Path) -> Result<Programs> {
     Ok(items)
 }
 
-pub(super) fn run(root: &Path, platform: &Platform) -> Result {
+pub(super) fn run(root: &Path, platform: &Platform, report: &mut Value) -> Result {
     let programs = load(root)?;
-    let scratch = windows_temp(root, platform)?;
-    for item in programs.values() {
-        if !matches!(item.fingerprint.unit, Unit::Test { .. }) {
-            continue;
-        }
-        let dir = root.join(&item.fingerprint.dir);
-        if !dir.canonicalize()?.starts_with(root.canonicalize()?) {
-            return Err("测试目录越界".into());
-        }
-        let mut cmd = command(&dir, item.path(root)?);
-        cmd.env("CM_TEST_MODS_TARGET_DIR", root.join(TEST_MODS))
-            .env("CM_HOST_FIXTURES_DIR", root.join("target/host-fixtures"));
-        if let Some(temp) = &scratch {
-            cmd.env("RUST_TEST_THREADS", "1")
-                .envs([("TEMP", temp.path()), ("TMP", temp.path())]);
-        }
-        println!(
-            "test {} cwd={} binary={} sha256={} prebuilt_mods={}",
-            item.fingerprint.unit.key(),
-            item.fingerprint.dir,
-            item.file,
-            item.sha256,
-            TEST_MODS
-        );
-        run_command(&mut cmd)?;
-    }
-    Ok(())
+    nextest::verify(root, report)?;
+    let helper = programs
+        .get("aux-cargo-cm")
+        .map(|p| p.verify(root))
+        .transpose()?;
+    let args = [
+        "--cargo-metadata",
+        nextest::CARGO,
+        "--binaries-metadata",
+        nextest::BINARIES,
+    ];
+    super::super::rust_tests::worker(root, platform, &args, helper.as_deref(), report)
 }

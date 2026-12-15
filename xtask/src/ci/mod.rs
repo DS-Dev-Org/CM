@@ -19,6 +19,7 @@ mod manual;
 mod plan;
 mod reports;
 mod route;
+mod rust_tests;
 mod tools;
 mod workers;
 
@@ -185,7 +186,8 @@ fn capture(command: &mut Command) -> Result<Output> {
 pub(crate) fn run(root: &Path, args: &[String]) -> Result {
     authority::check(args)?;
     match args {
-        [cmd, target] if cmd == "verify-preparation" => build::verify_matrix(Platform::find(target)?),
+        [cmd,target] if cmd=="verify-test-move"=>build::verify_move(root,Platform::find(target)?),
+        [cmd, target] if cmd == "verify-preparation" => build::verify_matrix(root,Platform::find(target)?),
         [cmd, target] if cmd == "fingerprints" => fingerprint::preview(root,Platform::find(target)?),
         [command, options @ ..] if command=="manual" => manual::select(root,options),
         [command, scope] if command=="schedule" && scope=="pr" => batch::schedule(root,false),
@@ -203,7 +205,12 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         [name, action, options @ ..] if name == "workers" => workers::manage::run(root,action,options),
         [action] if action == "fuzz" => fuzz(root),
         [action] if action == "runtime-bench" => benchmark::run(root),
-        [action] if action == "examples" => build::examples(root),
+        [action, platform] if action == "nextest" => tools::prepare_nextest(root,Platform::find(platform)?),
+        [action] if action == "examples" => {
+            let here=PLATFORMS.iter().find(|p|p.host.starts_with(std::env::consts::ARCH) && p.name.starts_with(std::env::consts::OS)).ok_or("未知原生平台")?;
+            rust_tests::quick(root,here,true)
+        },
+        [action,platform] if action=="rust-tests"=>rust_tests::quick(root,Platform::find(platform)?,false),
         [action, base, merge] if action=="host-plan" => {
             println!("{}",serde_json::to_string(&route::diff(root,base,merge)?)?);
             Ok(())

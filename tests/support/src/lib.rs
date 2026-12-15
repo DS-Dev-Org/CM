@@ -74,31 +74,49 @@ pub fn build_test_mod(name: &str) -> Result<PathBuf, Box<dyn Error>> {
         return Ok(path.clone());
     }
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let manifest = tests.join("mods").join(name).join("Cargo.toml");
-    let target = if let Some(prebuilt) = std::env::var_os("CM_TEST_MODS_TARGET_DIR") {
-        PathBuf::from(prebuilt)
-    } else {
-        let target = tests.parent().unwrap().join("target/cm-test-mods");
-        let output = Command::new(env!("CARGO"))
-            .current_dir(manifest.parent().unwrap())
-            .args(["build", "--locked", "--lib", "--manifest-path"])
-            .arg(manifest)
-            .arg("--target-dir")
-            .arg(&target)
-            .env_remove("CARGO_BUILD_TARGET")
-            .output()?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
-        }
-        target
-    };
-
     let filename = format!(
         "{}{}{}",
         std::env::consts::DLL_PREFIX,
         name.replace('-', "_"),
         std::env::consts::DLL_SUFFIX,
     );
+    let target = if let Some(prebuilt) = std::env::var_os("CM_TEST_MODS_TARGET_DIR") {
+        PathBuf::from(prebuilt)
+    } else {
+        let target = tests.parent().unwrap().join("target/cm-test-mods");
+        fs::create_dir_all(&target)?;
+        let lock = fs::File::options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(target.join(format!("{name}.lock")))?;
+        lock.lock()?;
+        // nextest 的同一轮测试（包括原生子进程）共享一个生成结果。
+        let stamp = target.join(format!("{name}.run"));
+        let run = std::env::var("NEXTEST_RUN_ID")
+            .ok()
+            .filter(|id| !id.is_empty());
+        if run.is_none()
+            || fs::read_to_string(&stamp).ok() != run
+            || !target.join("debug").join(&filename).is_file()
+        {
+            let manifest = tests.join("mods").join(name).join("Cargo.toml");
+            let output = Command::new(env!("CARGO"))
+                .current_dir(manifest.parent().unwrap())
+                .args(["build", "--locked", "--lib", "--manifest-path"])
+                .arg(manifest)
+                .arg("--target-dir")
+                .arg(&target)
+                .env_remove("CARGO_BUILD_TARGET")
+                .output()?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+            }
+            fs::write(stamp, run.unwrap_or_default())?;
+        }
+        target
+    };
     let library = target.join("debug").join(filename);
     if !library.is_file() {
         return Err(format!("缺少测试 mod 产物 {}", library.display()).into());

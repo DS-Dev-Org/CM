@@ -641,10 +641,8 @@ mod tests {
                 forged["sha"] = plan["source"]["sha"].clone();
                 assert!(dispatch_body("main", &forged).is_err());
                 fs::write(&input, serde_json::to_vec(&plan).unwrap()).unwrap();
-                let mut verify = command(
-                    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
-                    python,
-                );
+                let mut verify =
+                    command(std::env::current_dir().unwrap().parent().unwrap(), python);
                 verify
                     .args(["-I", "xtask/src/ci/test_guard.py"])
                     .arg(&check)

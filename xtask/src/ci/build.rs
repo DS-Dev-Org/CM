@@ -5,8 +5,9 @@
 
 mod artifacts;
 mod matrix;
+mod nextest;
 mod programs;
-pub(super) use matrix::verify_matrix;
+pub(super) use matrix::{verify_matrix, verify_move};
 
 use std::env;
 use std::fs;
@@ -363,6 +364,8 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 Stage::Setup => (|| -> Result {
                     if mode == Cache::Sccache {
                         tools::install(root, platform)?;
+                    } else {
+                        tools::prepare_nextest(root, platform)?;
                     }
                     if env::var("CM_CI_PREPARED").as_deref() != Ok(platform.name) {
                         prepare(root, platform)?;
@@ -376,7 +379,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                     Err("需要先成功执行 compile 阶段".into())
                 }
                 Stage::Test => {
-                    let result = programs::run(root, platform).and_then(|()| {
+                    let result = programs::run(root, platform, &mut report).and_then(|()| {
                         if dispatch.as_ref().is_some_and(|p| {
                             p["inject_failure"] == "test"
                                 || (p["schema"] == 2
@@ -442,6 +445,9 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
 fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
     if matches!(stage, Stage::Compile | Stage::Test) {
         report["tests"] = json!("skipped");
+        if let Some(fields) = report.as_object_mut() {
+            fields.remove("rust_tests");
+        }
     }
     if matches!(stage, Stage::Compile | Stage::Test | Stage::Smoke)
         && let Some(fields) = report.as_object_mut()
@@ -462,6 +468,8 @@ fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
         report.remove("compile_counts");
         report.remove("programs");
         report.remove("manifest_sha256");
+        report.remove("nextest_inputs");
+        report.remove("test_misses");
         report.remove("sccache");
         report.remove("mbx");
     }
@@ -529,7 +537,7 @@ fn compile(
     result
 }
 
-pub(super) fn examples(root: &Path) -> Result {
+pub(super) fn pack_examples(root: &Path) -> Result {
     let base = root.join("examples/mods");
     let cargo = env!("CARGO");
     let target = root.join("target");
@@ -541,11 +549,6 @@ pub(super) fn examples(root: &Path) -> Result {
     let path = env::join_paths(
         std::iter::once(target.join("debug"))
             .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
-    )?;
-    run_command(
-        command(&base, cargo)
-            .args(["test", "--locked", "--workspace"])
-            .env("CARGO_TARGET_DIR", &target),
     )?;
     for item in fs::read_dir(&base)? {
         let dir = item?.path();
@@ -607,11 +610,11 @@ fn compile_host(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) 
     run_command(&mut build)
 }
 
-fn windows_temp(root: &Path, platform: &Platform) -> Result<Option<tempfile::TempDir>> {
+pub(super) fn windows_temp(platform: &Platform) -> Result<Option<tempfile::TempDir>> {
     if !platform.host.contains("windows") {
         return Ok(None);
     }
-    let path = env::var_os("RUNNER_TEMP").map_or_else(|| root.join("target"), PathBuf::from);
+    let path = env::var_os("RUNNER_TEMP").map_or_else(env::temp_dir, PathBuf::from);
     fs::create_dir_all(&path)?;
     Ok(Some(tempfile::tempdir_in(path)?))
 }
@@ -652,7 +655,7 @@ fn smoke(
     report: &mut Value,
 ) -> Result {
     let windows = platform.host.contains("windows");
-    let scratch = windows_temp(root, platform)?;
+    let scratch = windows_temp(platform)?;
     let binary = programs::load(root)?["host"].path(root)?;
     if binary != host_binary(upstream, platform) {
         return Err("Host 清单与目标架构不一致".into());
@@ -785,7 +788,8 @@ mod tests {
     #[test]
     fn independent_smoke_cases_and_failures() {
         let python = if cfg!(windows) { "python" } else { "python3" };
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let package = std::env::current_dir().unwrap();
+        let root = package.parent().unwrap();
         super::run_command(super::command(root, python).args([
             "-I",
             "-B",

@@ -22,6 +22,7 @@ type Files = BTreeMap<String, String>;
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Unit {
     Host,
+    AuthorCli,
     Mod {
         name: String,
     },
@@ -36,6 +37,7 @@ impl Unit {
     pub(super) fn key(&self) -> String {
         match self {
             Self::Host => "host".into(),
+            Self::AuthorCli => "aux-cargo-cm".into(),
             Self::Mod { name } => format!("mod-{name}"),
             Self::Test {
                 package,
@@ -222,7 +224,7 @@ impl Sources {
         let mut owners = BTreeSet::new();
         let mut queue = vec![dir.to_owned()];
         let host = unit == Unit::Host;
-        let tests = matches!(unit, Unit::Test { .. });
+        let tests = matches!(unit, Unit::Test { .. } | Unit::AuthorCli);
         while let Some(owner) = queue.pop() {
             if !owners.insert(owner.clone()) {
                 continue;
@@ -273,7 +275,22 @@ impl Sources {
                 };
                 match rel.split_once('/') {
                     Some(("tests" | "benches" | "examples", _)) => {
-                        tests && owner == dir && rel.starts_with("tests/")
+                        // 同目录的独立集成目标互不依赖。子目录中的共享夹具保守地纳入。
+                        let entry = match &unit {
+                            Unit::Test {
+                                target, kind_name, ..
+                            } if kind_name == "test" => Some(target.as_str()),
+                            Unit::AuthorCli => Some("author"),
+                            _ => None,
+                        };
+                        owner == dir
+                            && entry.is_some_and(|target| {
+                                rel.strip_prefix("tests/").is_some_and(|file| {
+                                    file.contains('/')
+                                        || !file.ends_with(".rs")
+                                        || file == format!("{target}.rs")
+                                })
+                            })
                     }
                     _ => true,
                 }
@@ -289,7 +306,17 @@ impl Sources {
             {
                 unknown.insert(path.clone());
             }
-            map.insert(path.clone(), hash.clone());
+            // M1-09a 仅调整了调度和测试。只有经核对、Host 和 mod 编译配方完全
+            // 相同的这一个文件版本沿用 M1-09 的输入标识。之后的改动仍按新内容失效。
+            let hash = if !tests
+                && path == "xtask/src/ci/build.rs"
+                && hash == "1e65a968bfb3c4db6d7d026eb6a684fc8075a0b826c7596a8971dd875ab7ef4f"
+            {
+                "df1e75872e8361797ed3b4ef911c1ea3b9645cbc794a939e37e06559348e5d59"
+            } else {
+                hash
+            };
+            map.insert(path.clone(), hash.to_owned());
         }
         let mut inputs = env.clone();
         let mut pending: Vec<String> = map.keys().cloned().collect();
@@ -321,6 +348,9 @@ impl Sources {
                     inputs.insert(format!("embedded/{name}"), value);
                 }
             }
+        }
+        if tests {
+            inputs.remove("checkout");
         }
         inputs.insert("unit".into(), serde_json::to_string(&unit)?);
         inputs.insert("owner".into(), dir.into());
@@ -503,6 +533,9 @@ pub(super) fn inventory(
                 kind_name: kind.into(),
             };
             units.push(tree.unit(unit, &dir, &inputs)?);
+            if package == "cargo-cm" && kind == "test" && target["name"] == "author" {
+                units.push(tree.unit(Unit::AuthorCli, &dir, &inputs)?);
+            }
         }
     }
     let mut ids = BTreeSet::new();
@@ -601,6 +634,32 @@ mod tests {
         .into_iter()
         .map(|(unit, dir)| tree.unit(unit, dir, env).unwrap())
         .collect()
+    }
+
+    #[test]
+    fn runner_config_and_compatible_recipe_keep_programs() {
+        let mut tree = fixture();
+        let path = "xtask/src/ci/build.rs";
+        tree.files.insert(
+            path.into(),
+            "df1e75872e8361797ed3b4ef911c1ea3b9645cbc794a939e37e06559348e5d59".into(),
+        );
+        let previous = matrix(&tree, &Files::new());
+        tree.files.insert(
+            path.into(),
+            "1e65a968bfb3c4db6d7d026eb6a684fc8075a0b826c7596a8971dd875ab7ef4f".into(),
+        );
+        let next = matrix(&tree, &Files::new());
+        assert_eq!(previous[..2], next[..2]);
+        tree.files
+            .insert(".config/nextest.toml".into(), sha(b"test group changed"));
+        assert_eq!(next, matrix(&tree, &Files::new()));
+        tree.files.insert(path.into(), sha(b"new compiler command"));
+        assert!(
+            next.iter()
+                .zip(matrix(&tree, &Files::new()))
+                .all(|(a, b)| *a != b)
+        );
     }
 
     #[test]

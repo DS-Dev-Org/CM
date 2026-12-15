@@ -221,7 +221,8 @@ mod tests {
 
     #[test]
     fn scheduler_events_and_evidence() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let package = std::env::current_dir().unwrap();
+        let root = package.parent().unwrap();
         let python = if cfg!(windows) { "python" } else { "python3" };
         capture(command(root, python).args(["-I", "-B", "xtask/src/ci/test_monitor.py"])).unwrap();
         let event = json!({"action":"completed","workflow_run":{"id":19,"run_attempt":2,

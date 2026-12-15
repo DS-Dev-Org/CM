@@ -114,7 +114,8 @@ mod tests {
     #[test]
     fn input_drift_preserves_old_lock_and_removes_temporary_file() {
         crate::host::bind_fixture();
-        let home = std::env::temp_dir().join(format!("cm-lock-drift-{}", std::process::id()));
+        let parent = cm_test_support::TempHome::new().unwrap();
+        let home = parent.path().join("lock-drift");
         #[cfg(not(windows))]
         std::fs::create_dir(&home).unwrap();
         #[cfg(windows)]

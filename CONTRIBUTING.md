@@ -3,11 +3,21 @@
 在干净的 CM checkout 根目录运行以下命令。`rust-toolchain.toml` 固定了 workspace 使用的 Rust 版本，Cargo 使用仓库里的锁文件解析依赖。
 
 ```sh
-cargo test --workspace --locked
+cargo xtask ci nextest linux-x64
+export PATH="$PWD/target/ci-tools/nextest:$PATH"
+cargo nextest --version
+cargo nextest run --workspace --locked --features codex-modloader/testing
+cargo test --doc --locked --workspace --features codex-modloader/testing
 cargo xtask lint
 ```
 
-第一条命令验证 CM 自有 workspace。运行时测试从测试支持 crate 获得 Host 身份，测试用动态库由同一个辅助 crate 按需构建。第二条命令检查内部 crate 的依赖方向、禁用写法和许可证。
+上例为 Linux x64。ARM64 改用 `linux-arm64`。Windows PowerShell 运行 `cargo xtask ci nextest windows-x64` 或 `cargo xtask ci nextest windows-arm64`，随后执行 `$env:PATH = "$PWD/target/ci-tools/nextest;$env:PATH"`。xtask 校验官方归档和本机版本 0.9.152。快速通道和构建库在工作区内各自安装并校验，工具缺失或校验失败会中止执行。
+
+本地默认使用 `.config/nextest.toml` 的 default。加 `--profile ci` 可收集 JUnit、继续执行普通失败后的其他用例，重试次数为零。文档测试由 Cargo 独立运行。嵌套工作区 `examples/mods` 有同样的通用设置，不引用仅根工作区拥有的测试目标。在根目录运行 `cargo xtask ci examples` 可测试并打包全部示例。
+
+测试支持库提供 Host 身份，本地按需构建动态库，文件锁和本轮 nextest 运行编号让多个进程共享相同的构建结果。快速通道由 `cargo xtask ci test-mods linux-x64` 预构建，Windows 改用 `windows-x64`。随后执行 `cargo xtask ci rust-tests linux-x64` 或 `cargo xtask ci rust-tests windows-x64`。显式指定的 `CM_TEST_MODS_TARGET_DIR` 必须已经包含产物，缺文件时立即失败。构建库从同样的预构建目录向 `CM_HOST_FIXTURES_DIR` 导出冒烟夹具。
+
+普通用例按 CPU 并发。Windows 上的 state、upgrade、验证器、加载器快照以及安装、配置和锁文件用例共享一个互斥组。需要刷新父目录的用例各自保留一层独立的临时父目录，避免与并行进程共享 TEMP 的目录句柄。runtime、crash、reload、store 和 cargo-cm 的作者集成测试最多并发两项。普通用例每 30 秒报告慢测，180 秒终止。作者用例含独立项目冷编译，阈值分别为 60 和 600 秒。Windows 临时目录优先使用 RUNNER_TEMP，每次测试调用结束后检查回收结果。
 
 ## CI
 
@@ -16,7 +26,8 @@ cargo xtask lint
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo xtask ci test-mods linux-x64
+cargo xtask ci rust-tests linux-x64
 cargo deny check
 cargo xtask lint
 cargo xtask gen --check
@@ -100,9 +111,21 @@ cargo xtask ci manual --ref main --platforms windows-arm64 --pipeline standard -
 
 报告或尝试号不一致时停止采信。清理按构建库、PR、调度运行和尝试号匹配实际作业，只处理未结束的测试。要核对重试，保留首次错误的链接，不能只看最后一次的绿色状态。
 
+### 测试证据和程序复用
+
+快速通道下载 `rust-tests-<平台>`，按范围查看 `result.json` 和 `junit.xml`。`commands.json` 单列选择参数和文档测试退出码。构建库保持原有的单文件报告协议。从 `cm-test-report-<运行>-<尝试>` 下载并解压 `cache-report.json`，用以下命令按调用提取原始 XML 并核对摘要。
+
+```sh
+python3 -c 'import hashlib,json,pathlib; rows=json.load(open("cache-report.json", encoding="utf-8"))["rust_tests"]; [pathlib.Path(r["uuid"]+".xml").write_bytes(r["junit"].encode()) for r in rows]; assert all(hashlib.sha256(r["junit"].encode()).hexdigest()==r["sha256"] for r in rows)'
+```
+
+作业摘要按平台和范围列出通过、失败、跳过、未执行、超时、异常退出及最慢十项。用例身份由包、目标和全名组成。seconds 为 nextest 的执行墙钟秒数，list_seconds 含清单准备，wall_seconds 含命令启动。peaks 根据 JUnit 的毫秒时间戳统计实际重叠，去掉末端一毫秒的舍入误差。文档测试看快速通道的独立退出码，Host 冒烟看 suites，历史来源看 programs。预热没有测试报告。
+
+工件外层索引仍为 v1，测试程序新增独立的 nextest v1 记录及摘要。旧索引缺少它时仅补建相应测试。辅助程序 `aux-cargo-cm` 与作者测试一起验证和恢复。当前无需分发额外动态库，遇到未登记的动态库时拒绝执行。只调整分组或超时不改变编译指纹，每轮重新清点并运行用例。可在对应原生平台用 `cargo xtask ci verify-preparation windows-x64` 检查恢复矩阵，`cargo xtask ci verify-test-move windows-x64` 核对工作目录迁移。
+
 ### 独立运行 Host 套件
 
-同一 checkout 先完成 `setup,compile` 和 `test`。工作区测试直接执行 `target/ci-programs.json` 里的程序，在所属包目录运行并从预编译动态库导出 `target/host-fixtures/`。恢复或编译丢失的程序需回到准备阶段。冒烟不会调用 Cargo 编译 Host 或 mod。
+同一 checkout 先完成 `setup,compile` 和 `test`。compile 使用 nextest 生成二进制清单。test 先验证 `target/ci-programs.json` 和本轮 `ci-cargo.json`、`ci-binaries.json` 的摘要，然后将这两份元数据交给 nextest，在所属包目录运行并从预编译动态库导出 `target/host-fixtures/`。恢复或编译丢失的程序需回到准备阶段。冒烟不会调用 Cargo 编译 Host 或 mod。
 
 在 Linux x64 上分别验证翻译和预算，也可以合并执行。在一次调用中，即使前一个套件失败，后面的套件仍会执行，最终进程返回失败。以下命令中的 `--cache` 要和同次准备保持一致。
 

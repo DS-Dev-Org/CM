@@ -1,0 +1,33 @@
+# 每个用例一个进程。仅限制共享原生资源和同时进行多次编译的用例。
+[test-groups.windows-home]
+max-threads = 1
+
+[test-groups.heavy]
+max-threads = 2
+
+[profile.default]
+retries = 0
+slow-timeout = { period = "30s", terminate-after = 6 }
+
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+# 在 TEMP 上同步父目录的 home 创建与首次创建 cm-snapshots 也不能重叠。
+filter = 'package(=cm-runtime) & (binary(=state) | binary(=upgrade) | test(/^(state|trust::windows|store::mod_install|store::profile|plan::lock|loader::dl::windows)::/) | test(=loader::tests::seals_pin_bytes_and_disallow_writes))'
+test-group = "windows-home"
+
+[[profile.default.overrides]]
+filter = '(package(=cm-runtime) & (binary(=runtime) | binary(=crash) | binary(=reload) | binary(=store))) | (package(=cargo-cm) & binary(=author))'
+test-group = "heavy"
+
+[[profile.default.overrides]]
+filter = 'package(=cargo-cm) & binary(=author)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+[profile.ci]
+fail-fast = false
+retries = 0
+
+[profile.ci.junit]
+path = "junit.xml"
+report-skipped = "all"
+store-failure-output = false

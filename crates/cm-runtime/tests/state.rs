@@ -192,7 +192,11 @@ fn terminal_lease() {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let status = std::process::Command::new(python)
         .args(["-I", "-B"])
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture/terminal.py"))
+        .arg(
+            std::env::current_dir()
+                .unwrap()
+                .join("tests/fixture/terminal.py"),
+        )
         .arg(std::env::current_exe().unwrap())
         .status()
         .unwrap();
