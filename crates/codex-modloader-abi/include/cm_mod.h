@@ -13,6 +13,8 @@
 
 #define ABI_MINOR 0
 
+#define MAX_RESOURCES 64
+
 #define MAX_RESOURCE_BYTES ((8 * 1024) * 1024)
 
 #define MAX_CONTRIBUTION_NAME_BYTES 64

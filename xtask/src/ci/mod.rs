@@ -203,6 +203,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         [name, action, options @ ..] if name == "workers" => workers::manage::run(root,action,options),
         [action] if action == "fuzz" => fuzz(root),
         [action] if action == "runtime-bench" => benchmark::run(root),
+        [action] if action == "examples" => build::examples(root),
         [action, base, merge] if action=="host-plan" => {
             println!("{}",serde_json::to_string(&route::diff(root,base,merge)?)?);
             Ok(())

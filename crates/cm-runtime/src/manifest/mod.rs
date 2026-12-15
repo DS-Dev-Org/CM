@@ -402,7 +402,7 @@ impl Manifest {
         if self.contributions.len() > 128
             || self.dependencies.len() > 32
             || self.conflicts.len() > 32
-            || self.resources.len() > 64
+            || self.resources.len() > cm_abi::MAX_RESOURCES
         {
             return Err("manifest: collection limit".into());
         }

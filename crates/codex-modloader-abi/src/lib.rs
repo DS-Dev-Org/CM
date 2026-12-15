@@ -14,6 +14,7 @@ pub use canvas::*;
 
 pub const ABI_MAJOR: u32 = 1;
 pub const ABI_MINOR: u32 = 0;
+pub const MAX_RESOURCES: usize = 64;
 pub const MAX_RESOURCE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_CONTRIBUTION_NAME_BYTES: usize = 64;
 /// Failed 的保留载荷，表示 SDK 捕获到 panic。入口还没有请求句柄，使用 0。

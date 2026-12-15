@@ -5,6 +5,12 @@ edition.workspace = true
 license = "Apache-2.0"
 description = "CM 的 mod 作者 SDK。This is not an official OpenAI project."
 
+[features]
+testing = []
+
 [dependencies]
-cm-abi = { package = "codex-modloader-abi", path = "../codex-modloader-abi" }
+codex-modloader-macros = { version = "=0.1.0", path = "../codex-modloader-macros" }
+cm-abi = { package = "codex-modloader-abi", version = "0.1.0", path = "../codex-modloader-abi" }
 serde_json.workspace = true
+serde = { version = "=1.0.228", features = ["derive"] }
+futures-channel = "=0.3.34"

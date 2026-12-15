@@ -7,3 +7,11 @@ description = "CM 的 mod 声明宏。This is not an official OpenAI project."
 
 [lib]
 proc-macro = true
+
+[dependencies]
+postcard = { version = "=1.1.3", default-features = false, features = ["alloc"] }
+proc-macro2 = "=1.0.107"
+quote = "=1.0.47"
+schemars = { version = "=1.2.3", default-features = false, features = ["std"] }
+serde_json.workspace = true
+syn = { version = "=2.0.119", features = ["full"] }

@@ -215,7 +215,7 @@ impl Choices {
     }
 }
 
-fn reserved(id: &str) -> bool {
+pub(crate) fn reserved(id: &str) -> bool {
     id == "cm" || id == "core" || id.starts_with("cm.") || id.starts_with("core.")
 }
 

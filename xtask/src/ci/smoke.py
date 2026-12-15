@@ -20,6 +20,9 @@ TESTS = ROOT / "integration/codex/tests"
 PTY = {"translation", "budget"}
 MODEL = ("resume", "tools", "translation", "budget")
 FULL = ("cli", "extensions", "model-io")
+AUTHOR_TARGET = "x86_64-unknown-linux-musl"
+AUTHOR_IMAGE = "rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082"
+AUTHOR_SOURCES = ("Cargo.toml", "Cargo.lock", "crates", "templates", "tests/support", "xtask")
 
 
 def expand(names, posix):
@@ -108,6 +111,8 @@ def inputs(case, ctx, tests=TESTS, posix=os.name == "posix"):
     if case == "cli":
         record["binaries"] = {"host": ctx["binaries"]["host"]}
         record["data"] = {}
+        if ctx["target"] == AUTHOR_TARGET:
+            record["code"]["author"] = author_inputs()
     elif not ctx["data"] or not any(key.startswith("mod-") for key in ctx["binaries"]):
         raise ValueError("测试 mod 或夹具缺失，请重新执行 test")
     if case == "extensions" and ctx["environment"].get("system") == "Linux":
@@ -173,10 +178,31 @@ def executable(binary, expected, windows):
         yield copy
 
 
+def author_inputs():
+    files = {}
+    for name in AUTHOR_SOURCES:
+        source = ROOT / name
+        for p in source.rglob("*") if source.is_dir() else [source]:
+            if p.is_file() and "target" not in p.relative_to(ROOT).parts:
+                files[p.relative_to(ROOT).as_posix()] = file_hash(p)
+    return digest(files)
+
+
+def author(cm):
+    mounts = ["--volume", f"{cm}:/host/cm:ro"]
+    for name in AUTHOR_SOURCES:
+        mounts.extend(("--volume", f"{ROOT / name}:/src/{name}:ro"))
+    subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                    "--cap-drop=ALL", "--security-opt=no-new-privileges", *mounts, AUTHOR_IMAGE,
+                    "sh", "/src/xtask/src/ci/author.sh"], check=True, timeout=900)
+
+
 def run_case(case, cm, target, fixtures):
     if case == "cli":
         subprocess.run([sys.executable, "-X", "utf8", "-I", str(TESTS / "host_smoke.py"),
                         "--target", target, str(cm)], check=True)
+        if target == AUTHOR_TARGET:
+            author(cm)
         return
     if case == "extensions":
         from extensions import verify_extensions

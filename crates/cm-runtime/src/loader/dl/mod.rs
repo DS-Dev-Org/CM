@@ -127,6 +127,29 @@ pub(super) fn native_dependencies(
     pe::check(bytes, machine, &binary.entry).map(|audit| audit.dependencies)
 }
 
+pub(crate) fn describe_binary(bytes: &[u8]) -> Result<crate::manifest::Binary, String> {
+    let mut binary = crate::manifest::Binary {
+        path: format!("payload.{}", std::env::consts::DLL_EXTENSION),
+        target: TARGET.into(),
+        cpu: CPU.into(),
+        entry: "cm_mod_entry".into(),
+        size: bytes.len() as u64,
+        sha256: crate::loader::hash(bytes),
+        glibc_min: String::new(),
+        windows_min: None,
+    };
+    #[cfg(windows)]
+    {
+        native_dependencies(&binary, bytes)?;
+        binary.windows_min = Some("10.0.19041".into());
+    }
+    #[cfg(not(windows))]
+    {
+        binary.glibc_min = elf::glibc_min(bytes)?;
+    }
+    Ok(binary)
+}
+
 #[cfg(all(not(windows), test))]
 pub(crate) use linux::snapshot_path;
 #[cfg(not(windows))]

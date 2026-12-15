@@ -1,0 +1,17 @@
+format_version = 4
+id = "{{name}}"
+version = "0.1.0"
+kind = "sdk"
+cm_api = "^1.0"
+
+[compat]
+abi_major = 1
+abi_minor_min = 0
+abi_minor_max = 0
+host_api_min = "0.0.0"
+
+[provenance]
+repository = "https://github.com/DS-Dev-Org/CM"
+revision = "0000000000000000000000000000000000000000"
+license = "MIT"
+release_notes = "Local build from the CM template"
