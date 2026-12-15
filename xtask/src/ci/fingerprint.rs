@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 type Files = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -100,43 +100,36 @@ fn relative(path: &Path) -> Option<String> {
     Some(result.join("/"))
 }
 
-#[derive(Default)]
-struct Extra {
-    files: Vec<String>,
-    vars: Vec<String>,
-    dynamic: bool,
-}
+pub(super) mod git;
+mod inputs;
+use inputs::Extra;
 
-impl<'ast> syn::visit::Visit<'ast> for Extra {
-    fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        let Some(name) = node.path.segments.last() else {
-            return;
-        };
-        let list = match name.ident.to_string().as_str() {
-            "include" | "include_str" | "include_bytes" => &mut self.files,
-            "env" | "option_env" => &mut self.vars,
-            _ => return,
-        };
-        match node.parse_body::<syn::LitStr>() {
-            Ok(s) => list.push(s.value()),
-            Err(_) => self.dynamic = true,
+impl Fingerprint {
+    pub(super) fn differences(&self, previous: &Self) -> BTreeSet<String> {
+        let mut result = BTreeSet::new();
+        if previous.version != self.version {
+            result.insert("version".to_owned());
         }
-    }
-}
-
-impl Extra {
-    fn parse(text: &str) -> Self {
-        let mut extra = Self::default();
-        if text.contains("include") || text.contains("env!") {
-            match syn::parse_file(text) {
-                Ok(syntax) => syn::visit::Visit::visit_file(&mut extra, &syntax),
-                Err(_) => extra.dynamic = true,
+        for (prefix, old, new) in [
+            ("input", &previous.inputs, &self.inputs),
+            ("source", &previous.files, &self.files),
+        ] {
+            for key in old.keys().chain(new.keys()) {
+                if old.get(key) != new.get(key) {
+                    result.insert(format!("{prefix}/{key}"));
+                }
             }
         }
-        extra
+        result.extend(
+            self.unknown
+                .union(&previous.unknown)
+                .map(|k| format!("unknown/{k}")),
+        );
+        result
     }
 }
 
+#[derive(Default)]
 struct Sources {
     files: Files,
     extra: BTreeMap<String, Extra>,
@@ -251,28 +244,58 @@ impl Sources {
                 }
             }
         }
+        let recipe = match unit {
+            Unit::Host => "xtask/src/ci/build/recipe/host.rs",
+            Unit::Mod { .. } => "xtask/src/ci/build/recipe/mods.rs",
+            _ => "xtask/src/ci/build/recipe/tests.rs",
+        };
+        let mut excluded = BTreeSet::new();
+        for (path, extra) in &self.extra {
+            for owner in &owners {
+                if !path.starts_with(&format!("{owner}/src/")) {
+                    continue;
+                }
+                if owner == dir && matches!(&unit, Unit::Test{kind_name,..} if kind_name != "test")
+                {
+                    continue;
+                }
+                for file in extra.test_files(path) {
+                    if file.starts_with(&format!("{owner}/src/"))
+                        && !self.extra.iter().any(|(source, info)| {
+                            source.starts_with(&format!("{owner}/src/"))
+                                && info.possible_module(&file)
+                        })
+                    {
+                        excluded.insert(file);
+                    }
+                }
+            }
+        }
         let mut map = Files::new();
         for (path, hash) in &self.files {
             let common = matches!(
                 path.as_str(),
                 "Cargo.toml"
                     | "rust-toolchain.toml"
-                    | "xtask/src/ci/build.rs"
+                    | "xtask/src/ci/build/recipe.rs"
                     | "xtask/src/ci/setup.sh"
-            ) || path.starts_with(".cargo/")
+            ) || path == recipe
+                || path.starts_with(".cargo/")
                 || path.ends_with("/.cargo/config.toml")
                     && dir.starts_with(path.trim_end_matches("/.cargo/config.toml"));
             let upstream = host
                 && (matches!(path.as_str(), "upstream.toml" | "integration/codex/series")
                     || path.starts_with("integration/codex/patches/"));
-            let workspace = tests
-                && (path == "Cargo.lock"
-                    || path == "docs/manifest.md" && owners.contains("crates/cm-runtime")
-                    || dir == "xtask" && path.starts_with(".github/workflows/"));
+            let workspace = tests && path == "Cargo.lock";
             let local = owners.iter().any(|owner| {
                 let Some(rel) = path.strip_prefix(owner).and_then(|p| p.strip_prefix('/')) else {
                     return false;
                 };
+                if excluded.contains(path)
+                    || (owner == "xtask" && rel.starts_with("src/") && !rel.ends_with(".rs"))
+                {
+                    return false;
+                }
                 match rel.split_once('/') {
                     Some(("tests" | "benches" | "examples", _)) => {
                         // 同目录的独立集成目标互不依赖。子目录中的共享夹具保守地纳入。
@@ -306,19 +329,21 @@ impl Sources {
             {
                 unknown.insert(path.clone());
             }
-            // M1-09a 仅调整了调度和测试。只有经核对、Host 和 mod 编译配方完全
-            // 相同的这一个文件版本沿用 M1-09 的输入标识。之后的改动仍按新内容失效。
-            let hash = if !tests
-                && path == "xtask/src/ci/build.rs"
-                && hash == "1e65a968bfb3c4db6d7d026eb6a684fc8075a0b826c7596a8971dd875ab7ef4f"
-            {
-                "df1e75872e8361797ed3b4ef911c1ea3b9645cbc794a939e37e06559348e5d59"
-            } else {
-                hash
-            };
-            map.insert(path.clone(), hash.to_owned());
+            map.insert(path.clone(), hash.clone());
         }
         let mut inputs = env.clone();
+        inputs.insert("recipe".into(), recipe.into());
+        inputs.insert(
+            "profile".into(),
+            if host {
+                "release"
+            } else if tests {
+                "test"
+            } else {
+                "dev"
+            }
+            .into(),
+        );
         let mut pending: Vec<String> = map.keys().cloned().collect();
         while let Some(path) = pending.pop() {
             let Some(extra) = self.extra.get(&path) else {
@@ -340,8 +365,12 @@ impl Sources {
                 }
             }
             for name in &extra.vars {
-                if !name.starts_with("CARGO_")
-                    && !matches!(name.as_str(), "CARGO" | "CM_UPSTREAM_VERSION")
+                if !name.starts_with("CARGO_PKG_")
+                    && !name.starts_with("CARGO_BIN_EXE_")
+                    && !matches!(
+                        name.as_str(),
+                        "CARGO" | "CARGO_MANIFEST_DIR" | "CARGO_TARGET_DIR" | "CM_UPSTREAM_VERSION"
+                    )
                 {
                     let value = env::var_os(name)
                         .map_or_else(|| "unset".to_owned(), |s| sha(s.as_encoded_bytes()));
@@ -404,7 +433,10 @@ fn environment(
         ("rustc".into(), tool(root, "rustc", "-vV", None)?),
         ("cargo".into(), tool(root, "cargo", "-V", None)?),
         ("features".into(), "default".into()),
-        ("profile".into(), "dev,test:line-tables-only".into()),
+        (
+            "triple".into(),
+            platform.target().unwrap_or(platform.host).into(),
+        ),
     ]);
     if pipeline == "mbx" {
         envs.insert("mbx".into(), tool(root, "mbx", "--version", None)?);
@@ -424,10 +456,6 @@ fn environment(
         for file in ["rust-toolchain.toml", "Cargo.lock", "Cargo.toml"] {
             envs.insert(format!("upstream/{file}"), hash_file(&upstream.join(file))?);
         }
-        envs.insert(
-            "upstream/arguments".into(),
-            "--locked --release -p codex-cli --bin cm debug=0 lto=false strip=symbols".into(),
-        );
     }
     for (name, value) in env::vars_os() {
         let name = name.to_string_lossy();
@@ -639,27 +667,34 @@ mod tests {
     #[test]
     fn runner_config_and_compatible_recipe_keep_programs() {
         let mut tree = fixture();
-        let path = "xtask/src/ci/build.rs";
-        tree.files.insert(
-            path.into(),
-            "df1e75872e8361797ed3b4ef911c1ea3b9645cbc794a939e37e06559348e5d59".into(),
-        );
         let previous = matrix(&tree, &Files::new());
-        tree.files.insert(
-            path.into(),
-            "1e65a968bfb3c4db6d7d026eb6a684fc8075a0b826c7596a8971dd875ab7ef4f".into(),
-        );
-        let next = matrix(&tree, &Files::new());
-        assert_eq!(previous[..2], next[..2]);
-        tree.files
-            .insert(".config/nextest.toml".into(), sha(b"test group changed"));
-        assert_eq!(next, matrix(&tree, &Files::new()));
-        tree.files.insert(path.into(), sha(b"new compiler command"));
-        assert!(
-            next.iter()
-                .zip(matrix(&tree, &Files::new()))
-                .all(|(a, b)| *a != b)
-        );
+        for path in [
+            "xtask/src/ci/build.rs",
+            "xtask/src/ci/monitor.py",
+            ".config/nextest.toml",
+            "xtask/src/ci/test-worker.yml",
+            "xtask/src/ci/tools.rs",
+        ] {
+            tree.files
+                .insert(path.into(), sha(b"new scheduling or reporting"));
+            assert_eq!(previous, matrix(&tree, &Files::new()), "{path}");
+        }
+        for (field, want) in [
+            ("upstream/rustc", [true, false, false]),
+            ("upstream/Cargo.lock", [true, false, false]),
+            ("env/LDFLAGS", [true, true, true]),
+            ("triple", [true, true, true]),
+            ("env/CM_DISTRIBUTION_GH_SHA256", [true, true, true]),
+        ] {
+            let next = matrix(&tree, &Files::from([(field.into(), "changed".into())]));
+            for ((a, b), changed) in previous.iter().zip(next).zip(want) {
+                assert_eq!(a.digest != b.digest, changed, "{field}");
+                assert_eq!(
+                    b.differences(a).contains(&format!("input/{field}")),
+                    changed
+                );
+            }
+        }
     }
 
     #[test]
@@ -669,6 +704,10 @@ mod tests {
         for (path, want) in [
             ("integration/codex/tests/model_io.py", [false, false, false]),
             ("tests/mods/t/src/lib.rs", [false, true, false]),
+            ("xtask/src/ci/build/recipe/host.rs", [true, false, false]),
+            ("xtask/src/ci/build/recipe/mods.rs", [false, true, false]),
+            ("xtask/src/ci/build/recipe/tests.rs", [false, false, true]),
+            ("xtask/src/ci/build/recipe.rs", [true, true, true]),
             ("crates/sdk/src/lib.rs", [false, true, false]),
             ("crates/abi/src/lib.rs", [true, true, false]),
             ("crates/cm-codex/src/lib.rs", [true, false, false]),
@@ -689,6 +728,12 @@ mod tests {
                 .map(|(a, b)| a.digest != b.digest)
                 .collect();
             assert_eq!(actual, want, "{path}");
+            for ((new, old), changed) in next.iter().zip(&reference).zip(want) {
+                assert_eq!(
+                    new.differences(old).contains(&format!("source/{path}")),
+                    changed
+                );
+            }
             if path.ends_with("build.rs") {
                 assert!(next[0].unknown.contains(path));
             }
@@ -720,6 +765,66 @@ mod tests {
         let mut unknown = fixture();
         unknown.manifests.remove("crates/sdk");
         assert!(!matrix(&unknown, &Files::new())[1].unknown.is_empty());
+    }
+
+    #[test]
+    fn production_reads_and_uncertain_inputs_override_test_exclusions() {
+        let entry = "crates/cm-codex/src/lib.rs";
+        let test = "crates/cm-codex/src/checks.rs";
+        let fixture_file = "crates/cm-codex/tests/input.rs";
+        let external = r#"#[cfg(all(test, windows))] #[path="checks.rs"] mod tests;"#;
+        let mut tree = fixture();
+        tree.files.insert(test.into(), sha(b"assertion"));
+        tree.files.insert(fixture_file.into(), sha(b"fixture"));
+        tree.extra.insert(entry.into(), Extra::parse(external));
+        let first = matrix(&tree, &Files::new());
+        assert!(!first[0].files.contains_key(test));
+        let lib = |tree: &Sources| {
+            tree.unit(
+                Unit::Test {
+                    package: "cm-codex".into(),
+                    target: "cm_codex".into(),
+                    kind_name: "lib".into(),
+                },
+                "crates/cm-codex",
+                &Files::new(),
+            )
+            .unwrap()
+        };
+        let before = lib(&tree);
+        tree.files.insert(test.into(), sha(b"updated assertion"));
+        assert_eq!(first, matrix(&tree, &Files::new()));
+        assert_ne!(before.digest, lib(&tree).digest);
+        for (source, want) in [
+            (r#"include!("../tests/input.rs");"#, fixture_file),
+            (
+                r#"#[cfg(unix)] #[path="../tests/input.rs"] mod io;"#,
+                fixture_file,
+            ),
+            (r#"fn f(){println!("{}",include_str!("checks.rs"));}"#, test),
+            (
+                r#"#[cfg(any(test,windows))] #[path="checks.rs"] mod real;"#,
+                test,
+            ),
+            ("mod checks;", test),
+        ] {
+            tree.extra
+                .insert(entry.into(), Extra::parse(&format!("{external}\n{source}")));
+            let units = matrix(&tree, &Files::new());
+            assert!(units[0].files.contains_key(want), "{source}");
+            assert!(units[0].unknown.is_empty(), "{source}");
+            assert_eq!(first[1..], units[1..]);
+        }
+        for unknown in [
+            r#"include!(concat!(env!("OUT_DIR"), "/generated.rs"));"#,
+            r#"load_generated!("input.txt");"#,
+            r#"#[cfg_attr(windows,path = "checks.rs")] mod generated;"#,
+        ] {
+            tree.extra.insert(entry.into(), Extra::parse(unknown));
+            let items = matrix(&tree, &Files::new());
+            assert!(items[0].unknown.contains(entry), "{unknown}");
+            assert_eq!(items[1..], first[1..]);
+        }
     }
 
     #[test]

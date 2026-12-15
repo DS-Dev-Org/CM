@@ -24,6 +24,7 @@ pub(super) struct Target {
 pub(super) struct Route {
     pub targets: Vec<Target>,
     pub reasons: BTreeSet<&'static str>,
+    pub excluded: BTreeMap<&'static str, BTreeSet<&'static str>>,
 }
 
 fn scope(path: &str) -> (&'static str, &'static [&'static str]) {
@@ -40,18 +41,24 @@ fn scope(path: &str) -> (&'static str, &'static [&'static str]) {
     }
     let file = path.rsplit('/').next().unwrap_or("");
     let stem = file.split('.').next().unwrap_or("");
+    let specific = path.starts_with("tests/")
+        || path.starts_with("crates/cm-runtime/src/")
+        || path.starts_with("xtask/src/ci/")
+        || path.starts_with("integration/codex/tests/");
     for platform in PLATFORMS {
-        if path.split('/').any(|part| part == platform.name)
-            || stem == platform.name
-            || stem.replace('_', "-") == platform.name
+        if specific
+            && (path.split('/').any(|part| part == platform.name)
+                || stem == platform.name
+                || stem.replace('_', "-") == platform.name)
         {
             return (platform.name, FULL);
         }
     }
     for os in ["windows", "linux", "macos"] {
-        if stem == os
-            || path.split('/').any(|p| p == os)
-            || matches!((os, stem), ("linux", "elf") | ("windows", "pe"))
+        if specific
+            && (stem == os
+                || path.split('/').any(|p| p == os)
+                || matches!((os, stem), ("linux", "elf") | ("windows", "pe")))
         {
             return (os, FULL);
         }
@@ -135,8 +142,14 @@ pub(super) fn classify(diff: &[u8]) -> Route {
     if reasons.is_empty() {
         reasons.insert("empty-diff");
     }
+    let excluded = PLATFORMS
+        .iter()
+        .filter(|p| !tasks.contains_key(p.name))
+        .map(|p| (p.name, reasons.clone()))
+        .collect();
     Route {
         reasons,
+        excluded,
         targets: tasks
             .into_iter()
             .map(|(platform, suites)| Target {
@@ -144,7 +157,7 @@ pub(super) fn classify(diff: &[u8]) -> Route {
                 suites,
                 blocked_by: platform
                     .starts_with("macos-")
-                    .then_some("m1-11-add-macos-support"),
+                    .then_some("m1-13-add-macos-support"),
             })
             .collect(),
     }
@@ -206,6 +219,14 @@ mod tests {
             platforms("crates/cm-runtime/src/fs/sys/windows.rs"),
             ["windows-arm64", "windows-x64"]
         );
+        let linux = classify(b"crates/cm-runtime/src/fs/sys/linux.rs");
+        assert_eq!(
+            linux.targets.iter().map(|p| p.platform).collect::<Vec<_>>(),
+            ["linux-arm64", "linux-x64"]
+        );
+        assert_eq!(linux.excluded.len(), 4);
+        assert_eq!(linux.excluded["windows-x64"], BTreeSet::from(["linux"]));
+        assert_eq!(classify(b"docs/example.md").excluded.len(), 6);
         let translation = classify(b"integration/codex/tests/model_io.py");
         assert_eq!(translation.targets[0].suites, BTreeSet::from(["model-io"]));
         let both = platforms("tests/windows-arm64/old.py\0tests/linux-arm64/new.py\0");
@@ -218,6 +239,7 @@ mod tests {
             b"Cargo.lock".as_slice(),
             b"crates/cm-runtime/src/loader/dl/mod.rs",
             b"unexpected.input",
+            b"unknown-generator/linux/generated.rs",
             b"\xff",
         ] {
             let route = classify(paths);
@@ -226,7 +248,7 @@ mod tests {
                 route
                     .targets
                     .iter()
-                    .filter(|p| p.blocked_by.is_some())
+                    .filter(|p| p.blocked_by == Some("m1-13-add-macos-support"))
                     .count(),
                 2
             );

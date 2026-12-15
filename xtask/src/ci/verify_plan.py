@@ -27,11 +27,18 @@ def unique(pairs):
     return obj
 
 
+# @CONTRACT@
+
+
 def verify(raw, env, registered):
     p = json.loads(raw, object_pairs_hook=unique)
-    fields(p, "schema purpose source dispatch worker platform pipeline environment toolchain "
+    split = p.get("schema") == 3
+    if split:
+        contract(p)
+    else:
+        fields(p, "schema purpose source dispatch worker platform pipeline environment toolchain "
               "sccache_version stages suites reuse cache mbx line", "root")
-    require(type(p["schema"]) is int and p["schema"] == 2, "schema")
+    require(type(p["schema"]) is int and p["schema"] in (2,3), "schema")
     fixed = json.loads(r'''@POLICY@''')
     for k in ("platform", "pipeline", "environment", "sccache_version"):
         require(p[k] == fixed[k], k)
@@ -51,9 +58,9 @@ def verify(raw, env, registered):
         require(type(ctl[k]) is int and ctl[k] > 0, "dispatch." + k)
     purpose, stages, suites, mode = (p[k] for k in ("purpose", "stages", "suites", "reuse"))
     require(purpose in ("pr", "manual", "compare", "mbx-upgrade", "protocol"), "purpose")
-    require(mode in ("auto", "rebuild", "clean", "cold"), "reuse")
+    require(mode in ("auto", "retest", "rebuild", "clean", "cold"), "reuse")
     require(purpose != "mbx-upgrade" or p["pipeline"] == "mbx", "purpose.pipeline")
-    require(mode != "auto" or (p["pipeline"] == "standard" and purpose != "compare"), "reuse")
+    require(mode not in ("auto","retest") or (p["pipeline"] == "standard" and purpose != "compare"), "reuse")
     line = "main"
     if purpose == "pr":
         require(type(src["pr"]) is int and src["pr"] > 0 and sha(src["base_sha"])
@@ -72,7 +79,7 @@ def verify(raw, env, registered):
     else:
         phases = ["setup", "compile", "test", "smoke", "package"]
         require(stages in [phases[:i] + ["report"] for i in range(2, 6)], "stages")
-        require(bool(suites) == ("smoke" in stages) and (purpose != "pr" or suites), "suites")
+        require(bool(suites) == ("smoke" in stages) and (purpose != "pr" or suites or split), "suites")
     version = r"[0-9]+\.[0-9]+\.[0-9]+"
     toolchain = p["toolchain"]
     require(re.fullmatch(version, toolchain), "toolchain")
@@ -112,11 +119,36 @@ def registered(commit):
 
 # @RESTORE@
 
+def verify_producer(plan, env, lookup):
+    # 仅允许首次派发。每次接管须持有新请求号和代次，原编号的重跑不能再生产。
+    require(plan["role"]=="produce" and env["GITHUB_RUN_ATTEMPT"]=="1", "production.attempt")
+    request=f" produce {plan['request']} {plan['generation']}"
+    expected = (f"CM test {plan['platform']} {plan['dispatch']['run_id']}-{plan['dispatch']['attempt']} "
+                f"{plan['source']['sha']} PR{plan['source']['pr'] or ''}"+request)
+    current=int(env["GITHUB_RUN_ID"])
+    found=[]
+    page=1
+    while page<=10:
+        path="workflows/build.yml/runs?event=workflow_dispatch&branch=ci-test&per_page=100"
+        body=lookup(path+f"&page={page}")
+        rows=body["workflow_runs"]
+        found.extend(r for r in rows if r["actor"]["id"]==@APP_ID@ and r["display_title"].endswith(request))
+        if len(rows)<100 or found:
+            break
+        page+=1
+    require(found and min(r["id"] for r in found)==current,"production.duplicate")
+    row,=[r for r in found if r["id"]==current]
+    require(row["display_title"]==expected and row["head_sha"]==env["GITHUB_SHA"]
+            and row["path"]==plan["worker"]["path"] and row["run_attempt"]==1,"production.generation")
+
+
 if __name__ == "__main__":
     plan = verify(os.environ["CM_PLAN"], os.environ, registered)
     row = {"plan": plan, "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
     Path("route.json").write_text(json.dumps(row), encoding="utf-8")
     if plan["purpose"] != "protocol":
+        if plan.get("role")=="produce":
+            verify_producer(plan,os.environ,query)
         policy = cache_policy(plan, query)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             for key, value in policy.items():

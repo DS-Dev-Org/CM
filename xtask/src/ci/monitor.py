@@ -8,6 +8,9 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from proof import date, verify_results
+import flow
+from cost import summarize
+from contract import contract
 from review import binding, cancel_target, decision, infrastructure, matches, require, retry_allowed
 
 CM = "DS-Dev-Org/CM"
@@ -67,6 +70,8 @@ def sweep(api, repositories, actor, number, control, attempt, *, older=False):
 
 
 def enqueue(api, plan):
+    if plan.get("schema") == 3:
+        contract(plan)
     worker = plan["worker"]
     repo = worker["repository"]
     head = api(f"repos/{repo}/git/ref/heads/ci-test")
@@ -111,7 +116,7 @@ def execution_jobs(plan, run, jobs):
     return [build, second]
 
 
-def collect(api, entry, actor):
+def collect(api, entry, actor, batch=None):
     plan = entry["plan"]
     attempt = entry["attempts"][-1]
     rid = attempt["id"]
@@ -150,6 +155,7 @@ def collect(api, entry, actor):
         native = timings(run, job)
         times["steps"].extend(native["steps"])
         times["job"] += native["job"]
+        times["total"] = native["total"]
         times["queue"] = max(0, times["total"] - times["job"])
         attempt["build_job"] = executed[0]["html_url"]
     attempt.update(attempt=run["run_attempt"], conclusion=run["conclusion"], job=job["html_url"],
@@ -162,13 +168,14 @@ def collect(api, entry, actor):
             annotations = []
         messages = [r["message"] for r in annotations if r.get("annotation_level") == "failure"]
         attempt["infrastructure"] = infrastructure(run["conclusion"], "\n".join(messages))
-        if run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
+        if plan.get("schema")!=3 and run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
             entry["attempts"].append(enqueue(api, plan))
             return
         entry["verified"] = False
         return
     try:
-        entry.update(verify_results(api, plan, run, actor))
+        entry.update(verify_results(api, plan, run, actor, executed, batch))
+        attempt["usage"] = entry.pop("usage")
         require(api(f"repos/{repo}/git/ref/heads/ci-test")["object"]["sha"] == run["head_sha"], "测试入口变化")
         entry["verified"] = True
     except (KeyError, ValueError, TypeError) as error:
@@ -199,7 +206,7 @@ def host_reason(plan, report):
 def outcome(entry):
     if entry.get("verified"):
         return "通过"
-    if entry["attempts"][-1].get("conclusion") != "success":
+    if not entry["attempts"] or entry["attempts"][-1].get("conclusion") != "success":
         return "未取得成功作业"
     # 只报告校验器的固定诊断，避免把原始异常或候选内容直接写入 Markdown。
     error = entry.get("error")
@@ -214,7 +221,7 @@ def describe(entry, output):
     plan = entry["plan"]
     print(f"* Host 编译 {report['compile_counts']['host']} 次 · {host_reason(plan, report)}", file=output)
     print(f"* 报告 {entry['artifact_id']} {entry['digest']}", file=output)
-    if "test" in plan["stages"]:
+    if "test" in plan["stages"] and not plan.get("carry"):
         print("* 工作区测试通过", file=output)
     print(f"* Host SHA-256 {host['sha256']} · 输入 {host['fingerprint']}", file=output)
     for name, row in [("Host", host), *report.get("suites", {}).items()]:
@@ -243,6 +250,11 @@ def verify_quick_jobs(api, run):
 def final_summary(state, result):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         print(f"## CM Acceptance · {result}", file=output)
+        if "cost" in state:
+            total = state["cost"]["totals"]
+            print(f"实际任务 {state['cost']['runs']}，runner 占用 {total.get('runner', 0):.1f} s，"
+                  f"排队 {total.get('queue', 0):.1f} s，共享等待 {state.get('shared_wait', 0):.1f} s，"
+                  f"候选等待 {state.get('elapsed', 0):.1f} s。", file=output)
         batch = state["batch"]
         source = batch["candidate"]["source"]
         print(f"PR #{source['pr']} · head {source['head_sha']} · base {source['base_sha']}", file=output)
@@ -252,6 +264,8 @@ def final_summary(state, result):
         print(f"[Quick {quick['id']}/{quick['attempt']}]({link}) · {state['quick_result']}", file=output)
         if batch["route"]["targets"] and not batch["candidate"]["authorized"]:
             print("* 等待维护者批准当前来源提交和目标分支", file=output)
+        for platform,reasons in batch["route"].get("excluded",{}).items():
+            print(f"* {platform} 无影响，未派发 · {', '.join(reasons)}",file=output)
         for target in batch["route"]["targets"]:
             if target["blocked_by"]:
                 print(f"* {target['platform']} 等待 {target['blocked_by']}", file=output)
@@ -269,8 +283,19 @@ def final_summary(state, result):
                               f"[原生 Ubuntu 冒烟]({item['job']})", file=output)
                     times = item["seconds"]
                     print(f"  * 排队 {times['queue']:.1f} s · 作业 {times['job']:.1f} s · 总计 {times['total']:.1f} s", file=output)
-            if entry.get("verified"):
-                describe(entry, output)
+            for name,prior in entry.get("choice",{}).get("hits",{}).items():
+                source=prior["origin"]
+                url=f"https://github.com/{source['repository']}/actions/runs/{source['run']}/attempts/{source['attempt']}"
+                print(f"* {name} 继承通过 · [原始运行 {source['run']}]({url}) · {prior['fingerprint']}",file=output)
+            if entry.get("inherited"):
+                print("* 已核对全部必需证据，未派发构建库",file=output)
+            elif entry.get("verified"):
+                describe(dict(entry,plan=entry.get("wire",entry["plan"])), output)
+        for task in state.get("flow",{}).get("productions",{}).values():
+            p = task["plan"]
+            for item in task["attempts"]:
+                print(f"* {p['platform']} 生产代次 {p['generation']} [{item['id']}]({item['url']}) · "
+                      f"{item.get('conclusion','pending')} · Host 启动 {item.get('usage',{}).get('host_starts','待核对')}",file=output)
 
 
 def supervise(batch, actor, repositories, current, api=api, save=persist, pause=time.sleep,
@@ -287,12 +312,16 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
         initial = previous["batch"]
         require(previous.get("decision") == "renew" and initial["dispatch"] == control
                 and initial["candidate"] == batch["candidate"]
+                and initial.get("manifest") == batch.get("manifest")
                 and all(initial["quick"][k] == batch["quick"][k] for k in ("id", "attempt"))
-                and [r["plan"] for r in previous["results"]] == initial["plans"],
+                and (all(r["plan"] in initial["plans"] for r in previous["results"]) if "flow" in previous
+                     else [r["plan"] for r in previous["results"]] == initial["plans"]),
                 "不能跨候选或批次恢复调度")
         state, batch, pending = previous, initial, []
 
     def stop():
+        if "flow" in state:
+            flow.withdraw(api,actor,control,control)
         for entry in state["results"]:
             if "verified" not in entry:
                 repo = entry["plan"]["worker"]["repository"]
@@ -315,19 +344,32 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
                     or (not candidate["authorized"] and batch["route"]["targets"])):
                 stop()
                 break
-            for plan in pending:
-                item = enqueue(api, plan)
-                state["results"].append(dict(plan=plan, attempts=[item]))
+            if pending and batch.get("manifest"):
+                state["flow"]=flow.reserve(api,batch)
+                pending.clear()
                 save(state)
-            pending.clear()
-            for entry in state["results"]:
-                if "verified" not in entry:
-                    collect(api, entry, actor)
+            if "flow" in state:
+                work=state["flow"]
+                ready=flow.advance(api,batch,work,actor,enqueue,collect)
+                state["results"]=work["results"]
+                if not ready and any(len(p["subscribers"])>1 for p in work["pending"]["producers"].values()):
+                    state["shared_wait"]=time.time()-work["since"]
+                save(state)
+            else:
+                for plan in pending:
+                    item = enqueue(api, plan)
+                    state["results"].append(dict(plan=plan, attempts=[item]))
                     save(state)
-            if run["status"] == "completed" and all("verified" in r for r in state["results"]):
+                pending.clear()
+                for entry in state["results"]:
+                    if "verified" not in entry:
+                        collect(api, entry, actor, batch)
+                        save(state)
+                ready=all("verified" in r for r in state["results"])
+            if run["status"] == "completed" and ready:
                 final = quick()
                 result = decision(batch, current(), final, state["results"])
-                if result == "success" and not verify_quick_jobs(api, final):
+                if result in ("success","pending") and not verify_quick_jobs(api, final):
                     state["quick_result"] = "缺少已通过的必需快速检查作业"
                     result = "failure"
                 break
@@ -339,15 +381,64 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
         stop()
         raise
     state["decision"] = result
+    if run.get("created_at"):
+        state["elapsed"] = max(0, time.time() - date(run["created_at"]).timestamp())
+    producers=list(state.get("flow",{}).get("productions",{}).values())
+    state["cost"] = summarize([dict(state,results=producers+state["results"])])
     save(state)
     return state
 
 
+def manual(data):
+    batch=data["batch"]
+    actor=data["actor"]
+    deadline=time.monotonic()+45*60
+    if os.getenv("CM_RESUME")=="true":
+        state=json.loads(LEDGER.read_text(encoding="utf-8"))
+        require(state["batch"]==batch,"手动验收来源已变化")
+    else:
+        state=dict(batch=batch,flow=flow.reserve(api,batch))
+        persist(state)
+    work=state["flow"]
+    try:
+        while True:
+            ready=flow.advance(api,batch,work,actor,enqueue,collect)
+            state["results"]=work["results"]
+            persist(state)
+            if ready:
+                break
+            if time.monotonic()>=deadline:
+                with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as output:
+                    print("pending=true",file=output)
+                return 0
+            time.sleep(25)
+    except Exception:
+        flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
+        raise
+    flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
+    with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as output:
+        for entry in state["results"]:
+            print(f"### {entry['plan']['platform']} · {entry['plan']['reuse']} · {outcome(entry)}",file=output)
+            for row in entry["attempts"]:
+                print(f"* [{row['id']}]({row['url']})",file=output)
+            if entry["verified"]:
+                describe(entry,output)
+    return int(any(not r.get("verified") for r in state["results"]))
+
+
 def main(data):
+    if data.get("manual"):
+        return manual(data)
     actor = data["actor"]
     repositories = data["repositories"]
     if "cancel" in data:
         sweep(api, repositories, actor, *data["cancel"])
+        _,rid,attempt=data["cancel"]
+        parent=api(f"repos/{CM}/actions/runs/{rid}/attempts/{attempt}")
+        require(parent["id"]==rid and parent["path"]==CONTROL and parent["run_attempt"]==attempt,"清理批次身份")
+        caller=dict(sha=os.environ["GITHUB_WORKFLOW_SHA"],run_id=int(os.environ["GITHUB_RUN_ID"]),
+                    attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]))
+        flow.withdraw(api,actor,caller,dict(sha=parent["head_sha"],run_id=rid,attempt=attempt),finish=True)
         if data["interrupted"]:
             # 派发请求可能已被服务接收，但首次清理时实际运行还没有列出。
             time.sleep(60)

@@ -1,0 +1,329 @@
+"""受信任调度器。生产与消费分别持有可核对、可取消的运行身份。"""
+
+from datetime import datetime, timezone
+import subprocess
+import execution
+import time
+
+from catalog import access
+from contract import split_plan
+from coordination import consumer
+from reservation import exchange
+from review import digest, matches, require
+
+
+def expected(plan, manifest):
+    env = {k: plan[k] for k in ("toolchain", "platform", "pipeline", "environment", "sccache_version", "mbx")}
+    return {
+        key: digest([manifest["version"], env, row, plan["source"]["sha"] if row["unknown"] else None])
+        for key, row in manifest["units"].items()
+    }
+
+
+def reserve(api, batch):
+    registered = [p["worker"] for p in batch["plans"]]
+    tasks = []
+    for plan in batch["plans"]:
+        policy = access(plan, batch["candidate"], registered)
+        tasks.append(
+            dict(
+                plan=plan,
+                policy=policy,
+                units=expected(plan, batch["manifest"]),
+                candidate=batch["candidate"],
+                scripts=execution.sources(plan, batch["manifest"]),
+            )
+        )
+    require(tasks, "没有待调度范围")
+    ack = exchange(api, batch["dispatch"], "reserve", tasks=tasks)
+    flow = dict(
+        tasks=tasks,
+        reservations=[ack["run"]],
+        owners=[ack["ticket"]],
+        pending=ack["state"],
+        productions={},
+        results=[],
+        since=time.time(),
+        fallback=[],
+    )
+    updates = []
+    for task in tasks:
+        sub = flow["pending"]["consumers"][consumer(task["plan"])]
+        if sub["available"]:
+            stale = execution.verify_locations(api, sub["available"].values(), datetime.now(timezone.utc))
+            if stale:
+                updates.append(dict(task=task, ids=sorted(stale)))
+                flow["fallback"].append(
+                    dict(platform=task["plan"]["platform"], reason="miss or expiry", ids=sorted(stale))
+                )
+    if updates:
+        update(api, batch, flow, "expire", updates)
+    return flow
+
+
+def producer(info, scope):
+    return split_plan(
+        info["plan"], "produce", info["request"], info["generation"], scope, info["fingerprints"]
+    )
+
+
+def lookup(api, plan, actor):
+    repo = plan["worker"]["repository"]
+    path = f"repos/{repo}/actions/workflows/build.yml/runs?branch=ci-test&event=workflow_dispatch"
+    found = []
+    for page in range(1, 11):
+        rows = api(path + f"&per_page=100&page={page}")["workflow_runs"]
+        found.extend(r for r in rows if matches(plan, r, actor))
+        if len(rows) < 100 or found:
+            break
+    require(len(found) <= 1, "生产请求对应多个运行")
+    if found:
+        (row,) = found
+        require(row["run_attempt"] == 1, "未登记的生产尝试")
+        return dict(id=row["id"], attempt=1, url=row["html_url"])
+    return None
+
+
+def start(api, plan, actor, enqueue, owner):
+    if owner:
+        try:
+            return enqueue(api, plan)
+        except (subprocess.SubprocessError, TimeoutError, KeyError):
+            # 已保存派发意图，依据固定入口的请求编号找回，绝不因响应失联重发。
+            pass
+    return lookup(api, plan, actor)
+
+
+def binding(entry):
+    plan = entry["plan"]
+    attempt = entry["attempts"][-1]
+    return dict(
+        request=plan["request"],
+        generation=plan["generation"],
+        run=dict(
+            id=attempt["id"],
+            attempt=attempt["attempt"],
+            repository=plan["worker"]["repository"],
+            request=plan["request"],
+            generation=plan["generation"],
+        ),
+    )
+
+
+def update(api, batch, flow, action, updates):
+    ack = exchange(api, batch["dispatch"], action, updates=updates)
+    flow["pending"] = ack["state"]
+    flow["owners"].append(ack["ticket"])
+    flow["reservations"].append(ack["run"])
+
+
+def advance(api, batch, flow, actor, enqueue, collect):
+    bases = batch["plans"]
+    attach, publish, failed = [], [], []
+    for task in flow["tasks"]:
+        plan, scope = task["plan"], task["policy"]["scope"]
+        sub = flow["pending"]["consumers"][consumer(plan)]
+        for request in sub["requests"]:
+            record = flow["pending"]["producers"][request]
+            if record["phase"] in ("published", "partial", "failed", "cancelled"):
+                continue
+            wire = producer(record, scope)
+            job = flow["productions"].get(request)
+            if job is None:
+                job = flow["productions"][request] = dict(plan=wire, attempts=[], created=time.time())
+                initial = start(api, wire, actor, enqueue, record["owner"] in flow["owners"])
+                if initial:
+                    job["attempts"].append(initial)
+            if not job["attempts"]:
+                found = lookup(api, wire, actor)
+                if not found:
+                    require(time.time() - job["created"] < 300, "派发状态未确认，停止重复派发")
+                    continue
+                job["attempts"].append(found)
+            # 只有仓库、平台、受信任策略和逐单元输入均相同时才核对跨来源生产。
+            require(
+                all(record["fingerprints"][k] == task["units"][k] for k in sub["requests"][request]),
+                "共享任务的源码闭包已经变化",
+            )
+            original = record["plan"]
+            require(
+                original["worker"] == plan["worker"]
+                and original["platform"] == plan["platform"]
+                and original["pipeline"] == plan["pipeline"],
+                "生产者版本变化",
+            )
+            if "verified" not in job:
+                context = dict(
+                    batch,
+                    plans=[original],
+                    candidate=record["candidate"],
+                    manifest=dict(batch["manifest"], sha=original["source"]["sha"]),
+                )
+                collect(api, job, actor, context)
+            info = binding(job)
+            if job.get("verified"):
+                publish.append(dict(info, records=job["productions"]))
+            elif job.get("verified") is False:
+                attempt = job["attempts"][-1]
+                observation = dict(
+                    id=attempt["id"],
+                    attempt=attempt["attempt"],
+                    status="completed",
+                    conclusion=attempt.get("conclusion") or "failure",
+                    step="ended",
+                    cause=attempt.get("infrastructure"),
+                )
+                failed.append(dict(info, observation=observation))
+            elif not record.get("run"):
+                attach.append(info)
+    for action, updates in (("attach", attach), ("publish", publish), ("failure", failed)):
+        if updates:
+            update(api, batch, flow, action, updates)
+
+    for task in flow["tasks"]:
+        plan = task["plan"]
+        key = consumer(plan)
+        state = flow["pending"]
+        sub = state["consumers"][key]
+        result = next((r for r in flow["results"] if r["plan"] == plan), None)
+        if result is None:
+            records = dict(sub["available"])
+            waiting = False
+            for token, keys in sub["requests"].items():
+                p = state["producers"][token]
+                if p["phase"] in ("reserved", "dispatched", "running"):
+                    waiting = True
+                for r in p["records"]:
+                    if r["key"] in keys:
+                        records[r["key"]] = r
+            if waiting:
+                continue
+            if records.keys() != task["units"].keys():
+                failed_job = next(
+                    (
+                        flow["productions"][k]
+                        for k in reversed(sub["requests"])
+                        if k in flow["productions"] and not flow["productions"][k].get("verified")
+                    ),
+                    None,
+                )
+                attempts = failed_job["attempts"] if failed_job else []
+                flow["results"].append(
+                    dict(plan=plan, verified=False, error="生产输入不完整", attempts=attempts)
+                )
+                continue
+            token = digest([key, "accept", sorted(records)])
+            now = datetime.now(timezone.utc)
+            update(
+                api, batch, flow, "select", [dict(consumer=key, request=token, task=task, programs=records)]
+            )
+            choice = flow["pending"]["consumers"][key]["choice"]
+            hits = choice["hits"]
+            if hits:
+                selected = list(hits.values())
+                if hits.get("rust", {}).get("fixture") and any(
+                    k not in ("rust", "cli") for k in choice["missing"]
+                ):
+                    selected.append(dict(origin=hits["rust"]["fixture"]))
+                stale = execution.verify_locations(api, selected, now)
+                if stale:
+                    update(
+                        api, batch, flow, "invalidate", [dict(consumer=key, request=token, ids=sorted(stale))]
+                    )
+                    choice = flow["pending"]["consumers"][key]["choice"]
+                    hits = choice["hits"]
+            stages, suites = execution.stages(plan, choice)
+            if not stages:
+                flow["results"].append(
+                    dict(
+                        plan=plan, verified=True, attempts=[], choice=choice, inherited=True, programs=records
+                    )
+                )
+                continue
+            actual = dict(plan, stages=stages, suites=suites)
+            carry = None
+            if "rust" in hits:
+                prior = hits["rust"]
+                carry = dict(report=prior["origin"]["id"], fingerprint=prior["fingerprint"], fixture=None)
+                if any(name != "cli" for name in suites):
+                    ref = prior["fixture"]
+                    carry["fixture"] = {k: ref[k] for k in ("id", "run", "attempt", "digest")}
+            wire = split_plan(
+                actual,
+                "accept",
+                token,
+                1,
+                task["policy"]["scope"],
+                task["units"],
+                records.values(),
+                carry=carry,
+            )
+            initial = start(api, wire, actor, enqueue, True)
+            require(initial, "验收派发未确认")
+            result = dict(plan=plan, wire=wire, attempts=[initial], choice=choice)
+            flow["results"].append(result)
+        if "verified" not in result:
+            current = dict(result, plan=result["wire"])
+            collect(api, current, actor, dict(batch, choice=result["choice"]))
+            result.update(current, plan=plan)
+            if current.get("verified"):
+                update(
+                    api,
+                    batch,
+                    flow,
+                    "conclude",
+                    [dict(consumer=key, request=current["plan"]["request"], proofs=current["proofs"])],
+                )
+    return len(flow["results"]) == len(bases) and all("verified" in r for r in flow["results"])
+
+
+def withdraw(api, actor, caller, control, *, finish=False, pause=time.sleep):
+    # 退订的控制端可以被中断。默认分支 cleanup 仍会重新检查并执行延迟取消。
+    ack = exchange(api, caller, "leave", control=control)
+    if not finish:
+        return
+    pending = {
+        token: p
+        for token, p in ack["state"]["producers"].items()
+        if p["phase"] in ("dispatched", "running") and p["idle"] is not None
+    }
+    if not pending:
+        return
+    until = max(p["idle"] for p in pending.values()) + 300
+    pause(max(0, until - time.time()))
+    updates = []
+    for key, p in pending.items():
+        wire = producer(p, p["scope"])
+        if p["run"] is None:
+            found = lookup(api, wire, actor)
+            if not found:
+                continue
+            rid = found["id"]
+        else:
+            rid = p["run"]
+        repo = wire["worker"]["repository"]
+        run = api(f"repos/{repo}/actions/runs/{rid}")
+        require(matches(wire, run, actor) and run["run_attempt"] == 1 and run["id"] == rid, "清理生产身份")
+        if run["status"] != "completed":
+            updates.append(
+                dict(
+                    request=key,
+                    generation=p["generation"],
+                    run=dict(id=rid, attempt=1, request=key, generation=p["generation"], repository=repo),
+                    observation=dict(id=rid, attempt=1, status=run["status"]),
+                )
+            )
+    if updates:
+        state = exchange(api, caller, "cancel", updates=updates)["state"]
+        for item in updates:
+            p = state["producers"][item["request"]]
+            if p["phase"] == "cancelled" and p["run"] == item["run"]["id"]:
+                repo = p["plan"]["worker"]["repository"]
+                path = f"repos/{repo}/actions/runs/{p['run']}"
+                latest = api(path)
+                require(
+                    matches(producer(p, p["scope"]), latest, actor) and latest["run_attempt"] == 1,
+                    "取消前核对失败",
+                )
+                if latest["status"] != "completed":
+                    api(path + "/cancel", {})

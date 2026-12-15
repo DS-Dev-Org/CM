@@ -26,7 +26,7 @@ def worker_identity(run, repository, actor):
 def binding(run, repository, actor):
     if not worker_identity(run, repository, actor):
         return None
-    found = re.fullmatch(r"CM test ([a-z0-9-]+) ([1-9]\d*)-([1-9]\d*) ([a-f0-9]{40}) PR([1-9]\d*)",
+    found = re.fullmatch(r"CM test ([a-z0-9-]+) ([1-9]\d*)-([1-9]\d*) ([a-f0-9]{40}) PR([1-9]\d*)(?: accept [0-9a-f]{64} [1-9]\d*)?",
                          run["display_title"])
     if not found:
         return None
@@ -40,6 +40,10 @@ def matches(plan, run, actor):
     worker, source, dispatch = (plan[k] for k in ("worker", "source", "dispatch"))
     if worker["branch"] != "ci-test" or worker["sha"] != run["head_sha"]:
         return False
+    if plan.get("schema") == 3:
+        title = (f"CM test {plan['platform']} {dispatch['run_id']}-{dispatch['attempt']} {source['sha']} "
+                 f"PR{source['pr'] or ''} {plan['role']} {plan['request']} {plan['generation']}")
+        return worker_identity(run, worker["repository"], actor) and run["display_title"] == title
     if plan["purpose"] == "pr":
         return (plan["pipeline"] == "standard" and binding(run, worker["repository"], actor)
                 == (source["pr"], dispatch["run_id"], dispatch["attempt"], source["sha"]))
@@ -62,7 +66,7 @@ def infrastructure(conclusion, message):
     if conclusion != "failure":
         return None
     lower = message.lower()
-    if any(s in lower for s in ("assertion", "test result: failed", "could not compile",
+    if any(s in lower for s in ("assertion", "test result: failed", "test timeout", "could not compile",
             "error[e", "out of memory", "oom", "sigkill", "exit code 137", "cancelled")):
         return None
     for name, signals in (
@@ -101,7 +105,7 @@ def validate_report(plan, run, report):
     require(report["pipeline"] == ("sccache" if plan["pipeline"] == "standard" else "mbx"), "流水线")
     require(sha256(report["manifest_sha256"]), "程序清单")
     programs = report["programs"]
-    require("host" in programs and all(sha256(v["sha256"]) and sha256(v["fingerprint"])
+    require(("host" in programs or plan.get("role") == "produce") and all(sha256(v["sha256"]) and sha256(v["fingerprint"])
             for v in programs.values()), "编译输入或二进制摘要")
     counts = report["compile_counts"]
     require(counts.keys() == programs.keys(), "实际编译清单")
@@ -109,13 +113,15 @@ def validate_report(plan, run, report):
         count = counts[key]
         require(type(count) is int and (count, program["action"]) in ((0, "restored"), (1, "compiled")),
                 "实际编译次数")
+        if plan.get("schema") == 3:
+            require(count == int(plan["role"] == "produce"), "编译与验收角色不符")
         if count:
             require("source" not in program, "实编程序不能标注恢复来源")
         else:
-            require(plan["purpose"] == "pr" and plan["reuse"] == "auto"
-                    and plan["pipeline"] == "standard" and isinstance(program.get("source"), dict),
+            require((plan.get("role") == "accept" or (plan["purpose"] == "pr" and plan["reuse"] == "auto"
+                    and plan["pipeline"] == "standard")) and isinstance(program.get("source"), dict),
                     "未核对的程序来源")
-    if plan["reuse"] != "auto" or plan["pipeline"] == "mbx":
+    if plan.get("schema") != 3 and (plan["reuse"] != "auto" or plan["pipeline"] == "mbx"):
         require(all(n == 1 for n in counts.values()), "要求实编译")
     require(report["required_stages_passed"] is True and all(report["steps"][s]["status"] == "passed"
             for s in plan["stages"]), "阶段未通过")

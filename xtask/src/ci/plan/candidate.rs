@@ -32,6 +32,7 @@ pub(in crate::ci) enum Purpose {
 #[serde(rename_all = "lowercase")]
 pub(in crate::ci) enum Reuse {
     Auto,
+    Retest,
     Rebuild,
     Clean,
     Cold,
@@ -126,7 +127,9 @@ impl Request {
         if self.purpose == Purpose::MbxUpgrade && kind != Kind::Mbx {
             return Err("升级检查只能进入 mbx 库".into());
         }
-        if (kind == Kind::Mbx || self.purpose == Purpose::Compare) && self.reuse == Reuse::Auto {
+        if (kind == Kind::Mbx || self.purpose == Purpose::Compare)
+            && matches!(self.reuse, Reuse::Auto | Reuse::Retest)
+        {
             return Err("mbx 和对照任务必须实际编译".into());
         }
         let Some((last, selected)) = self.stages.split_last() else {

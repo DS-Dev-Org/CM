@@ -143,9 +143,42 @@ pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Resu
         "size": platform.sccache_size,
     });
     let check = include_str!("verify_plan.py")
+        .replace("# @CONTRACT@", include_str!("contract.py"))
         .replace("# @RESTORE@", include_str!("restore.py"))
         .replace("@APP_ID@", &DISPATCH_ACTOR.to_string())
         .replace("@POLICY@", &policy.to_string())
+        .lines()
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("          {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let groups = [
+        "host",
+        "mod-example-tool",
+        "rust-author",
+        "rust-ext",
+        "rust-state",
+        "rust-runtime",
+        "rust-sdk",
+        "rust-tools",
+        "rust-core",
+    ];
+    let uploads = groups
+        .iter()
+        .map(|name| {
+            include_str!("group-upload.yml")
+                .trim_end()
+                .replace("@GROUP@", name)
+                .replace("@DAYS@", if *name == "host" { "30" } else { "14" })
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let split = include_str!("bundles.py")
         .lines()
         .map(|line| {
             if line.is_empty() {
@@ -189,6 +222,10 @@ pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Resu
     Ok(
         linux::jobs(&format!("{before}{build}{after}"), platform, true)
             .replace("@GATE@", &check)
+            .replace("@SPLIT_SCRIPT@", &split)
+            .replace("@GROUP_UPLOADS@", &uploads)
+            .replace("@COMPILER@",if kind==Kind::Mbx {"mbx"}else{"restore-sccache"})
+            .replace("@MATCHED@",if kind==Kind::Mbx {""}else{"          CM_SCCACHE_MATCHED: ${{ steps.restore-sccache.outputs.cache-matched-key }}"})
             .replace("@PYTHON@", python)
             .replace("@CONTAINER@", &container)
             .replace("@CONTAINER_SETUP@", setup)

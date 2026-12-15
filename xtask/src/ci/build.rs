@@ -5,20 +5,22 @@
 
 mod artifacts;
 mod matrix;
+mod meter;
 mod nextest;
 mod programs;
+mod recipe;
 pub(super) use matrix::{verify_matrix, verify_move};
+use recipe::Cache;
 
 use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 
 use super::plan::{Stage, stages};
-use super::{Platform, Result, SCCACHE_DIR, capture, command, run_command, tools};
+use super::{Platform, Result, capture, command, run_command, tools};
 
 const UPSTREAM: &str = "target/upstream/codex/codex-rs";
 const OUTPUT: &str = "target/ci-output";
@@ -61,51 +63,6 @@ pub(super) fn prepare(root: &Path, platform: &Platform) -> Result {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Cache {
-    None,
-    Sccache,
-    Mbx,
-}
-
-impl Cache {
-    fn name(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Sccache => "sccache",
-            Self::Mbx => "mbx",
-        }
-    }
-
-    fn cargo(self, root: &Path, platform: &Platform, directory: &Path) -> Command {
-        let mut cargo = command(directory, if self == Self::Mbx { "mbx" } else { "cargo" });
-        cargo.envs([
-            ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
-            ("CARGO_PROFILE_TEST_DEBUG", "line-tables-only"),
-        ]);
-        if self == Self::Sccache {
-            Self::sccache_env(root, platform, &mut cargo);
-            cargo
-                .env("RUSTC_WRAPPER", tools::sccache(root, platform))
-                .env("CARGO_INCREMENTAL", "0");
-        } else if self == Self::None {
-            cargo.env("CARGO_INCREMENTAL", "0");
-        }
-        cargo
-    }
-
-    fn sccache_env(root: &Path, platform: &Platform, cmd: &mut Command) {
-        cmd.env("SCCACHE_DIR", root.join(SCCACHE_DIR))
-            .env(
-                "SCCACHE_CACHE_SIZE",
-                env::var("SCCACHE_CACHE_SIZE")
-                    .as_deref()
-                    .unwrap_or(platform.sccache_size),
-            )
-            .env("SCCACHE_IDLE_TIMEOUT", "0");
-    }
-}
-
 fn authorized_stages(
     requested: Option<&str>,
     dispatch: Option<&Value>,
@@ -143,6 +100,26 @@ fn authorized_stages(
                 && plan["pipeline"] == mode.name()
                 && plan.get("source").is_none()
                 && plan.get("purpose").is_none()
+        }
+        Some(3) => {
+            let route = &plan["role"];
+            ((route == "produce"
+                && plan["stages"] == json!(["setup", "compile", "report"])
+                && plan["suites"] == json!([]))
+                || (route == "accept" && plan["origins"].as_array().is_some_and(|o| !o.is_empty())))
+                && plan["request"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && plan["generation"].as_u64().is_some_and(|n| n > 0)
+                && plan["source"]["sha"] == sha
+                && plan["cache"]["write"] == false
+                && plan["worker"]["branch"] == "ci-test"
+                && plan["pipeline"]
+                    == if mode == Cache::Mbx {
+                        "mbx"
+                    } else {
+                        "standard"
+                    }
         }
         Some(2) => {
             plan["source"]["sha"] == sha
@@ -303,7 +280,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         && let Ok(repository) = env::var("GITHUB_REPOSITORY")
         && repository.contains("/CM-build-")
     {
-        let branch = if plan["schema"] == 2 {
+        let branch = if matches!(plan["schema"].as_u64(), Some(2 | 3)) {
             "refs/heads/ci-test"
         } else {
             "refs/heads/main"
@@ -378,6 +355,26 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 {
                     Err("需要先成功执行 compile 阶段".into())
                 }
+                Stage::Test
+                    if dispatch
+                        .as_ref()
+                        .is_some_and(|p| p["role"] == "accept" && p["carry"].is_object()) =>
+                {
+                    let carry = &dispatch.as_ref().unwrap()["carry"];
+                    let source = root
+                        .parent()
+                        .ok_or("缺少受信任目录")?
+                        .join("cm-verified/fixtures");
+                    if !source.symlink_metadata()?.is_dir()
+                        || carry["report"].as_u64().is_none_or(|n| n == 0)
+                    {
+                        return Err("缺少 Rust 原始记录或夹具".into());
+                    }
+                    fs::rename(source, root.join("target/host-fixtures"))?;
+                    report["test_source"] = carry.clone();
+                    report["tests"] = json!("passed");
+                    Ok(())
+                }
                 Stage::Test => {
                     let result = programs::run(root, platform, &mut report).and_then(|()| {
                         if dispatch.as_ref().is_some_and(|p| {
@@ -407,7 +404,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 Stage::Report if native => {
                     // 编译作业已记录缓存和编译产物。原生作业没有相应的凭据和步骤输出。
                     let plan = dispatch.as_ref().ok_or("缺少派发计划")?;
-                    if plan["schema"] == 2 {
+                    if matches!(plan["schema"].as_u64(), Some(2 | 3)) {
                         report["required_stages_passed"] =
                             json!(super::reports::test_stages_complete(plan, &report));
                     }
@@ -415,7 +412,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 }
                 Stage::Report => (|| -> Result {
                     if let Some(plan) = dispatch.as_ref()
-                        && plan["schema"] == 2
+                        && matches!(plan["schema"].as_u64(), Some(2 | 3))
                     {
                         artifacts::annotate(&mut report, plan)?;
                     }
@@ -466,6 +463,8 @@ fn begin_stage(root: &Path, report: &mut Value, stage: Stage) -> Result {
         && let Some(report) = report.as_object_mut()
     {
         report.remove("compile_counts");
+        report.remove("compiler_runs");
+        report.remove("transfers");
         report.remove("programs");
         report.remove("manifest_sha256");
         report.remove("nextest_inputs");
@@ -572,42 +571,10 @@ fn compile_mods(root: &Path, platform: &Platform, mode: Cache) -> Result {
     for fixture in fs::read_dir(root.join("tests/mods"))? {
         let directory = fixture?.path();
         if directory.join("Cargo.toml").is_file() {
-            compile_mod(root, platform, mode, &directory)?;
+            run_command(&mut recipe::test_mod(root, platform, mode, &directory))?;
         }
     }
     Ok(())
-}
-
-fn compile_mod(root: &Path, platform: &Platform, mode: Cache, directory: &Path) -> Result {
-    run_command(
-        mode.cargo(root, platform, directory)
-            .args(["build", "--lib", "--locked"])
-            .env_remove("CARGO_BUILD_TARGET")
-            .env("CARGO_TARGET_DIR", root.join(TEST_MODS)),
-    )
-}
-
-fn compile_host(root: &Path, upstream: &Path, platform: &Platform, mode: Cache) -> Result {
-    let toolchain = upstream_toolchain(upstream)?;
-    let mut build = mode.cargo(root, platform, upstream);
-    build.env("RUSTUP_TOOLCHAIN", toolchain);
-    build.args([
-        "build",
-        "--locked",
-        "--release",
-        "-p",
-        "codex-cli",
-        "--bin",
-        "cm",
-    ]);
-    build.env("CARGO_TARGET_DIR", upstream.join("target"));
-    build.env("CARGO_PROFILE_RELEASE_DEBUG", "0");
-    build.env("CARGO_PROFILE_RELEASE_LTO", "false");
-    build.env("CARGO_PROFILE_RELEASE_STRIP", "symbols");
-    if let Some(target) = platform.target() {
-        build.args(["--target", target]);
-    }
-    run_command(&mut build)
 }
 
 pub(super) fn windows_temp(platform: &Platform) -> Result<Option<tempfile::TempDir>> {

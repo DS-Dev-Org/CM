@@ -105,6 +105,7 @@ impl Selection {
         let reuse = match (get("--reuse"), get("--rebuild").is_some()) {
             (Some("rebuild") | None, true) | (Some("rebuild"), false) => Reuse::Rebuild,
             (Some("auto") | None, false) => Reuse::Auto,
+            (Some("retest"), false) => Reuse::Retest,
             (Some("clean"), false) => Reuse::Clean,
             (Some("cold"), false) => Reuse::Cold,
             _ => return Err("复用模式无效或与 --rebuild 冲突".into()),
@@ -211,6 +212,28 @@ pub(super) fn queue(root: &Path) -> Result {
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    if selected.pipeline == Kind::Standard
+        && matches!(selected.reuse, Reuse::Auto | Reuse::Retest)
+        && selected.stages.iter().any(|s| s == "test")
+        && selected.sha == dispatch.sha
+    {
+        use std::process::Stdio;
+        let batch = json!({"candidate":{"authorized":true,"ref":"refs/heads/main",
+            "source":plans[0]["source"],"head_repo":REPOSITORY,"approval":null},
+            "plans":plans,"dispatch":dispatch,"manifest": super::fingerprint::git::expected(root,&selected.sha)?});
+        let mut child = command(root, "python3")
+            .args(["-I", "-B", "xtask/src/ci/monitor.py"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        serde_json::to_writer(
+            child.stdin.take().ok_or("手动调度输入缺失")?,
+            &json!({"actor":workers::DISPATCH_ACTOR,"manual":true,"batch":batch}),
+        )?;
+        if !child.wait()?.success() {
+            return Err("手动验收失败，检查原始运行与调度报告".into());
+        }
+        return Ok(());
+    }
     submit(root, &plans)
 }
 
@@ -244,8 +267,17 @@ mod tests {
     }
 
     #[test]
+    fn retest_cli_requires_new_execution_without_forcing_compilation() {
+        let task=parse("--ref main --platforms windows-arm64 --pipeline standard --stages smoke --suites cli --reuse retest").unwrap();
+        assert_eq!(task.reuse, Reuse::Retest);
+        assert_eq!(task.suites, ["cli"]);
+        assert_eq!(task.stages, ["setup", "compile", "test", "smoke", "report"]);
+        assert!(parse("--ref main --pipeline mbx --reuse retest").is_err());
+    }
+
+    #[test]
     fn manual_selection_freezes_revision_and_supports_four_modes() {
-        for mode in ["auto", "rebuild", "clean", "cold"] {
+        for mode in ["auto", "retest", "rebuild", "clean", "cold"] {
             let task = parse(&format!(
                 "--ref demo --platforms linux-x64,windows-arm64 --suites model-io --reuse {mode}"
             ))

@@ -18,6 +18,17 @@ def check(plan, actual=env):
 
 
 assert check(original) == original
+units = {"host":"b"*64}
+production = gate["split_plan"](original,"produce","a"*64,1,"c"*64,units)
+assert check(production) == production
+for change in [dict(role="shell"),dict(command="anything"),dict(generation=0),
+               dict(schema=4),dict(units={"../bad":"a"*64}),dict(request="old"),
+               dict(worker=dict(worker,sha="0"*40)),dict(role="accept")]:
+    try:
+        check(dict(production,**change))
+    except ValueError:
+        continue
+    raise AssertionError(change)
 new = deepcopy(original)
 new.update(purpose="protocol", stages=["report"], suites=[], reuse="cold")
 new["source"].update(pr=None, head_sha=None, base_sha=None, base_ref=None)
@@ -61,6 +72,23 @@ def reject(call):
     except ValueError:
         return
     raise AssertionError("accepted untrusted evidence")
+
+
+def fence():
+    actor={"id":int(env["GITHUB_ACTOR_ID"])}
+    row=dict(id=101,actor=actor,run_attempt=1,head_sha=worker["sha"],path=worker["path"],
+        display_title=f"CM test {production['platform']} 3456-2 {production['source']['sha']} PR12 produce {'a'*64} 1")
+    actual=dict(env,GITHUB_RUN_ID="101",GITHUB_RUN_ATTEMPT="1")
+    def verify(items,e=actual):
+        gate["verify_producer"](production,e,lambda path:dict(workflow_runs=items))
+    verify([row])
+    reject(lambda:verify([dict(row,id=100),row]))
+    reject(lambda:verify([row],dict(actual,GITHUB_RUN_ATTEMPT="2")))
+    reject(lambda:verify([dict(row,head_sha="2"*40)]))
+    reject(lambda:verify([]))
+
+
+fence()
 
 
 def exercise_metadata():
@@ -126,12 +154,16 @@ def exercise_metadata():
         data = b"fixture bytes, never executed"
         index = dict(version=1, plan=original, run_id=77, attempt=2, required=["host"], programs={
             "host":{"restored":None, "size":len(data), "sha256":hashlib.sha256(data).hexdigest()}})
-        for mode in ("digest","extra","missing","valid"):
+        for mode in ("digest","extra","missing","link","valid"):
             out = base / mode
             out.mkdir()
             with zipfile.ZipFile(path,"w") as z:
                 z.writestr("programs.json",json.dumps(index))
-                if mode!="missing":
+                if mode=="link":
+                    link=zipfile.ZipInfo("host.bin")
+                    link.external_attr=0o120777 << 16
+                    z.writestr(link,data)
+                elif mode!="missing":
                     z.writestr("host.bin",data if mode!="digest" else bytes(len(data)))
                 if mode=="extra":
                     z.writestr("../other",b"extra")
@@ -151,9 +183,21 @@ def exercise_fallbacks():
     import urllib.error
     import ssl
 
+    retry = gate["retry_read"]
+    for code, n in [(404,1),(408,2),(503,2),(401,1),(403,1)]:
+        calls = []
+        def read():
+            calls.append(code)
+            raise urllib.error.HTTPError("fixture",code,"error",{},None)
+        try:
+            retry(read,lambda _:None)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == code and len(calls)==n
+        else:
+            raise AssertionError("未上报网络错误")
     policy = gate["cache_policy"]
     for mode, dependencies, compiler in [
-        ("auto","true","true"),("rebuild","true","true"),
+        ("auto","true","true"),("retest","true","true"),("rebuild","true","true"),
         ("clean","true","false"),("cold","false","false")
     ]:
         calls = []

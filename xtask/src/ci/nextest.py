@@ -7,10 +7,58 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+
+
+def digest(value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def checksum(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def execution(tool, scope, target, config, args, data, selection):
+    # 不把本次候选、工作目录或运行号混入可比较的执行输入。
+    suites = data["rust-suites"]
+    binaries = {name: checksum(suite["binary-path"]) for name, suite in suites.items()}
+    if os.getenv("CM_AUTHOR_BIN"):
+        binaries["aux-cargo-cm"] = checksum(os.environ["CM_AUTHOR_BIN"])
+    ignored = []
+    for name, case, status in selection:
+        if status != "selected":
+            item = suites[name]["testcases"][case]
+            ignored.append([name, case, item.get("ignore-reason") or item["filter-match"].get("reason", status)])
+    env = {key: os.getenv(key) for key in ("ImageOS", "ImageVersion", "RUNNER_OS", "RUNNER_ARCH",
+                                           "AUDITWHEEL_POLICY", "LANG", "LC_ALL", "RUST_BACKTRACE",
+                                           "NEXTEST_TEST_THREADS", "RUST_MIN_STACK")}
+    env.update(machine=platform.machine(), os=platform.system(), release=platform.release(),
+               libc=platform.libc_ver(), python=sys.version)
+    mods = {}
+    if scope == "worker":
+        directory = Path(os.environ["CM_TEST_MODS_TARGET_DIR"]) / "debug"
+        if directory.exists():
+            mods = {file.name: checksum(file) for file in directory.iterdir()
+                    if file.is_file() and file.suffix.lower() in (".dll", ".so", ".dylib")}
+    return dict(domain="cm/execution/rust/1", scope=scope, platform=target, profile="ci",
+                nextest=checksum(tool), runner=checksum(__file__), config=config,
+                environment=env, arguments=args, retries=0, fail_fast=False,
+                binaries=binaries, mods=mods, selection=digest(selection), exclusions=ignored)
+
+
+def evidence(result):
+    # 这是待核对的原始记录，可信控制端还需对照计划和 GitHub 工件。
+    return dict(domain="cm/evidence/rust/1", execution=result.get("fingerprint"),
+                repository=os.getenv("GITHUB_REPOSITORY"), run=os.getenv("GITHUB_RUN_ID"),
+                attempt=os.getenv("GITHUB_RUN_ATTEMPT"), workflow=os.getenv("GITHUB_WORKFLOW_SHA"),
+                junit=result.get("sha256"), uuid=result.get("uuid"), exit=result["exit"],
+                passed=passed(result))
 
 
 def inventory(data):
@@ -131,7 +179,7 @@ def run(tool, scope, platform, dest, args):
     dest.mkdir(parents=True, exist_ok=True)
     junit = Path("target/nextest/ci/junit.xml")
     output = dest / "junit.xml"
-    result = dict(scope=scope, platform=platform, exit=None)
+    result = dict(scope=scope, platform=platform, exit=None, starts=0)
     config = Path(".config/nextest.toml")
     base = [tool, "nextest"]
     common = ["--profile", "ci", "--config-file", str(config.resolve()), *args]
@@ -150,8 +198,13 @@ def run(tool, scope, platform, dest, args):
         expected = inventory(data)
         result["selection"] = [[*key, status] for key, status in sorted(expected.items())]
         result["targets"] = sorted(data["rust-suites"])
+        result["inputs"] = execution(tool, scope, platform, result["config_sha256"], args, data, result["selection"])
+        result["fingerprint"] = digest(result["inputs"])
         start = time.monotonic()
-        result["exit"] = subprocess.run([*base, "run", "--retries", "0", "--no-fail-fast", *common], check=False).returncode
+        with subprocess.Popen([*base, "run", "--retries", "0", "--no-fail-fast", *common]) as proc:
+            result["starts"] = 1
+            (dest / "result.json").write_text(json.dumps(result), encoding="utf-8")
+            result["exit"] = proc.wait()
         result["retries"] = 0
         result["wall_seconds"] = time.monotonic() - start
         raw = junit.read_bytes()
@@ -160,6 +213,8 @@ def run(tool, scope, platform, dest, args):
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
         result["error"] = f"{type(exc).__name__} during list/run/JUnit validation"
         print(exc, file=sys.stderr)
+    result["evidence"] = evidence(result)
+    result["evidence_sha256"] = digest(result["evidence"])
     (dest / "result.json").write_text(json.dumps(result), encoding="utf-8")
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:

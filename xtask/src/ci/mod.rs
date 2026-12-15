@@ -188,6 +188,10 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
     match args {
         [cmd,target] if cmd=="verify-test-move"=>build::verify_move(root,Platform::find(target)?),
         [cmd, target] if cmd == "verify-preparation" => build::verify_matrix(root,Platform::find(target)?),
+        [cmd, revision] if cmd=="source-inputs" => {
+            println!("{}",fingerprint::git::expected(root,revision)?);
+            Ok(())
+        }
         [cmd, target] if cmd == "fingerprints" => fingerprint::preview(root,Platform::find(target)?),
         [command, options @ ..] if command=="manual" => manual::select(root,options),
         [command, scope] if command=="schedule" && scope=="pr" => batch::schedule(root,false),

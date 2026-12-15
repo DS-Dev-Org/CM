@@ -147,6 +147,7 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
         "source":{"pr":13,"repository":"DS-Dev-Org/CM","base_ref":"fixture","sha":"b".repeat(40)},
         "pipeline":"standard","platform":platform.name,"environment":platform.test_environment(),
         "worker":{"branch":"ci-test","sha":"a".repeat(40)}});
+    verify_groups(source, root, &upstream, platform, &available, &plan)?;
     let mut index = super::artifacts::Index {
         version: 1,
         run_id: 15,
@@ -269,6 +270,132 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
     Ok(())
 }
 
+fn verify_groups(
+    source: &Path,
+    root: &Path,
+    upstream: &Path,
+    platform: &Platform,
+    programs: &programs::Programs,
+    plan: &serde_json::Value,
+) -> Result {
+    use super::artifacts::{Index, verified};
+    let units = fingerprint::inventory(root, platform, "none", Some(upstream))?;
+    let mut production = plan.clone();
+    production["schema"] = json!(3);
+    production["role"] = json!("produce");
+    production["scope"] = json!("a".repeat(64));
+    production["worker"]["sha256"] = json!("c".repeat(64));
+    production["worker"]["repository"] = json!("fixture/build");
+    let mut index = Index {
+        version: 1,
+        run_id: 21,
+        attempt: 1,
+        plan: production.clone(),
+        programs: programs::Programs::new(),
+        required: programs.keys().cloned().collect(),
+    };
+    for item in programs.values() {
+        index.stage(root, item)?;
+    }
+    capture(
+        command(root, if cfg!(windows) { "python" } else { "python3" })
+            .args(["-I", "-B"])
+            .arg(source.join("xtask/src/ci/bundles.py"))
+            .arg("target/ci-upload/21-1")
+            .env("GITHUB_RUN_ID", "21")
+            .env("GITHUB_RUN_ATTEMPT", "1")
+            .env("GITHUB_OUTPUT", root.join("target/group-output"))
+            .env("CM_PLAN", production.to_string()),
+    )?;
+    let mut acceptance = production.clone();
+    acceptance["role"] = json!("accept");
+    acceptance["source"]["pr"] = json!(51);
+    acceptance["source"]["sha"] = json!("e".repeat(40));
+    let staging = root.join("target/verified-groups");
+    fs::create_dir_all(&staging)?;
+    let mut origins = Vec::new();
+    let mut files = Vec::new();
+    for (i, group) in ["rust-core", "mod-a", "mod-b", "host"].iter().enumerate() {
+        let id = 90 + i;
+        let folder = root.join("target/ci-upload/groups-21-1").join(group);
+        let data: Index = serde_json::from_slice(&fs::read(folder.join("programs.json"))?)?;
+        if data.version != 2
+            || data.programs.len() != 1
+            || (i == 0 && data.programs.contains_key("host"))
+        {
+            return Err("恢复了无关程序".into());
+        }
+        let mut selected = json!({});
+        for (key, p) in data.programs {
+            selected[key] =
+                json!({"fingerprint":p.fingerprint.digest,"sha256":p.sha256,"size":p.size});
+        }
+        fs::rename(&folder, staging.join(id.to_string()))?;
+        let digest = format!("sha256:{id:064x}");
+        origins.push(
+            json!({"id":id,"run":21,"attempt":1,"digest":digest,"name":group,
+            "source":production["source"]["sha"],"worker":production["worker"]["sha"],
+            "template":production["worker"]["sha256"],"programs":selected}),
+        );
+        files.push(
+            json!({"id":id,"run":21,"attempt":1,"digest":digest,"sha":production["source"]["sha"]}),
+        );
+    }
+    acceptance["origins"] = json!(origins);
+    let pending = staging.join("sources.json");
+    let write = |count: usize| {
+        fs::write(
+            &pending,
+            json!({"reason":"verified","sources":&files[..count]}).to_string(),
+        )
+    };
+    write(1)?;
+    let mut report = json!({"role":"accept"});
+    let single = verified(root, &units, &mut report, &acceptance, &staging)?;
+    if single.len() != 1
+        || !single.contains_key("test-unit-lib-unit")
+        || programs::assemble(
+            root,
+            upstream,
+            platform,
+            Cache::None,
+            &mut report,
+            &units,
+            single,
+        )
+        .is_ok()
+        || report.get("compiler_runs").is_some()
+    {
+        return Err("验收缺项时启动了编译".into());
+    }
+    write(4)?;
+    for key in ["digest", "worker", "template", "source"] {
+        let mut forged = acceptance.clone();
+        forged["origins"][0][key] = json!("forged");
+        if verified(root, &units, &mut report, &forged, &staging).is_ok() {
+            return Err(format!("未拒绝错误的 {key}").into());
+        }
+    }
+    let mut report = json!({"role":"accept"});
+    let available = verified(root, &units, &mut report, &acceptance, &staging)?;
+    programs::assemble(
+        root,
+        upstream,
+        platform,
+        Cache::None,
+        &mut report,
+        &units,
+        available,
+    )?;
+    if report["compiler_runs"] != json!([]) {
+        return Err("验收错误启动了编译".into());
+    }
+    save_report(root, &report)?;
+    programs::run(root, platform, &mut report)?;
+    println!("verified grouped restore: 4 origins, zero builds, one fresh test");
+    Ok(())
+}
+
 /// 用实际工作区构建全量清单。随后只恢复作者测试与其 CLI，旧的绝对路径必须失效。
 pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     use super::nextest;
@@ -306,7 +433,14 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         .iter()
         .filter(|fp| matches!(fp.unit, Unit::Test { .. }))
         .collect::<Vec<_>>();
-    let files = nextest::compile(&before, platform, Cache::None, &cargo, &tests)?;
+    let files = nextest::compile(
+        &before,
+        platform,
+        Cache::None,
+        &cargo,
+        &tests,
+        &mut json!({}),
+    )?;
     let mut programs = programs::Programs::new();
     for fp in tests {
         let key = fp.unit.key();
@@ -327,9 +461,37 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     let mut report = json!({});
     nextest::compose(&before, platform, &cargo, &programs, &mut report)?;
     println!("full targets {}", report["nextest_inputs"]["targets"]);
+    let mut index = super::artifacts::Index {
+        version: 1,
+        run_id: 1,
+        attempt: 1,
+        plan: json!({"platform":platform.name}),
+        programs: programs::Programs::new(),
+        required: programs.keys().cloned().collect(),
+    };
+    for program in programs.values() {
+        index.stage(&before, program)?;
+    }
+    let result = capture(
+        command(&before, if cfg!(windows) { "python" } else { "python3" }).args([
+            "-I",
+            "-B",
+            "xtask/src/ci/bundles.py",
+            "target/ci-upload/1-1",
+            "--measure",
+        ]),
+    )?;
+    println!("{}", std::str::from_utf8(&result.stdout)?);
     programs.retain(|key, _| matches!(key.as_str(), "test-cargo-cm-test-author" | "aux-cargo-cm"));
     let author = &programs["test-cargo-cm-test-author"].fingerprint;
-    let single = nextest::compile(&before, platform, Cache::None, &cargo, &[author])?;
+    let single = nextest::compile(
+        &before,
+        platform,
+        Cache::None,
+        &cargo,
+        &[author],
+        &mut json!({}),
+    )?;
     if single.len() != 1 {
         return Err("单独构建额外生成了目标".into());
     }
@@ -365,6 +527,28 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     if nextest::compose(&after, platform, &cargo, &broken, &mut report).is_ok() {
         return Err("接受了摘要不符的作者程序".into());
     }
+    for path in [
+        "target/ci-workspace/debug/../debug/cargo-cm",
+        "target/ci-workspace/debug/other",
+    ] {
+        let mut swapped = programs.clone();
+        swapped.get_mut("aux-cargo-cm").unwrap().file = path.into();
+        if swapped["aux-cargo-cm"].verify(&after).is_ok() {
+            return Err("错误接受越界或未登记的辅助程序".into());
+        }
+    }
+    let mut prior = programs.clone();
+    let meta = prior
+        .get_mut("test-cargo-cm-test-author")
+        .unwrap()
+        .nextest
+        .as_mut()
+        .unwrap();
+    meta["unit"]["nextest"] = json!("0.9.151");
+    meta["digest"] = json!(fingerprint::sha(&serde_json::to_vec(&meta["unit"])?));
+    nextest::filter(&after, &mut prior, &mut report)?;
+    nextest::compose(&after, platform, &cargo, &prior, &mut report)?;
+    nextest::verify(&after, &report)?;
     let cli = programs["aux-cargo-cm"].verify(&after)?;
     crate::ci::rust_tests::worker(
         &after,

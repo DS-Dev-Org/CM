@@ -16,7 +16,7 @@ use super::programs::{Program, Programs};
 use super::{Cache, Platform, Result, capture, command, tools};
 use crate::ci::fingerprint::{self, Fingerprint, Unit, hash_file};
 
-const TARGET: &str = "target/ci-workspace";
+pub(super) const TARGET: &str = "target/ci-workspace";
 pub(super) const CARGO: &str = "target/ci-cargo.json";
 pub(super) const BINARIES: &str = "target/ci-binaries.json";
 const AUTHOR: &str = "test-cargo-cm-test-author";
@@ -67,13 +67,27 @@ pub(super) fn descriptor(root: &Path, p: &Program) -> Result<Value> {
     Ok(json!({"unit":data,"digest":fingerprint::sha(&serde_json::to_vec(&data)?)}))
 }
 
+// 归档记录生产时的执行器。当前版本只参与本次执行身份，逐字段重建旧描述并复核摘要。
+fn same_descriptor(root: &Path, p: &Program, previous: &Value) -> Result<bool> {
+    let version = previous["unit"]["nextest"]
+        .as_str()
+        .ok_or("缺少 nextest 版本")?;
+    if version.is_empty() || version.len() > 64 {
+        return Err("无效 nextest 版本".into());
+    }
+    let mut expected = descriptor(root, p)?;
+    expected["unit"]["nextest"] = json!(version);
+    expected["digest"] = json!(fingerprint::sha(&serde_json::to_vec(&expected["unit"])?));
+    Ok(expected == *previous)
+}
+
 pub(super) fn filter(root: &Path, programs: &mut Programs, report: &mut Value) -> Result {
     let mut legacy = Vec::new();
     for (key, p) in programs.iter() {
         if matches!(p.fingerprint.unit, Unit::Test { .. }) {
             match &p.nextest {
                 None => legacy.push(key.clone()),
-                Some(meta) if meta != &descriptor(root, p)? => {
+                Some(meta) if !same_descriptor(root, p, meta)? => {
                     return Err(format!("不符的 nextest 单元或摘要 {key}").into());
                 }
                 _ => {}
@@ -190,49 +204,15 @@ pub(super) fn compile(
     mode: Cache,
     cargo: &Value,
     selected: &[&Fingerprint],
+    report: &mut Value,
 ) -> Result<BTreeMap<String, PathBuf>> {
-    let runner = tools::runner(root, platform)?;
     let target = root.join(TARGET);
-    let mut cmd = mode.cargo(root, platform, root);
-    let path = env::join_paths(
-        std::iter::once(Path::new(runner.get_program()).parent().unwrap().to_owned())
-            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
-    )?;
-    cmd.env("PATH", path)
-        .env("CARGO_TARGET_DIR", &target)
-        .args([
-            "nextest",
-            "list",
-            "--locked",
-            "--list-type",
-            "binaries-only",
-            "--message-format",
-            "json",
-        ])
-        .stderr(Stdio::inherit());
-    if let [fp] = selected {
-        let Unit::Test {
-            package,
-            target,
-            kind_name,
-        } = &fp.unit
-        else {
-            return Err("非测试目标".into());
-        };
-        cmd.args(["-p", package]);
-        match kind_name.as_str() {
-            "test" => cmd.args(["--test", target]),
-            "bin" => cmd.args(["--bin", target]),
-            "lib" | "proc-macro" => cmd.arg("--lib"),
-            _ => return Err("未知测试类型".into()),
-        };
-    } else {
-        cmd.arg("--workspace");
+    let mut cmd = super::recipe::tests(root, platform, mode, selected)?;
+    let mut keys = selected.iter().map(|fp| fp.unit.key()).collect::<Vec<_>>();
+    if keys.iter().any(|key| key == AUTHOR) {
+        keys.push(Unit::AuthorCli.key());
     }
-    let output = cmd.output()?;
-    if !output.status.success() {
-        return Err(format!("nextest 编译失败 {}", output.status).into());
-    }
+    let output = super::meter::launch(root, report, keys, cmd.stdout(Stdio::piped()))?;
     let data: Value = serde_json::from_slice(&output.stdout)?;
     let meta = &data["rust-build-meta"];
     let binaries = &data["rust-binaries"];
@@ -272,7 +252,9 @@ pub(super) fn compose(
         .filter(|p| matches!(p.fingerprint.unit, Unit::Test { .. }))
     {
         let id = identity(&p.fingerprint)?;
-        if binaries.get(&id).is_some() || p.nextest.as_ref() != Some(&descriptor(root, p)?) {
+        if binaries.get(&id).is_some()
+            || !same_descriptor(root, p, p.nextest.as_ref().ok_or("缺少测试单元")?)?
+        {
             return Err(format!("测试目标缺少元数据或重名 {id}").into());
         }
         binaries[&id] = row(root, cargo, &p.fingerprint, &p.verify(root)?)?;

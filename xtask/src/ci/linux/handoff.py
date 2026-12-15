@@ -35,7 +35,7 @@ def inventory(root, binding):
         regular(root, path)
     data = json.loads(report.read_bytes())
     plan = binding["plan"]
-    sha = plan["source"]["sha"] if plan["schema"] == 2 else plan["sha"]
+    sha = plan["source"]["sha"] if plan["schema"] in (2, 3) else plan["sha"]
     require(data["sha"] == sha and data["platform"] == plan["platform"]
             and data["tests"] == "passed" and data["steps"]["test"]["status"] == "passed"
             and data["steps"]["compile"]["status"] == "passed"
