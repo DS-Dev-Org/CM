@@ -1,0 +1,33 @@
+format_version = 4
+id = "translate"
+version = "0.1.0"
+kind = "sdk"
+cm_api = "^1.0"
+
+[compat]
+abi_major = 1
+abi_minor_min = 0
+abi_minor_max = 0
+host_api_min = "0.0.0"
+
+[provenance]
+repository = "https://github.com/DS-Dev-Org/CM"
+revision = "0000000000000000000000000000000000000000"
+license = "MIT"
+release_notes = "CM example: translate"
+
+[[dependencies]]
+id = "translation-backend"
+version = "^1"
+optional = true
+
+[settings.backend]
+type = "string"
+description = "Translation backend (offline or service)"
+default = "offline"
+
+[settings.api_key]
+type = "string"
+description = "API key for the selected translation service"
+secret = true
+default = ""

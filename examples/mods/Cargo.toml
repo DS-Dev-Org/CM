@@ -1,0 +1,6 @@
+[workspace]
+members = ["turn-budget", "tool-concurrency", "translate"]
+resolver = "3"
+
+[workspace.dependencies]
+codex-modloader = { path = "../../crates/codex-modloader" }

@@ -529,6 +529,38 @@ fn compile(
     result
 }
 
+pub(super) fn examples(root: &Path) -> Result {
+    let base = root.join("examples/mods");
+    let cargo = env!("CARGO");
+    let target = root.join("target");
+    run_command(
+        command(root, cargo)
+            .args(["build", "--locked", "-p", "cargo-cm", "--target-dir"])
+            .arg(&target),
+    )?;
+    let path = env::join_paths(
+        std::iter::once(target.join("debug"))
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )?;
+    run_command(
+        command(&base, cargo)
+            .args(["test", "--locked", "--workspace"])
+            .env("CARGO_TARGET_DIR", &target),
+    )?;
+    for item in fs::read_dir(&base)? {
+        let dir = item?.path();
+        if dir.join("Cargo.toml").is_file() {
+            run_command(
+                command(&dir, cargo)
+                    .args(["cm", "pack"])
+                    .env("PATH", &path)
+                    .env("CARGO_TARGET_DIR", &target),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn quick_mods(root: &Path, platform: &Platform) -> Result {
     compile_mods(root, platform, Cache::None)
 }

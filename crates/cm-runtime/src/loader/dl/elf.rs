@@ -44,11 +44,20 @@ fn number(data: &[u8], offset: u64, size: u64) -> Result<u64, String> {
 
 #[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn check(data: &[u8]) -> Result<Vec<String>, String> {
-    inspect(data, None)
+    inspect(data, None).map(|x| x.0)
+}
+
+pub(super) fn glibc_min(data: &[u8]) -> Result<String, String> {
+    let (_, v) = inspect(data, None)?;
+    // 清单只接受主、次版本。补丁级符号要求向上取整，避免低报。
+    let minor = v[1]
+        .checked_add(u32::from(v[2] != 0))
+        .ok_or("GLIBC minor overflow")?;
+    Ok(format!("{}.{minor}", v[0]))
 }
 
 pub(crate) fn check_declared(data: &[u8], minimum: &str) -> Result<Vec<String>, String> {
-    inspect(data, Some(minimum))
+    inspect(data, Some(minimum)).map(|x| x.0)
 }
 
 fn string(strings: &[u8], position: u64) -> Result<&str, String> {
@@ -133,7 +142,8 @@ fn cpu_notes(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
+fn inspect(data: &[u8], declared: Option<&str>) -> Result<(Vec<String>, Vec<u32>), String> {
+    let mut highest = vec![2, 0, 0];
     let header = elf::FileHeader64::<LE>::parse(data).map_err(|err| err.to_string())?;
     if !header.is_little_endian()
         || ![elf::ELFOSABI_NONE, elf::ELFOSABI_LINUX].contains(&header.e_ident().os_abi)
@@ -271,6 +281,7 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
                     let name = string(strings, item.vna_name.get(LE).into())?;
                     if let Some(requirement) = name.strip_prefix("GLIBC_") {
                         let requirement = version(requirement)?;
+                        highest = highest.max(requirement.clone());
                         if requirement > current
                             || declared
                                 .as_ref()
@@ -304,7 +315,7 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
         }
         _ => return Err("invalid ELF version table/count".into()),
     }
-    needed
+    let dependencies = needed
         .into_iter()
         .map(|position| {
             let position = usize::try_from(position).map_err(|_| "ELF string offset overflow")?;
@@ -321,7 +332,8 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<Vec<String>, String> {
             }
             Ok(name.to_string())
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    Ok((dependencies, highest))
 }
 
 #[cfg(test)]

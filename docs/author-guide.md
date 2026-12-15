@@ -1,12 +1,85 @@
 # 作者指南
 
-mod 使用 `codex-modloader` SDK，在 `mod.toml` 中声明贡献，并在 `cm_mod_entry` 返回前向 `cm/register` 发送同一份贡献数组。CM 在加载前校验清单，进入原生代码后逐项核对注册内容。原生 mod 在宿主进程内执行，只安装可信代码。
+使用 `codex-modloader` SDK 在 Rust 代码中声明贡献。`cargo cm pack` 生成清单，SDK 在加载时自动向 `cm/register` 发送同一份贡献数组。CM 在加载前校验清单，进入原生代码后逐项核对注册内容。原生 mod 在宿主进程内执行，只安装可信代码。
 
 [扩展点和模块表](extensions.md) · [ABI 参考](abi.md) · [清单参考](manifest.md) · [测试 mod](../tests/mods/example-tool/src/lib.rs)
 
+## 从零写一个工具
+
+正式发布后用 `cargo install cargo-cm` 安装。预发布阶段请在本次 CM 源码根目录运行下面两条命令，让模板指向相同版本的本地 SDK。无需构建 Codex。
+
+```sh
+cargo install --locked --path crates/cargo-cm
+export CM_SDK_PATH="$PWD/crates/codex-modloader"
+```
+
+PowerShell 把第二行换成 `$env:CM_SDK_PATH = "$PWD/crates/codex-modloader"`。请在仅包含可信源码的工作目录运行 Cargo。
+
+```sh
+cargo cm new hello
+cd hello
+cargo cm test
+cargo cm pack
+```
+
+打开生成的 `src/lib.rs`。函数上的文档注释会成为模型看到的工具描述。SDK 负责处理事件、参数解码、完成通知和注册。测试启用 SDK 的 `testing` 特性，经 MockHost 调用导出的同一入口。
+
+```rust
+use codex_modloader::prelude::*;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(crate = "codex_modloader::serde", deny_unknown_fields)]
+struct GreetArgs {
+    name: String,
+}
+
+/// Say hello to someone.
+#[codex_modloader::tool]
+fn greet(_cx: &Context, args: GreetArgs) -> Result<String> {
+    Ok(format!("hello, {}", args.name))
+}
+
+codex_modloader::export_mod!(tools = [greet]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codex_modloader::testing::MockHost;
+
+    #[test]
+    fn greets() {
+        let host = MockHost::new();
+        assert_eq!(
+            host.call_tool("greet", json!({"name": "cm"})).unwrap(),
+            json!("hello, cm")
+        );
+    }
+}
+```
+
+修改返回值时也要修改测试断言。重新运行 `cargo cm test` 和 `cargo cm pack` 后，Linux x64 用户可用以下命令检查和安装本机包。其他平台使用打包输出的实际文件名。
+
+```sh
+cargo cm check hello-0.1.0-linux-x64.cmod
+cm mod install ./hello-0.1.0-linux-x64.cmod
+cm mod list --json
+```
+
+`cargo cm check` 也可以在项目目录直接运行。它检查清单、ABI、`cm_api`、系统库和 glibc 发布基线。本机生成的包可能要求新版 glibc。若报告高于 2.28，请在 manylinux_2_28 容器重建并复查，再分发给其他 Linux 用户。Windows MSVC 请保留模板的 `.cargo/config.toml`。
+
+### 声明与打包
+
+在 `mod.toml` 中维护身份、版本、兼容范围、依赖和来源。发布自己的包前，替换模板的仓库、全零修订号及发布说明。属性宏用扩展点表的 `kind` 命名，支持 `id`、`resource`、`before`、`after`、命令别名 `name` 和流式策略 `stream`。用 `export_mod!(handlers = [foo, bar])` 导出多个处理器。同步和异步函数均可，异步函数可以等待 `cx.service(...)`、`cx.sleep(...)`，宿主取消请求时会丢弃未完成的 future。
+
+工具参数和配置使用 SDK 的 `JsonSchema` 派生宏。它在编译时用 schemars 生成具名结构体的字段 schema，支持字符串、布尔、整数、浮点、`Option<T>` 和 `Vec<T>`，不支持的形态会在编译时报错。配置类型用 `export_mod!(handlers = [budget], config = Limits)` 关联，在 `[config.defaults]` 填默认值。需要钥匙串时使用独立的 `[settings]` 声明，不能同时提供 `[config]`。
+
+打包器读取动态库的 `.cm_meta` 段，自动填写贡献、能力、二进制和资源摘要。它不加载动态库，也拒绝 mod 自带的构建脚本。Cargo 构建依赖时仍可能执行依赖的过程宏和构建脚本。无代码项目省略 `Cargo.toml`，只需清单和按 `[[resources]]` 声明的文件路径，生成 `-any.cmod`。每个包都附带模板的 MIT 许可和 SDK 的 NOTICE。
+
+参阅[轮次预算](../examples/mods/turn-budget/)、[工具调度](../examples/mods/tool-concurrency/)和[翻译](../examples/mods/translate/)。下文中的贡献 TOML 展示打包后的字段。使用 SDK 时只在代码中声明贡献，勿将生成的 `[[contributions]]` 或 `[binary]` 复制到源清单。
+
 ## 扩展点
 
-在生成的表中选择 `kind` 和 `capability`，将能力加入 `compat.required_capabilities`。每条贡献有自己的 `id` 和目标 `resource`。mod 声明的 `cm_api` 下限必须覆盖用到的每个扩展点的 `since`。实验性接口在 `cm mod list` 中标为 `experimental`。
+在生成的表中选择扩展点。打包器把对应的能力加入 `compat.required_capabilities`。每条贡献有自己的 `id` 和目标 `resource`。mod 声明的 `cm_api` 下限必须覆盖用到的每个扩展点的 `since`。实验性接口在 `cm mod list` 中标为 `experimental`。
 
 ### 命令
 
@@ -49,7 +122,7 @@ parameters = {type="object", properties={name={type="string"}}, required=["name"
 output_schema = {type="object", properties={message={type="string"}}}
 ```
 
-用 `codex_modloader::Tool::registration` 构造注册项，用 `codex_modloader::registration` 序列化数组。工具必须提供模型可见的描述和对象参数 schema，可省略输出 schema。新增工具的请求带 `phase = "call"`、`tool` 和 `arguments`，结果是 JSON 值。
+使用 `#[codex_modloader::tool]` 声明工具。工具必须提供模型可见的描述和对象参数 schema，可省略输出 schema。新增工具的请求带 `phase = "call"`、`tool` 和 `arguments`，结果是 JSON 值。
 
 用 `tool_disable` 从模型列表关闭工具，用 `tool_replacement` 接管调用，用 `tool_around` 包装调用。这三种贡献的能力都是 `tool.edit`。未知目标在计划阶段报错。包装器按顺序处理 `before`，已进入的外层包装器按反序处理 `after`。结果阶段还包含 `result`。
 
@@ -175,4 +248,4 @@ preserve = true
 
 ## 保护 ABI 入口
 
-在导出的 `cm_mod_entry` 内调用 SDK 的 `guard_entry`，在 `dispatch`、`on_load`、`on_unload` 内调用 `guard_callback`。把业务代码放进传入的闭包中，保持 Rust 的 panic 展开模式。SDK 捕获的 panic 以 `Failed` 和保留载荷 `cm.panic.v1` 通知宿主。普通业务错误不要使用这个载荷。参考[可执行的测试 mod](../tests/mods/example-tool/src/lib.rs)。进程中止、访问冲突等硬故障只能在下次启动时处理。
+使用 `export_mod!` 时，SDK 会在 ABI 边界捕获 panic。手写 ABI 入口时，在导出的 `cm_mod_entry` 内调用 SDK 的 `guard_entry`，在 `dispatch`、`on_load`、`on_unload` 内调用 `guard_callback`。把业务代码放进传入的闭包中，保持 Rust 的 panic 展开模式。SDK 捕获的 panic 以 `Failed` 和保留载荷 `cm.panic.v1` 通知宿主。普通业务错误不要使用这个载荷。参考[可执行的测试 mod](../tests/mods/example-tool/src/lib.rs)。进程中止、访问冲突等硬故障只能在下次启动时处理。

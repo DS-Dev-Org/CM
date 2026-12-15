@@ -40,6 +40,14 @@ def exercise(tests):
     def current(case):
         return driver["inputs"](case, ctx, tests, True)
 
+    assert "author" not in current("cli")["code"]
+    ctx["target"] = driver["AUTHOR_TARGET"]
+    with patch.dict(driver["inputs"].__globals__, author_inputs=lambda: "sdk-v1"):
+        first_cli = current("cli")
+    with patch.dict(driver["inputs"].__globals__, author_inputs=lambda: "sdk-v2"):
+        assert first_cli != current("cli")
+    ctx["target"] = "test"
+
     def hashes():
         return {key: driver["digest"](current(key)) for key in cases + ["cli"]}
 

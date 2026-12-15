@@ -31,6 +31,7 @@ fn allowed_edge(from: &str, to: &str, kind: &str) -> bool {
         "normal" => matches!(
             (from, to),
             ("cm-codex", "cm-cli")
+                | ("codex-modloader", "codex-modloader-macros")
                 | ("cm-cli" | "cargo-cm", "cm-runtime")
                 | (
                     "cm-runtime" | "codex-modloader" | "xtask",
@@ -87,6 +88,18 @@ pub(crate) fn run(root: &Path) -> Result<(), Box<dyn Error>> {
         let path = Path::new(package["manifest_path"].as_str().ok_or("缺少包清单路径")?);
         let directory = path.parent().ok_or("缺少包目录")?;
         let relative = path.strip_prefix(root).unwrap_or(path);
+        if name == "codex-modloader-macros"
+            && !package["targets"].as_array().is_some_and(|targets| {
+                targets
+                    .iter()
+                    .any(|t| t["kind"] == serde_json::json!(["proc-macro"]))
+            })
+        {
+            issues.push(format!(
+                "{}: SDK 声明宏必须是 proc-macro",
+                relative.display()
+            ));
+        }
         for dependency in package["dependencies"].as_array().ok_or("缺少包依赖")? {
             if dependency["path"].is_null() {
                 continue;
@@ -150,6 +163,16 @@ mod tests {
         assert!(!allowed_edge("cm-runtime", "cm-test-support", "normal"));
         assert!(!allowed_edge("cm-runtime", "cm-test-support", "build"));
         assert!(allowed_edge("cm-cli", "cm-runtime", "normal"));
+        assert!(allowed_edge(
+            "codex-modloader",
+            "codex-modloader-macros",
+            "normal"
+        ));
+        assert!(!allowed_edge(
+            "codex-modloader-macros",
+            "cm-runtime",
+            "normal"
+        ));
         assert!(!allowed_edge("codex-modloader", "cm-runtime", "normal"));
     }
 }

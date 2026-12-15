@@ -1,4 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+
 //! CM 的 mod 作者 SDK。
+
+mod host;
+#[cfg(feature = "testing")]
+pub mod testing;
+mod fs {
+    pub(crate) mod sys;
+}
+pub use abi::Status;
+pub use host::{Context, Event};
+#[doc(hidden)]
+pub use host::{Handler, enter};
+/// 编译期生成的 JSON Schema 以及对应的 postcard 字符串。
+pub trait JsonSchema {
+    const JSON: &'static str;
+    #[doc(hidden)]
+    const RECORD: &'static [u8];
+}
+
+pub use codex_modloader_macros::*;
+pub use serde;
+pub use serde_json;
+pub type Result<T> = std::result::Result<T, Status>;
+
+pub mod prelude {
+    pub use crate::{Context, Event, JsonSchema, Result, Status, Value, json};
+    pub use serde::{Deserialize, Serialize};
+}
+
+/// 每个扩展点有独立的处理器约定。宏负责从请求解码 Input 和序列化返回值。
+pub mod ext {
+    use super::*;
+    macro_rules! points {
+        ($($name:ident),*) => {$(
+            pub trait $name {
+                type Input: serde::de::DeserializeOwned + Send;
+                fn call(cx: &Context, input: Self::Input) -> impl Future<Output = Result<Value>> + Send;
+            }
+        )*};
+    }
+    points!(
+        CliCommand,
+        TuiCommand,
+        CommandHide,
+        CommandAlias,
+        CommandRename,
+        CommandBefore,
+        CommandAfter,
+        CommandReplace,
+        Tool,
+        ToolDisable,
+        ToolAround,
+        ToolReplacement,
+        ToolSchedule,
+        SandboxMode,
+        ApprovalMode,
+        AutoApprove,
+        ModuleDisable,
+        Service,
+        Lifecycle,
+        ContextSection,
+        InputRewrite,
+        InputEdit,
+        ModelRequest,
+        ContentRewrite,
+        DisplayRewrite,
+        ResponseStream,
+        OutputLimit
+    );
+}
 
 pub use cm_abi as abi;
 pub use cm_abi::{MAX_CONTRIBUTION_NAME_BYTES, MAX_RESOURCE_BYTES};
