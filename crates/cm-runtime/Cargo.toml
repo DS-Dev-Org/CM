@@ -45,7 +45,7 @@ tracing-subscriber = { version = "=0.3.22", default-features = false, features =
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
-object = { version = "=0.37.3", default-features = false, features = ["read_core", "macho", "std"] }
+object = { version = "=0.37.3", default-features = false, features = ["read_core", "macho", "std", "unaligned"] }
 cm-test-support = { path = "../../tests/support" }
 proptest = { version = "=1.9.0", default-features = false, features = ["std"] }
 
@@ -56,7 +56,8 @@ object = { version = "=0.37.3", default-features = false, features = ["read_core
 rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std", "use-libc"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-object = { version = "=0.37.3", default-features = false, features = ["read_core", "macho", "std"] }
+# object 0.37 的空 section 表由无对齐保证的空切片表示（如 __LINKEDIT）。
+object = { version = "=0.37.3", default-features = false, features = ["read_core", "macho", "std", "unaligned"] }
 security-framework = "=3.5.1"
 
 [target.'cfg(windows)'.dependencies]

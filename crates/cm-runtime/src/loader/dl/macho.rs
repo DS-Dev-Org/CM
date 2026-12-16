@@ -139,6 +139,31 @@ mod tests {
     }
 
     #[test]
+    fn linkedit_segment_without_sections_is_valid() {
+        // 链接器会生成没有 section 的 __LINKEDIT 段。空表也必须可读。
+        let mut image: Vec<_> = [
+            m::MH_MAGIC_64,
+            CPU,
+            0,
+            m::MH_DYLIB,
+            1,
+            72,
+            0,
+            0,
+            m::LC_SEGMENT_64,
+            72,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        image.extend_from_slice(b"__LINKEDIT");
+        image.resize(32 + 72, 0);
+        MachOFile64::<LE>::parse(native(&image).unwrap()).unwrap();
+        image[32 + 64] = 1; // nsects 超过命令中实际的 section 数量。
+        assert!(MachOFile64::<LE>::parse(image.as_slice()).is_err());
+    }
+
+    #[test]
     fn only_system_libraries_without_rpath() {
         for good in [
             "/usr/lib/libSystem.B.dylib",
