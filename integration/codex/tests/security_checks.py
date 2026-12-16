@@ -207,6 +207,12 @@ def check_security(binary, fixtures):
             local = root / "bin" / binary.name
             shutil.copy2(binary, local)
             _, cm, _, run = configure(local, fixtures, root, "http://127.0.0.1:1/v1")
+            if sys.platform == "darwin":
+                # 每份新副本单独测首次启动。沙箱命令和写入断言仍用原来的 75 秒时限。
+                start = time.monotonic()
+                version = run("--version", timeout=120).stdout.strip()
+                assert version.startswith("cm "), version
+                print(f"CM sandbox copy --version: {time.monotonic() - start:.2f}s", flush=True)
             if with_mod:
                 activate_packages(cm, ["workspace", "reviewer"])
             sandbox(root, run, cm, with_mod)
