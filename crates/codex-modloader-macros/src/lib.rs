@@ -31,6 +31,9 @@ macro_rules! points {
 }
 
 points! {
+    statusbar_right,"ui.slot.statusbar.right","ui.slot.statusbar.right",StatusbarRight,"ui.slot.statusbar.right";
+    statusbar_replace,"ui.statusbar.replace","ui.statusbar.replace",StatusbarReplace,"ui.statusbar.replace";
+    key_binding,"ui.key","ui.key",KeyBinding,"";
     cli_command,"command.cli.add","cli.command.v1",CliCommand,"";
     tui_command,"command.slash.add","tui.command.v1",TuiCommand,"";
     command_hide,"command.hide","command.edit",CommandHide,"";

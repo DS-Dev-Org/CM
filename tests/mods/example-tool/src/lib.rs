@@ -109,6 +109,54 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
     let bytes = unsafe { std::slice::from_raw_parts(request.data.data, request.data.len) };
     let target = unsafe { std::slice::from_raw_parts(request.target.data, request.target.len) };
     let id = target.rsplit(|c| *c == b'/').next().unwrap_or_default();
+    if id == b"meter" && request.event == Event::Canvas as u32 {
+        let event = codex_modloader::from_slice::<codex_modloader::Value>(bytes).unwrap();
+        let key = event["event"] == "key";
+        if key || state.ticks.fetch_add(1, Ordering::Relaxed) > 0 {
+            std::thread::sleep(Duration::from_millis(if key { 1000 } else { 1600 }));
+        }
+        let width = event["columns"].as_u64().unwrap() as usize;
+        let text = if key {
+            "Meter key received"
+        } else if state.ticks.load(Ordering::Relaxed) > 1 {
+            "Meter recovered"
+        } else {
+            "Meter ready"
+        };
+        let cells: Vec<_> = text
+            .as_bytes()
+            .iter()
+            .chain(std::iter::repeat(&b' '))
+            .take(width)
+            .map(|c| Cell {
+                glyph: view(std::slice::from_ref(c)),
+                style: CellStyle {
+                    foreground: COLOR_DEFAULT,
+                    background: COLOR_DEFAULT,
+                    attributes: 0,
+                },
+                flags: 0,
+                hyperlink_id: 0,
+            })
+            .collect();
+        let frame = CanvasFrame {
+            columns: width as u32,
+            first_row: 0,
+            row_count: 1,
+            cells: cells.as_ptr(),
+            cell_count: width,
+            cursor: Cursor {
+                column: 0,
+                row: 0,
+                shape: 0,
+                visible: 0,
+            },
+            hyperlinks: std::ptr::null(),
+            hyperlink_count: 0,
+        };
+        unsafe { host.push_frame.unwrap()(host.context, &frame) };
+        return ok(b"null");
+    }
     if id == b"fault-test" || (state.mode == b"fault-test" && bytes == b"trigger-test-fault") {
         // 仅供崩溃测试的进程使用，访问未映射的页，由操作系统产生真正的同步故障。
         unsafe {

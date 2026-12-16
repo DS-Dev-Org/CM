@@ -28,6 +28,7 @@ impl Completion {
 
 #[derive(Default)]
 struct State {
+    frame: Option<String>,
     declarations: Vec<Value>,
     requests: BTreeMap<u64, (String, Vec<u8>)>,
     results: BTreeMap<u64, Completion>,
@@ -35,6 +36,21 @@ struct State {
 
 // 用编号隔离并发单测。测试结束后，迟到的回调找不到相应的宿主。
 static HOSTS: LazyLock<Mutex<BTreeMap<usize, Arc<Mutex<State>>>>> = LazyLock::new(Default::default);
+
+unsafe extern "C" fn frame(ctx: *mut c_void, raw: *const abi::CanvasFrame) {
+    if let Some(state) = HOSTS.lock().unwrap().get(&(ctx as usize)) {
+        let frame = unsafe { &*raw };
+        let cells = unsafe { std::slice::from_raw_parts(frame.cells, frame.cell_count) };
+        let mut text = String::new();
+        for cell in cells {
+            if cell.glyph.len > 0 {
+                let bytes = unsafe { std::slice::from_raw_parts(cell.glyph.data, cell.glyph.len) };
+                text.push_str(&String::from_utf8_lossy(bytes));
+            }
+        }
+        state.lock().unwrap().frame = Some(text);
+    }
+}
 
 unsafe extern "C" fn complete(ctx: *mut c_void, id: u64, status: u32, data: abi::Bytes) {
     if let Some(state) = HOSTS.lock().unwrap().get(&(ctx as usize)) {
@@ -91,7 +107,7 @@ impl MockHost {
             context: key as *mut _,
             request: Some(request),
             complete: Some(complete),
-            push_frame: None,
+            push_frame: Some(frame),
         };
         let data = config.to_string();
         let init = abi::Init {
@@ -117,6 +133,10 @@ impl MockHost {
 
     pub fn declarations(&self) -> Vec<Value> {
         self.state.lock().unwrap().declarations.clone()
+    }
+
+    pub fn last_frame(&self) -> Option<String> {
+        self.state.lock().unwrap().frame.clone()
     }
 
     pub fn completion(&self, handle: u64) -> Option<Completion> {

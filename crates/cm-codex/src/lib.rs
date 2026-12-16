@@ -16,6 +16,7 @@ pub mod extension;
 pub mod model_io;
 pub mod security;
 pub mod tools;
+pub mod ui;
 
 pub fn binary_name() -> &'static str {
     "cm"

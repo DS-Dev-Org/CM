@@ -92,7 +92,8 @@ def check_turn(requests):
         raise AssertionError(f"greet 未正确执行 {outputs}")
 
 
-def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, managed=False):
+def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, managed=False,
+              resize_scenario=None):
     import fcntl
     import pty
     import select
@@ -148,6 +149,15 @@ def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, ma
     try:
         pump(35, "OpenAICodex")
         pump(1)
+        if resize_scenario:
+            import signal
+
+            def resize(columns):
+                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 48, columns, 0, 0))
+                proc.send_signal(signal.SIGWINCH)
+
+            resize_scenario(master, pump, buf, resize)
+            return
         if scenario:
             scenario(master, pump, display, buf)
             if managed:
@@ -265,6 +275,8 @@ def verify_extensions(binary, fixtures):
     check_management(binary, fixtures)
     check_lifecycle(binary, fixtures)
     check_security(binary, fixtures)
+    from statusbar import check_statusbar
+    check_statusbar(binary, fixtures)
     with tempfile.TemporaryDirectory(prefix="cm-extensions-") as directory, model_server() as (url, requests):
         root = Path(directory).resolve()
         home, cm, env, run = setup(binary, fixtures, root, url)

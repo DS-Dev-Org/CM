@@ -107,6 +107,24 @@ unsafe fn active(context: *mut c_void) -> Option<Arc<Instance>> {
     weak.upgrade()
 }
 
+unsafe extern "C" fn push_frame(context: *mut c_void, raw: *const cm_abi::CanvasFrame) {
+    let Some(instance) = (unsafe { active(context) }) else {
+        return;
+    };
+    let Some(region) = &instance.canvas else {
+        return;
+    };
+    if instance.closed.load(std::sync::atomic::Ordering::Acquire)
+        || raw.is_null()
+        || !raw.is_aligned()
+    {
+        return;
+    }
+    if let Some(frame) = unsafe { crate::ui::Frame::copy(&*raw) } {
+        region.publish(frame);
+    }
+}
+
 unsafe extern "C" fn complete(context: *mut c_void, handle: u64, status: u32, data: Bytes) {
     let Some(instance) = (unsafe { active(context) }) else {
         return;
@@ -266,7 +284,7 @@ pub(super) fn initialize(
         context: Box::into_raw(Box::new(Arc::downgrade(&instance))).cast(),
         complete: Some(complete),
         request: Some(request),
-        push_frame: None,
+        push_frame: instance.canvas.as_ref().map(|_| push_frame as _),
     }));
     let resources: Vec<_> = manifest
         .resources

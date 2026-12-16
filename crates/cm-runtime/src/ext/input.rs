@@ -8,6 +8,9 @@ use super::content::{MessageId, Revision};
 use crate::runtime::Turn;
 
 pub(crate) fn valid_key(key: &str) -> bool {
+    if key == "ctrl+]" {
+        return false;
+    }
     let Some((prefix, letter)) = key.rsplit_once('+') else {
         return false;
     };

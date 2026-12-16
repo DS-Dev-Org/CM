@@ -117,6 +117,10 @@ pub(crate) struct State {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    Theme,
+    KeyBinding,
+    StatusbarRight,
+    StatusbarReplace,
     OutputLimit,
     Lifecycle,
     Tool,
@@ -187,6 +191,8 @@ fn is_false(value: &bool) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Contribution {
     pub id: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub styles: std::collections::BTreeMap<String, crate::ui::Paint>,
     pub capability: String,
     pub resource: String,
     pub kind: Kind,
@@ -396,7 +402,22 @@ impl Manifest {
         if self.binary.is_some() && self.contributions.is_empty() {
             return Err("contributions: a native Mod must declare its contributions".into());
         }
-        if self.binary.is_none() && !self.contributions.is_empty() {
+        if self
+            .contributions
+            .iter()
+            .filter(|c| matches!(c.kind, Kind::StatusbarRight | Kind::StatusbarReplace))
+            .count()
+            > 1
+        {
+            return Err("canvas: one status region per native instance".into());
+        }
+        if self.binary.is_none()
+            && self.contributions.iter().any(|c| {
+                !(matches!(c.kind, Kind::Theme | Kind::KeyBinding)
+                    || c.kind == Kind::ModuleDisable
+                        && matches!(c.resource.as_str(), "statusbar" | "footer.hints"))
+            })
+        {
             return Err("contributions: a data Mod cannot declare native contributions".into());
         }
         if self.contributions.len() > 128

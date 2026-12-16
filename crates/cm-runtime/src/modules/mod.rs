@@ -17,6 +17,12 @@ pub struct Module {
 }
 pub const MODULES: &[Module] = &[
     Module {
+        id: "statusbar",
+        description: "状态栏与底部提示",
+        operations: &["disable", "replace", "add_slot"],
+        timing: Timing::Immediate,
+    },
+    Module {
         id: "commands",
         description: "命令",
         operations: &["disable", "replace", "wrap"],
@@ -81,6 +87,7 @@ pub const MODULES: &[Module] = &[
 pub fn can_disable(id: &str) -> bool {
     let (module, target) = id.split_once('.').unwrap_or((id, ""));
     match module {
+        "footer" => target == "hints",
         "tools" => crate::ext::name(target),
         "commands" => {
             !crate::ext::protected(target)

@@ -16,6 +16,251 @@ use extensions::{install, package, run};
 use serde_json::{Value, json};
 use std::fs;
 
+#[test]
+fn data_themes_and_keys_resolve_independently() {
+    run("data_themes_and_keys_resolve_independently", async {
+        use cm_runtime::ui::Style;
+        use ratatui_core::style::{Color, Modifier};
+        let tmp = cm_test_support::TempHome::new().unwrap();
+        let home = tmp.path().join("cm");
+        cm_runtime::runtime::create_home(&home).unwrap();
+        cm_runtime::host::bind_launch("0.1.0", "0.175.0", &home).unwrap();
+        let source = tmp.path().join("theme");
+        fs::create_dir(&source).unwrap();
+        for id in ["dawn", "dusk"] {
+            let m = format!(
+                r##"format_version=4
+id="{id}"
+kind="sdk"
+version="1.0.0"
+cm_api="^1.0"
+[compat]
+abi_major=1
+abi_minor_min=0
+abi_minor_max=0
+host_api_min="0.0.0"
+required_capabilities=["ui.theme","ui.key"]
+[provenance]
+repository="https://example.org/test"
+revision="0000000000000000000000000000000000000000"
+license="MIT"
+release_notes="theme"
+[[contributions]]
+kind="theme"
+id="colors"
+capability="ui.theme"
+resource="ui.theme"
+[contributions.styles."diff.added"]
+fg="#123456"
+[[contributions]]
+kind="key_binding"
+id="switch"
+capability="ui.key"
+resource="ctrl+g"
+name="{id}"
+"##
+            );
+            for wrong in [
+                m.replace("ctrl+g", "ctrl+]"),
+                m.replace("#123456", "#12345z"),
+            ] {
+                assert!(cm_runtime::author::check_manifest(wrong.as_bytes(), false).is_err());
+            }
+            cm_runtime::author::check_manifest(m.as_bytes(), false).unwrap();
+            fs::write(source.join("mod.toml"), m).unwrap();
+            let (file, bytes) = cm_runtime::pack_cmod(&source).unwrap();
+            assert!(file.ends_with("-any.cmod"));
+            fs::write(home.join("mods").join(file), bytes).unwrap();
+        }
+        let cfg = home.join("cm-runtime.toml");
+        let enabled = "format_version=2\nenabled=['dawn','dusk']\n";
+        fs::write(&cfg, enabled).unwrap();
+        let unselected = plan::prepare(&home).unwrap();
+        let ext = &unselected.plan().extensions;
+        assert!(ext.bindings.iter().all(|b| !b.active));
+        assert_eq!(ext.notices.len(), 2);
+        fs::write(
+            &cfg,
+            format!("{enabled}[exclusive]\n'ui.theme'='dawn'\n'ui.key:ctrl+g'='dusk'\n"),
+        )
+        .unwrap();
+        let selected = plan::prepare(&home).unwrap();
+        let ext = &selected.plan().extensions;
+        assert_eq!(ext.at("ui.theme", "ui.theme").next().unwrap().owner, "dawn");
+        let hub = Hub::load(&home, &Options::default()).await.unwrap();
+        let ui = hub.ui();
+        let base = Style::default()
+            .fg(Color::Green)
+            .bg(Color::Blue)
+            .add_modifier(Modifier::ITALIC);
+        assert_eq!(
+            ui.style("diff.added", base),
+            base.fg(Color::Rgb(0x12, 0x34, 0x56))
+        );
+        assert_eq!(ui.style("diff.removed", base), base);
+        assert_eq!(ui.key_target("ctrl+g"), Some("dusk"));
+        assert_eq!(ui.key_target("ctrl+]"), None);
+    });
+}
+
+fn status_contributions() -> Value {
+    json!([
+        {"id":"meter","kind":"statusbar_right","resource":"ui.slot.statusbar.right"},
+        {"id":"focus","kind":"key_binding","resource":"ctrl+g","name":"meter"}
+    ])
+}
+
+#[test]
+fn status_module_reports_slot_owners_and_disabled_hints() {
+    run(
+        "status_module_reports_slot_owners_and_disabled_hints",
+        async {
+            let p = package();
+            for name in ["meter", "other"] {
+                install(&p, name, status_contributions(), "");
+            }
+            install(
+                &p,
+                "quiet",
+                json!([{"id":"hints","kind":"module_disable","resource":"footer.hints"}]),
+                "",
+            );
+            install(
+                &p,
+                "custom",
+                json!([{"id":"meter","kind":"statusbar_replace","resource":"ui.statusbar.replace"}]),
+                "",
+            );
+            let config = p.home.join("cm-runtime.toml");
+            let enabled = "format_version=2\nenabled=['meter','other','quiet','custom']\n";
+            fs::write(&config, enabled).unwrap();
+            let plan = plan::prepare(&p.home).unwrap();
+            let slot = "ui.slot.statusbar.right";
+            assert_eq!(plan.plan().extensions.at(slot, slot).count(), 0);
+            assert!(
+                plan.plan()
+                    .extensions
+                    .notices
+                    .iter()
+                    .any(|v| v.contains(slot))
+            );
+            fs::write(&config,format!("{enabled}[exclusive]\n'ui.slot.statusbar.right'='meter'\n'ui.key:ctrl+g'='meter'\n")).unwrap();
+            let list = Store::open(OpenOptions {
+                home: &p.home,
+                config: &Options::default(),
+            })
+            .unwrap()
+            .inspect(Inspect::List)
+            .unwrap();
+            assert_eq!(list["mods"]["quiet"]["disables"], json!(["footer.hints"]));
+            assert_eq!(
+                list["mods"]["custom"]["replaces"],
+                json!(["ui.statusbar.replace"])
+            );
+            for (name, active) in [("meter", true), ("other", false)] {
+                assert!(
+                    list["mods"][name]["extensions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["point"] == slot && e["active"] == active && e["owner"] == name)
+                );
+            }
+            let hub = fixture::load(&p).await.unwrap();
+            let area = cm_runtime::ui::Rect::new(0, 0, 80, 1);
+            let mut buf = cm_runtime::ui::Buffer::empty(area);
+            assert!(hub.ui().footer(area, &mut buf, || |_| {}).is_empty());
+            tokio::time::timeout(fixture::WAIT, async {
+                loop {
+                    hub.ui().footer(area, &mut buf, || |_| {});
+                    if buf
+                        .content
+                        .iter()
+                        .map(|c| c.symbol())
+                        .collect::<String>()
+                        .matches("Meter ready")
+                        .count()
+                        == 2
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            hub.finish().await;
+        },
+    );
+}
+
+#[test]
+fn status_region_accepts_worker_frames_without_waiting_for_a_key() {
+    use cm_runtime::ui::{Buffer, Rect};
+    run(
+        "status_region_accepts_worker_frames_without_waiting_for_a_key",
+        async {
+            let p = package();
+            install(&p, "meter", status_contributions(), "");
+            fs::write(
+                p.home.join("cm-runtime.toml"),
+                "format_version=2\nenabled=['meter']\n",
+            )
+            .unwrap();
+            let entries = Store::open(OpenOptions {
+                home: &p.home,
+                config: &Options::default(),
+            })
+            .unwrap()
+            .inspect(Inspect::List)
+            .unwrap();
+            assert!(
+                entries["mods"]["meter"]["extensions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["module"] == "statusbar"
+                        && e["active"] == true
+                        && e["point"] == "ui.slot.statusbar.right")
+            );
+            let hub = fixture::load(&p).await.unwrap();
+            let frame = || {
+                let area = Rect::new(0, 0, 80, 1);
+                let mut buf = Buffer::empty(area);
+                let left = hub.ui().footer(area, &mut buf, || |_| {});
+                assert_eq!(left.width, 48);
+                buf.content
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            };
+            async fn wait_for(frame: &impl Fn() -> String, expected: &str) {
+                tokio::time::timeout(fixture::WAIT, async {
+                    while frame() != expected {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            wait_for(&frame, "Meter ready").await;
+            let ui = hub.ui();
+            assert!(!ui.route("ctrl+g", false));
+            assert!(!ui.route("ctrl+]", true));
+            let start = std::time::Instant::now();
+            assert!(ui.route("ctrl+g", true));
+            assert!(!ui.route("ctrl+z", true));
+            assert_eq!(frame(), "Meter ready");
+            assert!(start.elapsed() < std::time::Duration::from_millis(500));
+            drop(ui);
+            wait_for(&frame, "Meter key received").await;
+            hub.finish().await;
+        },
+    );
+}
+
 fn tools() -> Value {
     json!([
         {"id":"greet","kind":"tool","resource":"greet","description":"Say hello to someone.",
@@ -562,6 +807,7 @@ fn three_mod_host_fixture() {
                 fs::copy(entry.path(), root.join(entry.file_name())).unwrap();
             }
             security_fixtures(&p);
+            install(&p, "meter", status_contributions(), "");
             for entry in fs::read_dir(p.home.join("mods"))
                 .unwrap()
                 .map(Result::unwrap)
@@ -569,6 +815,7 @@ fn three_mod_host_fixture() {
                 let name = entry.file_name();
                 if [
                     "filter-",
+                    "meter-",
                     "searcher-",
                     "reviewer-",
                     "observer-",

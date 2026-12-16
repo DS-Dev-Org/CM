@@ -275,6 +275,10 @@ impl Hub {
         live.session.filter(&live.extensions)
     }
 
+    pub fn ui(&self) -> arc_swap::Guard<Arc<crate::ui::Surface>> {
+        self.lifecycle.ui.load()
+    }
+
     /// 独占项的选择可在步骤边界更新。实例仅在整轮之间切换。
     pub async fn refresh(&self) -> Result<(), String> {
         let _guard = self.lifecycle.gate.read().await;
@@ -288,6 +292,7 @@ impl Hub {
         let mut live = self.lifecycle.live.write().unwrap();
         reload::preserve_startup(&live.extensions, &mut next);
         live.extensions = Arc::new(next);
+        self.lifecycle.ui.store(Arc::new(live.surface()));
         Ok(())
     }
 
@@ -303,6 +308,18 @@ impl Hub {
 }
 
 impl Live {
+    fn surface(&self) -> crate::ui::Surface {
+        let ext = self.session.filter(&self.extensions);
+        let mut ui = crate::ui::Surface::from_extensions(&ext);
+        let region = |point: &str| {
+            let b = ext.at(point, point).next()?;
+            self.instances.get(&b.owner)?.canvas.clone()
+        };
+        ui.right = region("ui.slot.statusbar.right");
+        ui.replacement = region("ui.statusbar.replace");
+        ui
+    }
+
     async fn build(
         prepared: plan::PreparedPlan,
         mut instances: Instances,

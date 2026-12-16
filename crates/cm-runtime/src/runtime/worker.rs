@@ -46,6 +46,7 @@ pub(super) struct Instance {
     pub registration: Mutex<Option<Result<Vec<Contribution>, String>>>,
     pub host_tasks: Mutex<BTreeSet<u64>>,
     pub closed: AtomicBool,
+    pub canvas: Option<Arc<crate::ui::Region>>,
     counter: AtomicU64,
     pending: Mutex<BTreeMap<u64, Pending>>,
     queue: mpsc::Sender<Job>,
@@ -65,7 +66,12 @@ impl Instance {
         state_dir: Option<&std::path::Path>,
     ) -> Arc<Self> {
         let (queue, mut receiver) = mpsc::channel(MAX_REQUESTS);
+        let canvas = declarations
+            .iter()
+            .find(|c| crate::ext::point(&c.kind).event == Event::Canvas)
+            .map(|c| (c, crate::ui::Region::new(&context.id)));
         let instance = Arc::new(Self {
+            canvas: canvas.as_ref().map(|(_, (region, _))| region.clone()),
             context,
             services,
             targets: declarations
@@ -84,6 +90,38 @@ impl Instance {
             state: Mutex::new(state),
             state_dir: state_dir.map(ToOwned::to_owned),
         });
+        if let Some((entry, (_, mut events))) = canvas {
+            let target = format!("{}/{}", instance.context.id, entry.id);
+            let weak = Arc::downgrade(&instance);
+            WORKERS.spawn(async move {
+                while let Some(event) = events.recv().await {
+                    let Some(instance) = weak.upgrade() else {
+                        break;
+                    };
+                    let Some(columns) = instance.canvas.as_ref().and_then(|r| r.width()) else {
+                        continue;
+                    };
+                    let body = match event {
+                        crate::ui::Input::Resize => {
+                            serde_json::json!({"event":"resize","columns":columns,"rows":1})
+                        }
+                        crate::ui::Input::Key(key) => {
+                            serde_json::json!({"event":"key","key":key,"columns":columns,"rows":1})
+                        }
+                    };
+                    if let Ok(request) = instance.submit(
+                        None,
+                        Event::Canvas,
+                        target.clone(),
+                        body.to_string().into_bytes(),
+                        Duration::from_secs(30),
+                    ) {
+                        drop(instance);
+                        let _ = request.await;
+                    }
+                }
+            });
+        }
         let weak = Arc::downgrade(&instance);
         WORKERS.spawn(async move {
             while let Some(job) = receiver.recv().await {

@@ -170,6 +170,7 @@ impl super::Store<'_> {
                         let occupancy=ext.bindings.iter().filter(|b|b.owner==*id).map(|b|{
                         let module=match b.point{
                             "module.disable"=>Some(b.resource().to_owned()),
+                            "ui.slot.statusbar.right"|"ui.statusbar.replace"=>Some("statusbar".into()),
                             "tool.schedule"|"model.request"=>Some(b.point.into()),
                             p if p.starts_with("tool.")=>Some(format!("tools.{}",b.resource())),
                             p if p.starts_with("command.")=>Some(format!("commands.{}",b.resource())),

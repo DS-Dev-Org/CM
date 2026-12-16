@@ -98,8 +98,8 @@ def exercise(tests):
     assert previous("budget", key, [dict(report, suites=second), report], now) == origin
 
     before = hashes()
-    edit("extensions.py", "def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, managed=False):",
-         "def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, managed=False):\n    assert cwd")
+    edit("extensions.py", "    master, slave = pty.openpty()",
+         "    assert cwd\n    master, slave = pty.openpty()")
     assert changed(before) == {"extensions", "translation", "budget"}
     for section, name in (("binaries", "mod-a"), ("data", "mods/greet.cmod"),
                           ("environment", "arch"), ("binaries", "host")):

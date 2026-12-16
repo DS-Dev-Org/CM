@@ -33,6 +33,7 @@ mod settings;
 pub mod state;
 pub mod store;
 mod trust;
+pub mod ui;
 
 #[cfg(feature = "fault-injection")]
 pub use fs::fault::{count_package_hashes, fail_before_rename, fail_copy, fail_switch};

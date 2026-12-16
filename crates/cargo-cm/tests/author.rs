@@ -121,6 +121,41 @@ fn commands_and_portable_package() {
     .unwrap();
     cm(dir, &["pack"], false);
     assert_eq!(fs::read(file).unwrap(), before);
+    let theme = format!(
+        r##"{template}
+[[contributions]]
+id="colors"
+kind="theme"
+resource="ui.theme"
+capability="ui.theme"
+[contributions.styles."diff.added"]
+fg="#008866"
+[[contributions]]
+id="toggle"
+kind="key_binding"
+capability="ui.key"
+resource="ctrl+g"
+name="translate"
+"##
+    );
+    fs::write(dir.join("mod.toml"), &theme).unwrap();
+    cm(dir, &["pack"], true);
+    let packed = manifest(&archive(dir));
+    assert_eq!(
+        packed["contributions"][0]["styles"]["diff.added"]["fg"].as_str(),
+        Some("#008866")
+    );
+    assert_eq!(
+        packed["compat"]["required_capabilities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    fs::write(dir.join("mod.toml"), theme.replace("ctrl+g", "ctrl+]")).unwrap();
+    cm(dir, &["check"], false);
+    fs::write(dir.join("mod.toml"), theme.replace("key_binding", "tool")).unwrap();
+    cm(dir, &["pack"], false);
     let bad = template
         .replace("abi_major = 1", "abi_major = 2")
         .replace("^1.0", "^3.0")

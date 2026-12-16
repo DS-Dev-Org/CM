@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM <cm-integration@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 16:13:34 +0800
+Subject: [PATCH] Render CM status slots and route focused keys
+
+
+diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+index 4a6af2031c622f3d424fede1a480eb4f88424cab..699ec178467880ee1aa781ea3f225df81ab3d5a8 100644
+--- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
++++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+@@ -4805,6 +4805,14 @@ impl ChatComposer {
+                 }
+             }
+         }
++        let footer_rect = cm_codex::ui::footer(footer_rect, buf, options.unfocused, || {
++            let requester = self.frame_requester.clone();
++            move |delay| {
++                if let Some(requester) = &requester {
++                    requester.schedule_frame_in(delay);
++                }
++            }
++        });
+         let transcript_hint_area = inset_footer_hint_area(footer_rect);
+         let passive = self.passive_hints(options);
+         let warning_notice = if !options.unfocused && passive.is_none() {
+@@ -4815,7 +4823,7 @@ impl ChatComposer {
+         let warning_area = warning_notice.as_ref().map(|(area, _)| *area);
+         let mut painted_warning = warning_area;
+         match (options.footer, passive) {
+-            _ if options.unfocused => {}
++            _ if options.unfocused || !cm_codex::ui::show_hints(footer_rect) => {}
+             (_, Some(hints)) => {
+                 let hint_area = passive_hints::hint_area(footer_rect);
+                 painted_warning = hints.render(hint_area, buf);
+diff --git a/codex-rs/tui/src/chatwidget/interaction.rs b/codex-rs/tui/src/chatwidget/interaction.rs
+index e82525ca3276290a0246d77cbfd8b7924049f608..1957e0f8038238b42eab56a4c72a146863345389 100644
+--- a/codex-rs/tui/src/chatwidget/interaction.rs
++++ b/codex-rs/tui/src/chatwidget/interaction.rs
+@@ -218,6 +218,12 @@ impl ChatWidget {
+         key_event: KeyEvent,
+         activation_key: Option<crate::key_hint::KeyBinding>,
+     ) -> KeyEventAction {
++        if cm_codex::ui::key(
++            key_event,
++            !self.bottom_pane.has_active_view() && self.bottom_pane.composer_input_enabled(),
++        ) {
++            return KeyEventAction::None;
++        }
+         if !self.bottom_pane.has_active_view()
+             && self.bottom_pane.composer_input_enabled()
+             && let Some(key) = cm_codex::model_io::shortcut(key_event)
