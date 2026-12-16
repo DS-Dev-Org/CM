@@ -99,4 +99,35 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod platform {
+    use security_framework::passwords::{
+        delete_generic_password, get_generic_password, set_generic_password,
+    };
+    pub(crate) const NAME: &str = "macOS Keychain";
+    const SERVICE: &str = "CodexModloader";
+
+    pub(crate) fn store(id: &str, value: &str) -> bool {
+        set_generic_password(SERVICE, id, value.as_bytes()).is_ok()
+    }
+
+    pub(crate) fn lookup(id: &str) -> Option<String> {
+        String::from_utf8(get_generic_password(SERVICE, id).ok()?).ok()
+    }
+
+    pub(crate) fn clear(id: &str) {
+        let _ = delete_generic_password(SERVICE, id);
+    }
+
+    #[test]
+    fn keychain_roundtrip_and_delete() {
+        let id = crate::profile::temporary("keychain-test");
+        assert!(store(&id, "cm test value"));
+        let read = lookup(&id);
+        clear(&id);
+        assert_eq!(read.as_deref(), Some("cm test value"));
+        assert!(lookup(&id).is_none());
+    }
+}
+
 pub(crate) use platform::{NAME, clear, lookup, store};

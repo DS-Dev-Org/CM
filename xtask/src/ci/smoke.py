@@ -115,6 +115,11 @@ def inputs(case, ctx, tests=TESTS, posix=os.name == "posix"):
             record["code"]["author"] = author_inputs()
     elif not ctx["data"] or not any(key.startswith("mod-") for key in ctx["binaries"]):
         raise ValueError("测试 mod 或夹具缺失，请重新执行 test")
+    if case == "translation" and ctx["target"].endswith("-apple-darwin"):
+        record["code"]["author"] = author_inputs()
+        record["code"]["example"] = {path: file_hash(ROOT / path) for path in
+                                     ("examples/mods/translate/mod.toml", "examples/mods/translate/src/lib.rs")}
+        record["code"]["cargo-cm"] = file_hash(Path(os.environ["CM_AUTHOR_BIN"]))
     if case == "extensions" and ctx["environment"].get("system") == "Linux":
         helper = shutil.which("bwrap")
         if not helper:
@@ -216,6 +221,9 @@ def run_case(case, cm, target, fixtures):
     if case == "translation" or (case == "resume" and os.name != "posix"):
         model_io.check_transcript_redraw()
     getattr(model_io, "check_" + case)(cm, fixtures)
+    if case == "translation" and target.endswith("-apple-darwin"):
+        from macos.translation import author_translation
+        author_translation(ROOT, cm, target, fixtures)
 
 
 def main():

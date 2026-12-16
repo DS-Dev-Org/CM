@@ -244,7 +244,7 @@ pub(super) fn assemble(
                     root,
                     report,
                     vec![key.clone()],
-                    &mut recipe::test_mod(root, platform, mode, &root.join(&fp.dir)),
+                    &mut recipe::test_mod(root, platform, mode, &root.join(&fp.dir))?,
                 )?;
                 let filename = format!(
                     "{}{}{}",
@@ -313,6 +313,27 @@ pub(super) fn assemble(
         })
     {
         return Err("编译单元不完整".into());
+    }
+    if platform.reference.ends_with("-apple-darwin") {
+        let expected = if platform.target().is_some() {
+            "x86_64"
+        } else {
+            "arm64"
+        };
+        for (name, p) in &programs {
+            let actual = super::capture(
+                super::command(root, "lipo")
+                    .arg("-archs")
+                    .arg(p.path(root)?),
+            )?;
+            if std::str::from_utf8(&actual.stdout)?.trim() != expected {
+                return Err(format!("{name} 不符合 {expected} 的单架构构建要求").into());
+            }
+        }
+        println!(
+            "CM verified {} Mach-O programs for {expected}",
+            programs.len()
+        );
     }
     if report["role"] == "produce" {
         return Ok(());

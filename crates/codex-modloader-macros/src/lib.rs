@@ -217,7 +217,8 @@ fn export(input: TokenStream) -> Result<Tokens> {
             const PARTS:&[&[u8]]=&[#(HEADER,#paths::RECORD,#paths::SCHEMA,)* #config];
             const SIZE:usize={let mut i=0;let mut n=0;while i<PARTS.len(){n+=PARTS[i].len();i+=1;} n};
             #[used]
-            #[unsafe(link_section=".cm_meta")]
+            #[cfg_attr(target_os = "macos", unsafe(link_section="__DATA,__cm_meta"))]
+            #[cfg_attr(not(target_os = "macos"), unsafe(link_section=".cm_meta"))]
             static META:[u8;SIZE]={
                 let mut data=[0;SIZE];
                 let mut p=0;let mut i=0;

@@ -6,10 +6,22 @@
 //! 只在故障线程已有活动记录时写原子字段。映射和地址解析都在正常路径完成。
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub(super) use unix::{install, map, unmap};
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
-pub(super) use linux::*;
+pub(super) use linux::code_range;
+#[cfg(target_os = "linux")]
+use linux::instruction;
+#[cfg(target_os = "macos")]
+pub(super) use macos::code_range;
+#[cfg(target_os = "macos")]
+use macos::instruction;
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(windows)]
 pub(super) use windows::*;
@@ -26,6 +38,8 @@ thread_local! {
     static ACTIVE:std::cell::Cell<*const Fault>=const{std::cell::Cell::new(std::ptr::null())};
 }
 pub(super) fn active(pointer: *const Fault) -> *const Fault {
+    #[cfg(target_os = "macos")]
+    macos::prepare_thread();
     ACTIVE.replace(pointer)
 }
 

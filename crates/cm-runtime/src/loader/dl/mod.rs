@@ -3,18 +3,28 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(crate) mod elf;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(test, target_os = "macos"))]
+mod macho;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{Snapshot, encode_path, load_entry, sealed_named_snapshot, snapshot_path};
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub const TARGET: &str = "x86_64-apple-darwin";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const TARGET: &str = "aarch64-apple-darwin";
 #[cfg(windows)]
 mod pe;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(all(not(windows), target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
-#[cfg(all(not(windows), target_arch = "aarch64"))]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub const TARGET: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub const TARGET: &str = "x86_64-pc-windows-msvc";
@@ -63,11 +73,15 @@ pub(crate) fn windows_system_version() -> Result<String, String> {
 }
 
 pub(crate) fn check_minimum(binary: &crate::manifest::Binary) -> Result<(), String> {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if !binary.valid_platform() {
+        return Err("invalid macOS binary declaration".into());
+    }
+    #[cfg(target_os = "linux")]
     use crate::manifest::system_version;
     #[cfg(windows)]
     use crate::manifest::windows_version;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         let actual = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
             .to_str()
@@ -101,12 +115,12 @@ pub(crate) fn check_minimum(binary: &crate::manifest::Binary) -> Result<(), Stri
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(crate) use linux::{encode_path, load_entry};
 #[cfg(windows)]
 pub(crate) use windows::{encode_path, load_entry};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(super) fn native_dependencies(
     binary: &crate::manifest::Binary,
     bytes: &[u8],
@@ -127,32 +141,43 @@ pub(super) fn native_dependencies(
     pe::check(bytes, machine, &binary.entry).map(|audit| audit.dependencies)
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn native_dependencies(
+    binary: &crate::manifest::Binary,
+    bytes: &[u8],
+) -> Result<Vec<String>, String> {
+    macho::check(bytes, &binary.entry)
+}
+
+pub(crate) fn native_image(bytes: &[u8]) -> Result<&[u8], String> {
+    #[cfg(target_os = "macos")]
+    return macho::native(bytes);
+    #[cfg(not(target_os = "macos"))]
+    Ok(bytes)
+}
+
 pub(crate) fn describe_binary(bytes: &[u8]) -> Result<crate::manifest::Binary, String> {
-    let mut binary = crate::manifest::Binary {
+    let binary = crate::manifest::Binary {
         path: format!("payload.{}", std::env::consts::DLL_EXTENSION),
         target: TARGET.into(),
         cpu: CPU.into(),
         entry: "cm_mod_entry".into(),
         size: bytes.len() as u64,
         sha256: crate::loader::hash(bytes),
+        #[cfg(target_os = "linux")]
+        glibc_min: elf::glibc_min(bytes)?,
+        #[cfg(not(target_os = "linux"))]
         glibc_min: String::new(),
-        windows_min: None,
+        windows_min: cfg!(windows).then(|| "10.0.19041".into()),
     };
-    #[cfg(windows)]
-    {
-        native_dependencies(&binary, bytes)?;
-        binary.windows_min = Some("10.0.19041".into());
-    }
-    #[cfg(not(windows))]
-    {
-        binary.glibc_min = elf::glibc_min(bytes)?;
-    }
+    #[cfg(any(windows, target_os = "macos"))]
+    native_dependencies(&binary, bytes)?;
     Ok(binary)
 }
 
-#[cfg(all(not(windows), test))]
+#[cfg(all(target_os = "linux", test))]
 pub(crate) use linux::snapshot_path;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(crate) use linux::{Snapshot, sealed_named_snapshot};
 #[cfg(windows)]
 pub(crate) use windows::Snapshot;

@@ -16,14 +16,26 @@ pub(super) struct Metadata {
 
 pub(super) fn read(bytes: &[u8]) -> Result<Metadata> {
     let file = object::File::parse(bytes)?;
-    let mut sections = file.sections().filter(|s| s.name() == Ok(".cm_meta"));
+    let macho = file.format() == object::BinaryFormat::MachO;
+    let mut sections = file.sections().filter(|s| {
+        if macho {
+            s.segment_name() == Ok(Some("__DATA")) && s.name() == Ok("__cm_meta")
+        } else {
+            s.name() == Ok(".cm_meta")
+        }
+    });
     let section = sections
         .next()
         .ok_or("missing .cm_meta, use codex_modloader::export_mod!")?;
     if sections.next().is_some() {
         return Err("duplicate .cm_meta".into());
     }
-    if !file.exports()?.iter().any(|e| e.name() == b"cm_mod_entry") {
+    let entry: &[u8] = if macho {
+        b"_cm_mod_entry"
+    } else {
+        b"cm_mod_entry"
+    };
+    if !file.exports()?.iter().any(|e| e.name() == entry) {
         return Err("missing cm_mod_entry export".into());
     }
     decode(section.data()?)

@@ -1,5 +1,24 @@
 # 用户指南
 
+## 选择平台
+
+按正在运行的 `cm` 的架构选择原生 mod。文件名以平台名和 `.cmod` 结尾。[清单支持表](manifest.md#原生包与贡献)列出了对应的编译目标。
+
+| 系统 | x86-64 | ARM64 |
+| --- | --- | --- |
+| Linux（glibc） | `linux-x64` | `linux-arm64` |
+| Windows（MSVC） | `windows-x64` | `windows-arm64` |
+| macOS | `macos-x64` | `macos-arm64` |
+
+### macOS 安装与已知限制
+
+Apple 芯片上优先使用 ARM64 版。运行 x64 版需要 Rosetta 2，并须搭配 x64 mod。可用 `file "$(command -v cm)"` 查看可执行文件包含的架构。例如安装 Apple 芯片原生包时，运行 `cm mod install ./translate-0.1.0-macos-arm64.cmod`。
+
+- 仅加载包含当前架构的 Mach-O 动态库。带有 `LC_RPATH`、依赖第三方库或声明错误架构的包会在加载前被拒绝。请作者按对应平台重新打包。
+- 每次加载都在 CM home 的 `snapshots` 中写入独占临时副本，校验后加载。请确保目录可写且有足够空间。支持自动重载的 mod 在对话轮次之间更新。
+- 本阶段未提供 Apple 公证。若系统拒绝打开下载的程序或动态库，先核对来源和签名，保留系统保护并向发布方索取合适的构建。用 `cm --safe-mode` 排查第三方 mod 的问题。
+- 钥匙串锁定或不可用时，使用 `cm mod doctor` 确认密钥的实际存储位置。日志和反馈中请勿附带密钥文件。
+
 ## 用本地包开始
 
 先核对作者、下载地址和目标平台，再安装原生代码。第一次安装时，CM 校验包结构、清单、文件摘要、动态库、依赖关系和兼容范围。命令会提示本地包属于未收录档（`unlisted`），来源未经验证。校验成功只说明文件符合声明。原生 mod 在当前进程内运行，拥有当前用户的权限。
@@ -59,7 +78,7 @@ cm mod config translate attempts=3
 
 字符串值直接填写，整数、数字和布尔值按声明输入。类型不匹配时会指出字段。设置从下一轮对话起生效。
 
-密钥请通过管道发送给 `cm mod config translate --stdin api_key`。输入一行空值可以清除该字段。不要把密钥写进命令参数、TUI 或配置文件。CM 在 Windows 使用凭据管理器，在 Linux 使用 Secret Service（需要 `secret-tool` 和可用的会话总线）。不可用时使用私有文件，Unix 权限为 `0600`，Windows 仅授予当前用户访问权限。用 `cm mod doctor` 核对实际位置，避免将回退文件同步到公开仓库。面板与 JSON 隐去密钥值。同进程的原生 mod 之间没有密钥隔离。
+密钥请通过管道发送给 `cm mod config translate --stdin api_key`。输入一行空值可以清除该字段。不要把密钥写进命令参数、TUI 或配置文件。CM 在 macOS 使用钥匙串，在 Windows 使用凭据管理器，在 Linux 使用 Secret Service（需要 `secret-tool` 和可用的会话总线）。不可用时使用私有文件，Unix 权限为 `0600`，Windows 仅授予当前用户访问权限。用 `cm mod doctor` 核对实际位置，避免将回退文件同步到公开仓库。面板与 JSON 隐去密钥值。同进程的原生 mod 之间没有密钥隔离。
 
 ## 调整模块和执行顺序
 

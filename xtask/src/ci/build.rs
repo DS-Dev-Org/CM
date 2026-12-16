@@ -571,7 +571,7 @@ fn compile_mods(root: &Path, platform: &Platform, mode: Cache) -> Result {
     for fixture in fs::read_dir(root.join("tests/mods"))? {
         let directory = fixture?.path();
         if directory.join("Cargo.toml").is_file() {
-            run_command(&mut recipe::test_mod(root, platform, mode, &directory))?;
+            run_command(&mut recipe::test_mod(root, platform, mode, &directory)?)?;
         }
     }
     Ok(())
@@ -623,7 +623,8 @@ fn smoke(
 ) -> Result {
     let windows = platform.host.contains("windows");
     let scratch = windows_temp(platform)?;
-    let binary = programs::load(root)?["host"].path(root)?;
+    let programs = programs::load(root)?;
+    let binary = programs["host"].path(root)?;
     if binary != host_binary(upstream, platform) {
         return Err("Host 清单与目标架构不一致".into());
     }
@@ -632,6 +633,10 @@ fn smoke(
     }
 
     let mut smoke = command(root, if windows { "python" } else { "python3" });
+    if platform.reference.ends_with("-apple-darwin") {
+        tools::test_environment(root, platform, &mut smoke)?;
+        smoke.env("CM_AUTHOR_BIN", programs["aux-cargo-cm"].verify(root)?);
+    }
     smoke
         .args([
             "-I",
