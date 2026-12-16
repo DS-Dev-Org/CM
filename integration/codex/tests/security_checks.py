@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 from uuid import uuid4
 
@@ -35,6 +36,25 @@ Path("completed.txt").write_bytes(b"done")
 """
 
 
+def remove_project(root):
+    # Windows 在命令返回后可能仍短暂占用工作区中的 Host 副本。只等待此文件释放。
+    deadline = None
+    while True:
+        try:
+            shutil.rmtree(root)
+            return
+        except PermissionError as error:
+            if (getattr(error, "winerror", None) != 32
+                    or error.filename != os.fspath(root / "bin" / "cm.exe")):
+                raise
+            if deadline is None:
+                deadline = time.monotonic() + 3
+                print("Waiting for Windows to release the temporary bin/cm.exe", flush=True)
+            elif time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 @contextmanager
 def project(short=False):
     # 依赖发布版命令别名的用例保留在构建目录。托管 PTY 需要较短的套接字路径。
@@ -49,7 +69,7 @@ def project(short=False):
         subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
         yield root
     finally:
-        shutil.rmtree(root)
+        remove_project(root)
 
 
 def configure(binary, fixtures, root, url):

@@ -128,8 +128,42 @@ def exercise(tests):
     assert changed(before) == set(before)
 
 
+def check_project_cleanup(directory):
+    with patch.object(sys, "path", [str(driver["TESTS"]), *sys.path]):
+        from security_checks import remove_project
+
+    root = directory / "security-probe"
+    binary = root / "bin" / "cm.exe"
+    if os.name == "nt":
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"fixture")
+        with binary.open("rb") as handle, patch.object(time, "sleep", side_effect=lambda _: handle.close()) as wait:
+            remove_project(root)
+            wait.assert_called_once()
+        assert not root.exists()
+
+    # 只允许短暂的共享冲突。持续占用、拒绝访问和其他文件的错误必须保留。
+    for code, path, waits in ((32, binary, 1), (5, binary, 0), (32, binary.with_name("other.exe"), 0)):
+        error = PermissionError()
+        error.winerror = code
+        error.filename = os.fspath(path)
+        with (
+            patch.object(shutil, "rmtree", side_effect=error) as remove,
+            patch.object(time, "monotonic", side_effect=[0, 10]),
+            patch.object(time, "sleep") as wait,
+        ):
+            try:
+                remove_project(root)
+            except PermissionError as caught:
+                assert caught is error
+            else:
+                raise AssertionError("清理错误被忽略")
+            assert wait.call_count == waits and remove.call_count == waits + 1
+
+
 with tempfile.TemporaryDirectory() as tmp:
     directory = Path(tmp)
+    check_project_cleanup(directory)
     for filename in ("host_smoke.py", "model_io.py", "extensions.py"):
         shutil.copyfile(driver["TESTS"] / filename, directory / filename)
     fixtures = directory / "fixtures"
