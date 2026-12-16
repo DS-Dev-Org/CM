@@ -76,7 +76,13 @@ def author_translation(repo, binary, target, fixtures):
                 pump(25, "中文回复")
                 assert "Hello world" in messages(requests[0]["input"], "user")
                 pump(0.8)
-                assert install(second, "0.1.1") != generation
+                # install 拒绝覆盖同 ID 的不同内容。在两轮之间用公开命令更换本地包，
+                # 保持原 TUI 和会话存活，直到新版就绪才发出第二条消息。
+                run("mod", "remove", "translate", "--json")
+                removed = json.loads(run("mod", "list", "--json").stdout)
+                assert "translate" not in removed["mods"] and removed["generation"] != generation
+                updated = install(second, "0.1.1")
+                assert updated not in (generation, removed["generation"])
                 buf.clear()
                 submit(master, pump, "早上好")
                 pump(25, "新版回复")
