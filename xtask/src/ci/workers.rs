@@ -293,8 +293,15 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
     } else {
         String::new()
     };
+    // macOS 手动验证在同一作业内编译测试程序、冷构建 Host 并执行冒烟。
+    let timeout = if !production && platform.name.starts_with("macos-") {
+        "180"
+    } else {
+        "100"
+    };
     Ok(
         (linux::jobs(&format!("{before}{build}{after}"), platform, true) + &delivery)
+            .replace("@TIMEOUT_MINUTES@", timeout)
             .replace("@GATE@", &check)
             .replace("@SPLIT_SCRIPT@", &split)
             .replace("@GROUP_UPLOADS@", &uploads)
@@ -701,6 +708,29 @@ mod tests {
             "mbx-version",
         ] {
             assert!(mbx.contains(&format!("${{{{ steps.mbx.outputs.{output} }}}}")));
+        }
+    }
+
+    #[test]
+    fn only_macos_test_jobs_get_the_longer_timeout() {
+        use crate::ci::plan::candidate::REPOSITORY;
+        fn timeout(yaml: &str) -> &str {
+            yaml.lines()
+                .find_map(|line| line.trim().strip_prefix("timeout-minutes: "))
+                .unwrap()
+        }
+        for kind in [Kind::Standard, Kind::Mbx] {
+            for platform in PLATFORMS {
+                let test = render_test(REPOSITORY, platform, kind).unwrap();
+                let expected = match platform.name {
+                    "macos-arm64" | "macos-x64" => "180",
+                    _ => "100",
+                };
+                assert_eq!(timeout(&test), expected);
+                let production = render(REPOSITORY, platform, kind).unwrap();
+                assert_eq!(timeout(&production), "100");
+                assert!(!production.contains("timeout-minutes: 180"));
+            }
         }
     }
 
