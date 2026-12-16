@@ -205,12 +205,19 @@ fn ui_keeps_running_and_nonreentrant_requests_wait_for_completion() {
                 Duration::from_secs(20),
             )
             .unwrap();
+        // 按帧调度，避免多次相对等待累积延迟。错过的帧不能补计为重绘。
+        let frame = Duration::from_millis(20);
+        let mut timer = tokio::time::interval_at((start + frame).into(), frame);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut redraws = 0;
         while start.elapsed() < Duration::from_secs(9) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            timer.tick().await;
             redraws += 1;
         }
-        assert!(redraws > 100, "UI loop stalled while the mod was busy");
+        assert!(
+            redraws > 100,
+            "UI loop stalled while the mod was busy: {redraws} redraws"
+        );
         assert_eq!(blocked.await.unwrap(), b"sleep");
         assert!(start.elapsed() >= Duration::from_secs(10));
         let held = turn

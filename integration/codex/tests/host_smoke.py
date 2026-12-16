@@ -11,17 +11,18 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import tomllib
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 
-def invoke(binary, codex_directory, *args):
+def invoke(binary, codex_directory, *args, timeout=30):
     env = {**os.environ, "CODEX_HOME": os.fspath(codex_directory), "NO_COLOR": "1"}
     env.pop("LD_LIBRARY_PATH", None)
     result = subprocess.run(
         [binary, *args], env=env, cwd=codex_directory.parent, text=True,
-        encoding="utf-8", capture_output=True, timeout=30, check=False,
+        encoding="utf-8", capture_output=True, timeout=timeout, check=False,
     )
     if result.returncode:
         raise RuntimeError(f"{binary.name} {args} exited {result.returncode}: {result.stderr}")
@@ -77,7 +78,7 @@ def verify_diagnostics(cm, codex_directory):
         archive.unlink()
 
 
-def verify_cli(cm, official, cm_version, upstream_version):
+def verify_cli(cm, official, cm_version, upstream_version, *, version_timeout=30):
     with tempfile.TemporaryDirectory(prefix="cm-host-test-") as temporary:
         root = Path(temporary)
         cm_root = root / "cm"
@@ -87,10 +88,16 @@ def verify_cli(cm, official, cm_version, upstream_version):
         seed = files_under(cm_root)
         initial_reference = files_under(reference_root)
 
-        actual_version = invoke(cm, codex_directory, "--version").strip()
+        def version(binary, directory):
+            start = time.monotonic()
+            result = invoke(binary, directory, "--version", timeout=version_timeout).strip()
+            print(f"{binary.name} --version: {time.monotonic() - start:.2f}s", flush=True)
+            return result
+
+        actual_version = version(cm, codex_directory)
         if actual_version != f"cm {upstream_version}-{cm_version}":
             raise AssertionError(f"unexpected CM version {actual_version!r}")
-        if invoke(official, reference_directory, "--version").strip() != f"codex-cli {upstream_version}":
+        if version(official, reference_directory) != f"codex-cli {upstream_version}":
             raise AssertionError("official binary version differs from upstream.toml")
 
         official_help = invoke(official, reference_directory, "exec", "--help")
@@ -146,7 +153,9 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="cm-official-codex-") as temporary:
         official = fetch_reference(Path(temporary), upstream["tag"], args.target)
-        verify_cli(args.cm.resolve(), official, cm_version, upstream_version)
+        # Rosetta 首次运行两个 x64 程序时可能超过 30 秒。后续命令保留原时限。
+        verify_cli(args.cm.resolve(), official, cm_version, upstream_version,
+                   version_timeout=120 if args.target == "x86_64-apple-darwin" else 30)
 
 
 # 来自 openai/codex 的同名发行资产。锁定版本不再消耗共享 runner 的匿名 API 配额。

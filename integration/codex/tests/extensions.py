@@ -240,6 +240,8 @@ model_provider = "test"
 web_search = "live"
 suppress_unstable_features_warning = true
 features.daemon_auto_start = false
+# 临时 home 随会话清理，禁止无关的后台插件同步继续向其中写入。
+features.plugins = false
 notice.model_migrations."gpt-5.5" = "gpt-6-sol"
 [projects.{json.dumps(str(root))}]
 trust_level = "trusted"
