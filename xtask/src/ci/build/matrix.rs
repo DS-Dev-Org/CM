@@ -400,6 +400,7 @@ fn verify_groups(
     }
     let mut report = json!({"role":"accept"});
     let available = verified(root, &units, &mut report, &acceptance, &staging)?;
+    crate::ci::environment::prepare(root, platform, "standard", false, &mut report)?;
     programs::assemble(
         root,
         upstream,
@@ -412,6 +413,18 @@ fn verify_groups(
     if report["compiler_runs"] != json!([]) {
         return Err("验收错误启动了编译".into());
     }
+    if report["program_libraries"]
+        .as_object()
+        .is_none_or(|libraries| {
+            libraries.len() != 4 || libraries.values().any(|value| !value.is_array())
+        })
+    {
+        return Err("临时项目未取得程序导入表".into());
+    }
+    println!(
+        "CM import check {} us {}",
+        report["import_us"], report["program_libraries"]
+    );
     save_report(root, &report)?;
     programs::run(root, platform, &mut report)?;
     println!("verified grouped restore: 4 origins, zero builds, one fresh test");

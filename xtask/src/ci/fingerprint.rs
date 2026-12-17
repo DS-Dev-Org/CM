@@ -755,6 +755,9 @@ mod tests {
             );
         }
         let mut embedded = fixture();
+        let runtime = Extra::parse(r#"fn read() { let _ = std::env::var("ImageVersion"); }"#);
+        assert_eq!(runtime.runtime, ["ImageVersion"]);
+        assert!(runtime.vars.is_empty());
         embedded.extra.insert(
             "crates/sdk/src/lib.rs".into(),
             Extra::parse(r#"const BUILD:Option<&str>=option_env!("ImageVersion");"#),

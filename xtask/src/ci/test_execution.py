@@ -183,6 +183,12 @@ class Execution(unittest.TestCase):
         rows = execution.recheck(dict(plan=plan), hits, {"worker": target})
         self.assertEqual(rows["rust"]["missing"], [])
         self.assertEqual(rows["cli"]["missing"], ["python"])
+        source["tools"]["vcruntime140.dll"] = {"value": "0" * 64}
+        target["tools"]["vcruntime140.dll"] = {"value": "1" * 64}
+        hits["rust"]["libraries"] = ["vcruntime140.dll"]
+        self.assertEqual(execution.recheck(dict(plan=plan), hits, {"worker": target})["rust"]["missing"],
+                         ["vcruntime140.dll"])
+        del hits["rust"]["libraries"]
         hits["rust"]["consumed"] = ["ImageVersion"]
         self.assertEqual(execution.recheck(dict(plan=plan), hits, {"worker": target})["rust"]["missing"],
                          ["input.ImageVersion"])

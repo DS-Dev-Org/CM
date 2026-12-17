@@ -29,6 +29,7 @@ def reserve(api, batch):
     tasks = []
     for plan in batch["plans"]:
         policy = access(plan, batch["candidate"], registered)
+        consumed = {}
         tasks.append(
             dict(
                 plan=plan,
@@ -36,7 +37,8 @@ def reserve(api, batch):
                 policy=policy,
                 units=expected(plan, batch["manifest"]),
                 candidate=batch["candidate"],
-                scripts=execution.sources(plan, batch["manifest"]),
+                scripts=execution.sources(plan, batch["manifest"], consumed),
+                consumed=consumed,
                 execution_template=batch.get("test_templates", {}).get(
                     plan["platform"], plan["worker"]["sha256"]
                 ),
@@ -349,7 +351,8 @@ def advance(api, batch, flow, actor, enqueue, collect):
             flow["results"].append(result)
         if "verified" not in result:
             current = dict(result, plan=result["wire"])
-            collect(api, current, actor, dict(batch, choice=result["choice"], selected=result["programs"]))
+            collect(api, current, actor, dict(batch, choice=result["choice"], selected=result["programs"],
+                                             consumed=task["consumed"]))
             result.update(current, plan=plan)
             if current.get("verified") is False and current.get("environment_conflict"):
                 if regroup(api, batch, flow, task, result["programs"], current["environment_conflict"]):

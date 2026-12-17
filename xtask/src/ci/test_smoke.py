@@ -19,6 +19,9 @@ invalid = subprocess.run([sys.executable, "-X", "utf8=0", "-I", "-B", str(entry)
                          capture_output=True)
 assert invalid.returncode != 0 and "未登记的 smoke 套件" in invalid.stderr.decode("utf-8")
 driver = runpy.run_path(str(entry))
+assert driver["reads"](driver["ast"].parse('os.getenv("ImageVersion")')) == {"ImageVersion"}
+assert driver["reads"](driver["ast"].parse('os.environ.get(key)')) == {"unknown"}
+assert not driver["reads"](driver["ast"].parse('print("ImageVersion")'))
 expand = driver["expand"]
 cases = expand(["extensions", "model-io"], True)
 assert len(cases) == 5
@@ -72,6 +75,15 @@ def exercise(tests):
         source = path.read_text(encoding="utf-8")
         assert old in source, old
         path.write_text(source.replace(old, new, 1), encoding="utf-8")
+
+    body = (tests / "model_io.py").read_bytes()
+    edit("model_io.py", "def check_translation(binary, fixtures):",
+         'def check_translation(binary, fixtures):\n    print(os.environ["ImageVersion"])')
+    for case in ("translation", "budget", "cli"):
+        reads = set()
+        driver["scripts"](case, tests, True, reads)
+        assert ("ImageVersion" in reads) == (case == "translation")
+    (tests / "model_io.py").write_bytes(body)
 
     before = hashes()
     ran = []

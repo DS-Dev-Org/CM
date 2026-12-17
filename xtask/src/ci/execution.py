@@ -1,6 +1,7 @@
 """逐项选择最近的真实执行。未完成的意图也是屏障，不能越过它去查旧通过。"""
 
 from datetime import datetime, timezone
+import ast
 import hashlib
 import subprocess
 import tempfile
@@ -13,7 +14,7 @@ from catalog import timepoint
 from review import digest, require, required_suites, sha256
 
 
-def sources(plan, manifest):
+def sources(plan, manifest, consumed=None):
     # 仅从固定的 Git 对象读取文本，调用默认分支上的 AST 分类器。
     fields = manifest["execution"]
     shared = {
@@ -24,7 +25,10 @@ def sources(plan, manifest):
     }
     platform = plan["platform"]
     result = {}
+    if consumed is None:
+        consumed = {}
     if "test" in plan["stages"]:
+        consumed["rust"] = manifest.get("runtime", [])
         result["rust"] = digest(
             {
                 k: v
@@ -42,13 +46,20 @@ def sources(plan, manifest):
         return result
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp)
+        common = set()
+        for path in shared:
+            body = subprocess.check_output(["git", "cat-file", "blob", manifest["sha"] + ":" + path])
+            require(hashlib.sha256(body).hexdigest() == fields[path], "共享脚本输入变化")
+            common.update(smoke.reads(ast.parse(body)))
         for name in ("host_smoke.py", "extensions.py", "model_io.py"):
             path = "integration/codex/tests/" + name
             body = subprocess.check_output(["git", "cat-file", "blob", manifest["sha"] + ":" + path])
             (base / name).write_bytes(body)
             require(smoke.file_hash(base / name) == fields[path], "脚本输入变化")
         for name in sorted(required_suites(plan)):
-            code = smoke.scripts(name, base, not platform.startswith("windows-"))
+            used = set(common)
+            code = smoke.scripts(name, base, not platform.startswith("windows-"), used)
+            consumed[name] = sorted(used)
             if name == "cli" and platform == "linux-x64":
                 code["author"] = manifest["author"]
             if name == "translation" and platform.startswith("macos-"):
@@ -143,6 +154,21 @@ def observed(plan, name, snapshots):
     return compatibility.checked(plan, snapshot, native) if snapshot else None
 
 
+def libraries(plan, name, report):
+    programs = report.get("programs", {})
+    rows = report.get("program_libraries", {})
+    used = set()
+    for key in relevant(plan, name, programs):
+        names = rows.get(key)
+        if names is None:
+            return None
+        require(isinstance(names, list) and all(isinstance(v, str) for v in names)
+                and set(names) <= set(environment.RUNTIMES.get(plan["platform"].split("-")[0], ())),
+                "依赖库未登记 " + key)
+        used.update(names)
+    return sorted(used)
+
+
 def recheck(task, hits, snapshots):
     """仅复核实际已分配的作业。历史快照不能用另一作业的实时值补齐。"""
     plan = task["plan"]
@@ -152,7 +178,7 @@ def recheck(task, hits, snapshots):
         target = observed(plan, name, snapshots)
         if target:
             source = hit.get("snapshot")
-            if not source:
+            if not source or hit.get("libraries", []) is None:
                 changes[name] = dict(status="insufficient", missing=["snapshot"])
             else:
                 changes[name] = compatibility.compare(policy, source, target, name,
@@ -164,6 +190,16 @@ def decision(task, programs, history, now=None):
     keys = requests(task, programs)
     force = () if task["policy"]["inherit"] else keys
     hits, missing = select(keys, history, now or datetime.now(timezone.utc), force=force)
+    if task.get("environment_policy", {}).get("enabled"):
+        for name, (hit,) in list(hits.items()):
+            if hit.get("snapshot"):
+                libs = hit.get("libraries", [])
+                used = task.get("consumed", {}).get(name, [])
+                if (libs is None or not all(environment.dependencies(hit["snapshot"], name, libs).values())
+                        or used != hit.get("consumed", [])
+                        or not all(hit["snapshot"]["audit"].get(k) for k in used)):
+                    del hits[name]
+                    missing[name] = 1
     # 通过记录可以独立有效，执行新的 Host 断言还需要上一次 Rust 产出的夹具。
     if "rust" in hits and any(k != "rust" and k != "cli" for k in missing):
         fixture = hits["rust"][0].get("fixture")
@@ -263,6 +299,10 @@ def migrate(record, data, plan, manifest):
         if not data.get("environments"):
             return None
         measured = observed(plan, phase, data["environments"])
+        used = libraries(plan, phase, data)
+        if used is None:
+            return None
+        record = dict(record, libraries=used)
         effective = digest(environment.execution_inputs(row["inputs"], phase))
     else:
         phase = "compile"
@@ -278,7 +318,7 @@ def migrate(record, data, plan, manifest):
         effective = digest(compatibility.inputs(details["inputs"]))
         if measured:
             compatibility.checked(plan, measured)
-    if not measured or not all(environment.dependencies(measured, phase).values()):
+    if not measured or not all(environment.dependencies(measured, phase, record.get("libraries", [])).values()):
         return None
     return dict(record, snapshot=measured, effective=effective, migrated=1)
 
@@ -353,7 +393,7 @@ def verify_locations(api, records, now, *, images=None, expected_image=None, pla
     return missing
 
 
-def facts(plan, report, where, fixture, keys):
+def facts(plan, report, where, fixture, keys, consumed=None):
     output = {}
     for name, key in keys.items():
         if name == "rust":
@@ -377,6 +417,9 @@ def facts(plan, report, where, fixture, keys):
         require(digest(row["inputs"]) == row["fingerprint"], "原始执行输入不符")
         effective = digest(environment.execution_inputs(row["inputs"], name))
         require(row.get("effective", effective) == effective, "派生执行输入不符")
+        used = (consumed or {}).get(name, [])
+        if used:
+            effective = digest(environment.execution_inputs(row["inputs"], name, used))
         output[name] = dict(
             status="passed",
             complete=True,
@@ -388,12 +431,14 @@ def facts(plan, report, where, fixture, keys):
             expires=where["expires"],
             environment=digest(row["inputs"]["environment"]),
             effective=effective,
+            consumed=used,
             fixture=fixture if name == "rust" else None,
         )
         if report.get("environments"):
             snapshot = observed(plan, name, report["environments"])
             require(snapshot, "缺少实际执行环境 " + name)
             output[name]["snapshot"] = snapshot
+            output[name]["libraries"] = libraries(plan, name, report)
         if plan.get("platform", "").startswith("windows-"):
             output[name]["image"] = tested_image(row)
     return output

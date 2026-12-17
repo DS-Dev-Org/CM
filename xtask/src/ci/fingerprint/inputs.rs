@@ -13,6 +13,7 @@ use super::relative;
 pub(super) struct Extra {
     pub files: Vec<String>,
     pub vars: Vec<String>,
+    pub runtime: Vec<String>,
     pub dynamic: bool,
     tests: Vec<String>,
     implicit: Vec<String>,
@@ -27,6 +28,26 @@ fn needs_test(meta: &Meta) -> bool {
 }
 
 impl<'ast> Visit<'ast> for Extra {
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        if let Expr::Path(path) = &*node.func
+            && path
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "var" || s.ident == "var_os")
+            && let Some(Expr::Lit(syn::ExprLit {
+                lit: Lit::Str(key), ..
+            })) = node.args.first()
+            && matches!(
+                key.value().as_str(),
+                "ImageVersion" | "ImageOS" | "ImageRelease" | "CM_CONTAINER_DIGEST"
+            )
+        {
+            self.runtime.push(key.value());
+        }
+        syn::visit::visit_expr_call(self, node);
+    }
+
     fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
         if node.content.is_some() {
             self.depth += 1;

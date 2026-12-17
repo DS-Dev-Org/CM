@@ -53,7 +53,24 @@ def file_hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def code_hash(path, omit):
+def reads(tree):
+    result = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and node.args and ast.unparse(node.func) in (
+                "os.getenv", "getenv", "os.environ.get", "environ.get"):
+            arg = node.args[0]
+        elif isinstance(node, ast.Subscript) and ast.unparse(node.value) in ("os.environ", "environ"):
+            arg = node.slice
+        else:
+            continue
+        if not isinstance(arg, ast.Constant):
+            result.add("unknown")
+        elif arg.value in ("ImageOS", "ImageVersion", "ImageRelease", "CM_CONTAINER_DIGEST"):
+            result.add(arg.value)
+    return result
+
+
+def code_hash(path, omit, consumed=None):
     # 未分类的函数、导入及模块初始化总是计入。仅排除没有被本套件引用的其他用例。
     tree = ast.parse(path.read_bytes())
     other = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)
@@ -66,18 +83,22 @@ def code_hash(path, omit):
             break
         keep.extend(other.pop(k) for k in sorted(needed))
     tree.body = [n for n in tree.body if n not in other.values()]
+    if consumed is not None:
+        consumed.update(reads(tree))
     return digest(ast.dump(tree))
 
 
-def scripts(case, tests, posix):
+def scripts(case, tests, posix, consumed=None):
     if case == "cli":
+        if consumed is not None:
+            consumed.update(reads(ast.parse((tests / "host_smoke.py").read_bytes())))
         return {"cli": file_hash(tests / "host_smoke.py")}
     omit = set()
     if case != "extensions":
         omit.update(("verify_extensions", "advertised", "check_turn"))
     if case not in PTY and case != "extensions":
         omit.add("check_tui")
-    scripts = {"extensions": code_hash(tests / "extensions.py", omit)}
+    scripts = {"extensions": code_hash(tests / "extensions.py", omit, consumed)}
     if case in MODEL:
         omit = {"verify_model_io", *("check_" + key for key in MODEL if key != case)}
         if case not in PTY:
@@ -86,7 +107,7 @@ def scripts(case, tests, posix):
             omit.add("translation")
             if posix or case != "resume":
                 omit.update(("transcript_frame", "check_transcript_redraw"))
-        scripts["model-io"] = code_hash(tests / "model_io.py", omit)
+        scripts["model-io"] = code_hash(tests / "model_io.py", omit, consumed)
     return scripts
 
 

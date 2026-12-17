@@ -79,9 +79,7 @@ def windows_sdk(arch, env, root):
     return value(None, "Windows Kits", "missing-target-sdk")
 
 
-def windows(arch, env, run, which):
-    target = {"x86_64": "x64", "aarch64": "arm64"}[arch]
-    root = Path(env["WindowsSdkDir"]) if env.get("WindowsSdkDir") else windows_kits()
+def compiler_path(target, env, run, which):
     compiler = which("cl.exe")
     if not compiler:
         install = env.get("VCToolsInstallDir")
@@ -103,6 +101,13 @@ def windows(arch, env, run, which):
                 if cl.is_file():
                     compiler = str(cl)
                     break
+    return compiler
+
+
+def windows(arch, env, run, which):
+    target = {"x86_64": "x64", "aarch64": "arm64"}[arch]
+    root = Path(env["WindowsSdkDir"]) if env.get("WindowsSdkDir") else windows_kits()
+    compiler = compiler_path(target, env, run, which)
     linker = str(Path(compiler).with_name("link.exe")) if compiler else which("link.exe")
     desc = run(compiler, "/Bv") if compiler else ""
     detected = match(desc.lower(), r"\b(x64|arm64|x86)\b")
@@ -110,7 +115,7 @@ def windows(arch, env, run, which):
               "msvc_target": value(detected, "cl /Bv"),
               "linker": value(match(run(linker, "/?")) if linker else None, "link /?"),
               "windows_sdk": windows_sdk(target, env, root)}
-    for dll in ("vcruntime140.dll", "msvcp140.dll", "ucrtbase.dll"):
+    for dll in RUNTIMES["windows"]:
         result[dll] = file_tool(Path(env.get("SystemRoot", r"C:\Windows")) / "System32" / dll, "System32")
     return result
 
@@ -121,7 +126,7 @@ def linux(run, which):
               "cc": value(match(run("cc", "-dumpfullversion")), "cc -dumpfullversion"),
               "linker": value(match(run("ld", "--version")), "ld --version"),
               "bwrap": file_tool(which("bwrap"), "PATH")}
-    for lib in ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"):
+    for lib in RUNTIMES["linux"]:
         path = match(libs, r"(?m)^\s*" + re.escape(lib) + r"\s+.*?=>\s+(/\S+)")
         result[lib] = file_tool(path, "ldconfig+file")
     return result
@@ -213,6 +218,8 @@ def collect(name, pipeline, env, native=False, variables=None, run=command, whic
     if fixed["container"]:
         audit["container_digest"] = match(env["container"], r"sha256:[0-9a-f]{64}") or match(
             variables.get("CM_CONTAINER_DIGEST", ""), r"^sha256:[0-9a-f]{64}$")
+        if variables.get("CM_CONTAINER_DIGEST") == audit["container_digest"] and audit["container_digest"]:
+            audit["CM_CONTAINER_DIGEST"] = audit["container_digest"]
     if system == "windows":
         tools = windows(arch, variables, run, which)
         fixed["series"] = platform.release()
@@ -228,5 +235,49 @@ def collect(name, pipeline, env, native=False, variables=None, run=command, whic
             "metrics": {"collections": 1, "elapsed_us": max(1, (time.perf_counter_ns() - start) // 1000)}}
 
 
+RUNTIMES = {
+    "windows": ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "ucrtbase.dll"),
+    "linux": ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1", "libasound.so.2", "libcap.so.2"),
+}
+
+
+def linked(system, output):
+    """只解析目标文件的导入清单，不启动程序或运行 ldd。"""
+    if system == "windows":
+        names = set(re.findall(r"(?im)^\s*([\w.-]+\.dll)\s*$", output.lower()))
+        if any(n.startswith("api-ms-win-crt-") for n in names):
+            names.add("ucrtbase.dll")
+    elif system == "linux":
+        names = set(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", output))
+    else:
+        # Mach-O 的安装名和兼容版本由文件摘要绑定，系统库使用目标与部署版本边界。
+        return [] if "(compatibility version " in output else None
+    return sorted(names.intersection(RUNTIMES[system])) if names else None
+
+
+def libraries(identity):
+    """每个文件只读一次导入表，系统工具及库摘要仍取自本作业的单次快照。"""
+    system = identity["system"]
+    if system == "windows":
+        cl = compiler_path("x64" if identity["arch"] == "x86_64" else "arm64", os.environ,
+                           command, shutil.which)
+        args = [str(Path(cl).with_name("link.exe")), "/dump", "/dependents", "/nologo"] if cl else []
+    elif system == "linux":
+        args = ["readelf", "-d"]
+    else:
+        args = ["xcrun", "otool", "-L"]
+    programs = json.loads(Path("target/ci-programs.json").read_bytes())
+    result = {}
+    for key, program in programs.items():
+        path = Path(program["file"]).resolve(strict=True)
+        if not path.is_relative_to(Path.cwd().resolve()):
+            raise ValueError("程序文件越界")
+        result[key] = linked(system, command(*args, str(path))) if args else None
+    return result
+
+
 if __name__ == "__main__":
-    print(json.dumps(collect(*json.loads(sys.argv[1])), sort_keys=True))
+    if sys.argv[1] == "--libraries":
+        print(json.dumps(libraries(json.loads(sys.argv[2])), sort_keys=True))
+    else:
+        print(json.dumps(collect(*json.loads(sys.argv[1])), sort_keys=True))

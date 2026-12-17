@@ -55,6 +55,32 @@ fn once(
     Ok(())
 }
 
+pub(super) fn imports(root: &Path, report: &mut Value) -> Result {
+    let identity = &report["environments"]["worker"]["identity"];
+    if identity.is_object() {
+        let start = std::time::Instant::now();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let output = capture(command(root, python).args([
+            "-I",
+            "-B",
+            "xtask/src/ci/environment.py",
+            "--libraries",
+            &identity.to_string(),
+        ]))?;
+        let libraries: Value = serde_json::from_slice(&output.stdout)?;
+        if !libraries.as_object().is_some_and(|table| {
+            report["programs"].as_object().is_some_and(|p| {
+                table.len() == p.len() && table.keys().all(|key| p.contains_key(key))
+            })
+        }) {
+            return Err("导入表与程序清单不符".into());
+        }
+        report["program_libraries"] = libraries;
+        report["import_us"] = json!(start.elapsed().as_micros());
+    }
+    Ok(())
+}
+
 pub(super) fn restore(
     root: &Path,
     staging: &Path,

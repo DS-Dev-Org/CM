@@ -169,8 +169,19 @@ fn targets(tree: &Sources, workspace: &toml::Table) -> Result<Vec<(Unit, String)
 pub(in crate::ci) fn expected(root: &Path, revision: &str) -> Result<Value> {
     let (tree, workspace) = snapshot(root, revision)?;
     let mut inputs = json!({});
+    let mut runtime = BTreeSet::new();
     for (unit, dir) in targets(&tree, &workspace)? {
         let fp = tree.unit(unit, &dir, &Files::new())?;
+        if matches!(
+            fp.unit,
+            Unit::Test { .. } | Unit::AuthorCli | Unit::Mod { .. }
+        ) {
+            for path in fp.files.keys() {
+                if let Some(extra) = tree.extra.get(path) {
+                    runtime.extend(extra.runtime.iter().cloned());
+                }
+            }
+        }
         let key = fp.unit.key();
         if inputs.get(&key).is_some() {
             return Err("编译目标重名".into());
@@ -205,7 +216,7 @@ pub(in crate::ci) fn expected(root: &Path, revision: &str) -> Result<Value> {
         }
     }
     Ok(
-        json!({"sha":revision,"version":VERSION,"units":inputs,"execution":execution,"author":sha(&serde_json::to_vec(&author)?)}),
+        json!({"sha":revision,"version":VERSION,"units":inputs,"execution":execution,"runtime":runtime,"author":sha(&serde_json::to_vec(&author)?)}),
     )
 }
 

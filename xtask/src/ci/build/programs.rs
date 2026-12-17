@@ -342,6 +342,7 @@ pub(super) fn assemble(
             programs.len()
         );
     }
+    crate::ci::environment::imports(root, report)?;
     if report["role"] == "produce" {
         return Ok(());
     }

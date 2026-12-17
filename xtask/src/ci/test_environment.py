@@ -268,6 +268,23 @@ class Builds(unittest.TestCase):
 
 
 class Snapshots(unittest.TestCase):
+    def test_binary_imports_without_executing_the_file(self):
+        text = "VCRUNTIME140.dll\n    api-ms-win-crt-math-l1-1-0.dll\nKERNEL32.dll\n"
+        self.assertEqual(env.linked("windows", text), ["ucrtbase.dll", "vcruntime140.dll"])
+        self.assertEqual(env.linked("linux", "0x01 (NEEDED) Shared library: [libz.so.1]"), ["libz.so.1"])
+        self.assertIsNone(env.linked("windows", "cannot read"))
+        self.assertIsNone(env.linked("linux", ""))
+        self.assertEqual(env.linked("macos", "/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"), [])
+        plan = dict(platform="windows-arm64")
+        report = dict(programs={"host": {}, "test-example": {}, "mod-a": {}},
+                      program_libraries={"host": ["msvcp140.dll"], "test-example": ["vcruntime140.dll"],
+                                         "mod-a": ["ucrtbase.dll"]})
+        self.assertEqual(execution.libraries(plan, "rust", report), ["ucrtbase.dll", "vcruntime140.dll"])
+        self.assertEqual(execution.libraries(plan, "cli", report), ["msvcp140.dll"])
+        report["program_libraries"]["mod-a"] = None
+        self.assertIsNone(execution.libraries(plan, "rust", report))
+        self.assertEqual(execution.libraries(plan, "cli", report), ["msvcp140.dll"])
+
     def test_allowlist_and_single_collection(self):
         spec = dict(host="x86_64-pc-windows-msvc", target="x86_64-pc-windows-msvc",
                     runner="windows-2025", container=None)

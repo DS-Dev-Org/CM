@@ -12,7 +12,7 @@ def comparison(row, legacy, current):
     reasons = []
     if current and not legacy and row.get("status") in ("exact", "compatible") and not row.get("missing"):
         if row.get("audit") and set(row["audit"]) <= {
-                "ImageVersion", "ImageOS", "ImageRelease", "release", "container_digest"}:
+                "ImageVersion", "ImageOS", "ImageRelease", "release", "container_digest", "CM_CONTAINER_DIGEST"}:
             reasons.append("audit-only")
         if row.get("rules") and row["changes"].keys() == row["rules"].keys():
             reasons.append("verified-direction")

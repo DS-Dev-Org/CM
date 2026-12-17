@@ -46,6 +46,8 @@ Windows 环境变量缺失时按需查 vswhere、Kits 注册表及 Include 下�
 
 `programs`、`build_inputs` 与执行记录的 `fingerprint` 保留原始证据。`environment_checks` 另列生产、请求指纹、实测差异、规则和缺项。验收输入绑定可信规则摘要及原始记录。脚本实际嵌入的 `embedded/ImageVersion` 始终参与比对。Rust 执行的 `effective` 保留 nextest、选择、忽略原因、参数、程序和动态库。Python 解释器版本只影响用到它的套件。作者测试与辅助程序保持同次生产。工件来源、绑定、文件摘要或流水线冲突直接拒绝。
 
+系统运行库通过程序的导入表关联。Windows 使用链接器的 `/dump /dependents`，Linux 使用 `readelf -d`，macOS 使用 `otool -L`。只读取文件，不启动工件。核对 `program_libraries`、`import_us` 和相应套件的输入。导入表不可读时，该程序涉及的执行结论需要重验。只读取其他测试程序的 DLL 不影响 CLI。实际读取镜像号的测试按其源码范围核对该字段。
+
 ## 迁移与冲突
 
 按原格式核验运行、工作流、尝试、有效期、压缩包、清单及文件摘要。旧记录可从同一可信运行的报告按需补读。缺少必要字段只令对应程序或断言未命中，不使用今天的版本补写旧报告。重新计算不刷新工件期限。程序与其配套文件始终由同次生产提供。

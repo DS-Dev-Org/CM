@@ -121,7 +121,8 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
         fixture=None
         if "rust" in choice["missing"] and any(a["name"]==f"cm-fixtures-{run['id']}-{run['run_attempt']}" for a in rows):
             fixture=catalog.location(plan,run,artifact(rows,run,"fixtures",now),"rust","fixtures")
-        proofs=execution.facts(plan,report,origin,fixture,{k:choice["keys"][k] for k in choice["missing"]})
+        proofs=execution.facts(plan,report,origin,fixture,{k:choice["keys"][k] for k in choice["missing"]},
+                               batch.get("consumed"))
         if "rust" in choice["hits"]:
             require(plan["carry"]["report"]==choice["hits"]["rust"]["origin"]["id"]
                     and plan["carry"]["fingerprint"]==choice["hits"]["rust"]["fingerprint"]
