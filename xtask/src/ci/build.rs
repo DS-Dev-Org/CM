@@ -142,6 +142,7 @@ fn authorized_stages(
 // 第一版计划的 test 隐含一次冒烟。分作业时仍按原计划授权，只改变执行位置。
 fn linux_stages(
     phase: &str,
+    job: Option<&str>,
     requested: Option<&str>,
     dispatch: Option<&Value>,
     sha: &str,
@@ -151,12 +152,10 @@ fn linux_stages(
     if phase.is_empty() {
         return authorized_stages(requested, dispatch, sha, platform, mode);
     }
-    if platform.image.is_none() || dispatch.is_none() {
+    let Some(plan) = dispatch.filter(|_| platform.image.is_some()) else {
         return Err("Linux 分作业必须有对应的派发计划".into());
-    }
-    let implicit = phase == "native"
-        && requested == Some("smoke")
-        && dispatch.is_some_and(|p| p["schema"] == 1);
+    };
+    let implicit = phase == "native" && requested == Some("smoke") && plan["schema"] == 1;
     let request = if implicit { Some("test") } else { requested };
     let mut selected = authorized_stages(request, dispatch, sha, platform, mode)?;
     match phase {
@@ -167,6 +166,17 @@ fn linux_stages(
             }
         }
         "native" => {
+            // 正式标准库同时保留旧入口，只有共享验收模板将原生作业改名。
+            let expected = match plan["schema"].as_u64() {
+                Some(3) if plan["role"] != "accept" => {
+                    return Err("生产作业不能进入原生验收".into());
+                }
+                Some(3) if plan["worker"]["branch"] == "main" => "verify-native",
+                _ => "native-smoke",
+            };
+            if job != Some(expected) {
+                return Err(format!("原生验收必须在 {expected} 作业执行").into());
+            }
             if implicit && selected == [Stage::Test, Stage::Smoke] {
                 selected.remove(0);
             }
@@ -213,7 +223,6 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
     let native = phase == "native";
     if native
         && (platform.image.is_none()
-            || env::var("GITHUB_JOB").as_deref() != Ok("native-smoke")
             || env::var_os("AUDITWHEEL_POLICY").is_some()
             || env::consts::OS != "linux"
             || !platform
@@ -289,7 +298,15 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             return Err("构建库分支与计划版本不符".into());
         }
     }
-    let stages = linux_stages(&phase, stage_names, dispatch.as_ref(), sha, platform, mode)?;
+    let stages = linux_stages(
+        &phase,
+        env::var("GITHUB_JOB").ok().as_deref(),
+        stage_names,
+        dispatch.as_ref(),
+        sha,
+        platform,
+        mode,
+    )?;
 
     if suites.is_some()
         && (dispatch.is_some()
@@ -821,7 +838,15 @@ mod tests {
             "worker":{"branch":"ci-test"}, "cache":{"write":false},
             "stages":["setup","compile","test","smoke","report"]});
         let select = |p, phase, stage| {
-            super::linux_stages(phase, Some(stage), Some(p), &sha, linux, Cache::Sccache)
+            super::linux_stages(
+                phase,
+                Some("native-smoke"),
+                Some(stage),
+                Some(p),
+                &sha,
+                linux,
+                Cache::Sccache,
+            )
         };
         for p in [&v1, &v2] {
             assert_eq!(select(p, "prepare", "test").unwrap(), [Stage::Test]);
@@ -837,6 +862,7 @@ mod tests {
             assert!(
                 super::linux_stages(
                     "native",
+                    Some("native-smoke"),
                     Some("smoke"),
                     Some(&p),
                     &sha,
@@ -845,6 +871,48 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn linux_native_job_matches_approved_worker_and_role() {
+        let sha = "a".repeat(40);
+        for linux in PLATFORMS.iter().filter(|p| p.image.is_some()) {
+            let mut plan = json!({
+                "schema":3, "role":"accept", "platform":linux.name, "pipeline":"standard",
+                "worker":{"branch":"main"}, "cache":{"write":false}, "line":"main",
+                "purpose":"push", "reuse":"auto", "request":"b".repeat(64), "generation":1,
+                "source":{"sha":sha,"repository":crate::ci::plan::candidate::REPOSITORY},
+                "dispatch":{"sha":sha}, "origins":[{"id":1}],
+                "stages":["setup","compile","test","smoke","report"]
+            });
+            let select = |p: &Value, job, stage| {
+                super::linux_stages(
+                    "native",
+                    job,
+                    Some(stage),
+                    Some(p),
+                    &sha,
+                    linux,
+                    Cache::Sccache,
+                )
+            };
+            for stage in ["smoke", "report"] {
+                assert!(select(&plan, Some("verify-native"), stage).is_ok());
+                for job in [None, Some("native-smoke"), Some("verify"), Some("delivery")] {
+                    assert!(select(&plan, job, stage).is_err());
+                }
+            }
+            assert!(select(&plan, Some("verify-native"), "package").is_err());
+            plan["worker"]["branch"] = json!("ci-test");
+            assert!(select(&plan, Some("verify-native"), "smoke").is_err());
+            plan["purpose"] = json!("manual");
+            assert!(select(&plan, Some("native-smoke"), "smoke").is_ok());
+            assert!(select(&plan, Some("verify-native"), "smoke").is_err());
+            plan["role"] = json!("produce");
+            plan["stages"] = json!(["setup", "compile", "report"]);
+            plan["suites"] = json!([]);
+            assert!(select(&plan, Some("native-smoke"), "report").is_err());
         }
     }
 
