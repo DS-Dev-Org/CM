@@ -93,6 +93,7 @@ pub(super) struct Lifecycle {
     home: PathBuf,
     options: config::Options,
     pub live: RwLock<Live>,
+    pub ui: arc_swap::ArcSwap<crate::ui::Surface>,
     manual: AtomicBool,
     retired: std::sync::atomic::AtomicUsize,
     notice: RwLock<String>,
@@ -127,6 +128,7 @@ impl Lifecycle {
             notice: Default::default(),
             home: home.to_owned(),
             options: options.clone(),
+            ui: arc_swap::ArcSwap::from_pointee(live.surface()),
             live: RwLock::new(live),
             gate: Arc::new(AsyncLock::new(())),
         }
@@ -230,6 +232,7 @@ impl Lifecycle {
         } else {
             format!("{}: restart required", restart.join(", "))
         };
+        self.ui.store(Arc::new(next.surface()));
         *self.live.write().unwrap() = next;
         Ok(())
     }

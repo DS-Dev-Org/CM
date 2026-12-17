@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 
-pub fn shortcut(event: KeyEvent) -> Option<String> {
+pub(crate) fn key_name(event: KeyEvent) -> Option<String> {
     if event.kind == KeyEventKind::Release {
         return None;
     }
@@ -33,6 +33,11 @@ pub fn shortcut(event: KeyEvent) -> Option<String> {
         return None;
     }
     key.push(letter.to_ascii_lowercase());
+    Some(key)
+}
+
+pub fn shortcut(event: KeyEvent) -> Option<String> {
+    let key = key_name(event)?;
     hub()?.extensions().at("input.edit", &key).next()?;
     Some(key)
 }

@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 from uuid import uuid4
 
@@ -35,6 +36,25 @@ Path("completed.txt").write_bytes(b"done")
 """
 
 
+def remove_project(root):
+    # Windows 在命令返回后可能仍短暂占用工作区中的 Host 副本。只等待此文件释放。
+    deadline = None
+    while True:
+        try:
+            shutil.rmtree(root)
+            return
+        except PermissionError as error:
+            if (getattr(error, "winerror", None) != 32
+                    or error.filename != os.fspath(root / "bin" / "cm.exe")):
+                raise
+            if deadline is None:
+                deadline = time.monotonic() + 3
+                print("Waiting for Windows to release the temporary bin/cm.exe", flush=True)
+            elif time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 @contextmanager
 def project(short=False):
     # 依赖发布版命令别名的用例保留在构建目录。托管 PTY 需要较短的套接字路径。
@@ -49,17 +69,15 @@ def project(short=False):
         subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
         yield root
     finally:
-        shutil.rmtree(root)
+        remove_project(root)
 
 
 def configure(binary, fixtures, root, url):
     home, cm, env, run = setup(binary, fixtures, root, url)
-    config = home / "config.toml"
-    # 关闭与当前用例无关的后台插件仓库同步，保证退出后可立即清理项目。
-    extra = "features.plugins = false\n"
     if os.name == "nt":
-        extra += 'windows.sandbox = "unelevated"\n'
-    config.write_text(extra + config.read_text(encoding="utf-8"), encoding="utf-8")
+        config = home / "config.toml"
+        config.write_text('windows.sandbox = "unelevated"\n' + config.read_text(encoding="utf-8"),
+                          encoding="utf-8")
     return home, cm, env, run
 
 
@@ -189,6 +207,12 @@ def check_security(binary, fixtures):
             local = root / "bin" / binary.name
             shutil.copy2(binary, local)
             _, cm, _, run = configure(local, fixtures, root, "http://127.0.0.1:1/v1")
+            if sys.platform == "darwin":
+                # 每份新副本单独测首次启动。沙箱命令和写入断言仍用原来的 75 秒时限。
+                start = time.monotonic()
+                version = run("--version", timeout=120).stdout.strip()
+                assert version.startswith("cm "), version
+                print(f"CM sandbox copy --version: {time.monotonic() - start:.2f}s", flush=True)
             if with_mod:
                 activate_packages(cm, ["workspace", "reviewer"])
             sandbox(root, run, cm, with_mod)

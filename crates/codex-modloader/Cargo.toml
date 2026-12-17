@@ -14,3 +14,5 @@ cm-abi = { package = "codex-modloader-abi", version = "0.1.0", path = "../codex-
 serde_json.workspace = true
 serde = { version = "=1.0.228", features = ["derive"] }
 futures-channel = "=0.3.34"
+unicode-segmentation = "=1.12.0"
+unicode-width = "=0.2.1"

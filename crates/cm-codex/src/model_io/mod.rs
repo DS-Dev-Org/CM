@@ -15,6 +15,7 @@ use codex_protocol::models::{
 };
 pub use request::prepare;
 use serde::{Deserialize, Serialize};
+pub(crate) use ui::key_name;
 pub use ui::{Output, complete, edit, listen, placeholder, shortcut, title_input, toggle};
 
 #[derive(Serialize, Deserialize, Clone)]

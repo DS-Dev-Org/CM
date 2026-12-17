@@ -49,6 +49,9 @@ def sources(plan, manifest):
             code = smoke.scripts(name, base, not platform.startswith("windows-"))
             if name == "cli" and platform == "linux-x64":
                 code["author"] = manifest["author"]
+            if name == "translation" and platform.startswith("macos-"):
+                code["author"] = manifest["author"]
+                code["example"] = {k: v for k, v in fields.items() if k.startswith("examples/mods/translate/")}
             result[name] = digest(
                 [code, shared, fields["xtask/src/ci/smoke.py"], fields["upstream.toml"], fields["Cargo.toml"]]
             )
@@ -70,6 +73,8 @@ def requests(task, programs):
                 or name != "cli"
                 and (k.startswith("mod-") or k.startswith("test-cm-runtime-test-ext_"))
             }
+        if name == "translation" and task["plan"]["platform"].startswith("macos-"):
+            relevant["aux-cargo-cm"] = values["aux-cargo-cm"]
         # 执行环境与编译环境分开核对。模板变更时先重验执行。
         keys[name] = digest(
             [

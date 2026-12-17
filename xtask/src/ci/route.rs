@@ -58,7 +58,10 @@ fn scope(path: &str) -> (&'static str, &'static [&'static str]) {
         if specific
             && (stem == os
                 || path.split('/').any(|p| p == os)
-                || matches!((os, stem), ("linux", "elf") | ("windows", "pe")))
+                || matches!(
+                    (os, stem),
+                    ("linux", "elf") | ("windows", "pe") | ("macos", "macho")
+                ))
         {
             return (os, FULL);
         }
@@ -155,9 +158,7 @@ pub(super) fn classify(diff: &[u8]) -> Route {
             .map(|(platform, suites)| Target {
                 platform,
                 suites,
-                blocked_by: platform
-                    .starts_with("macos-")
-                    .then_some("m1-13-add-macos-support"),
+                blocked_by: None,
             })
             .collect(),
     }
@@ -225,6 +226,12 @@ mod tests {
             ["linux-arm64", "linux-x64"]
         );
         assert_eq!(linux.excluded.len(), 4);
+        for file in [
+            "crates/cm-runtime/src/fs/sys/macos.rs",
+            "crates/cm-runtime/src/loader/dl/macho.rs",
+        ] {
+            assert_eq!(platforms(file), ["macos-arm64", "macos-x64"]);
+        }
         assert_eq!(linux.excluded["windows-x64"], BTreeSet::from(["linux"]));
         assert_eq!(classify(b"docs/example.md").excluded.len(), 6);
         let translation = classify(b"integration/codex/tests/model_io.py");
@@ -244,14 +251,7 @@ mod tests {
         ] {
             let route = classify(paths);
             assert_eq!(route.targets.len(), 6);
-            assert_eq!(
-                route
-                    .targets
-                    .iter()
-                    .filter(|p| p.blocked_by == Some("m1-13-add-macos-support"))
-                    .count(),
-                2
-            );
+            assert!(route.targets.iter().all(|p| p.blocked_by.is_none()));
         }
     }
 }

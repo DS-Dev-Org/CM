@@ -122,14 +122,24 @@ pub(super) fn project(check: bool) -> Result<()> {
     let source = author::resource(&root, "mod.toml")?;
     let mut t: toml::Table =
         toml::from_str(std::str::from_utf8(&source)?).map_err(|_| "invalid mod.toml")?;
-    if t.contains_key("binary") || t.contains_key("contributions") {
+    let has_code = root.join("Cargo.toml").try_exists()?;
+    if t.contains_key("binary") || (has_code && t.contains_key("contributions")) {
         return Err("binary and contributions are generated from the cdylib".into());
     }
     let staging = tempfile::tempdir_in(&root)?;
     let stage = staging.path();
     let mut caps = BTreeSet::new();
-    if root.join("Cargo.toml").try_exists()? {
+    if has_code {
         native(&root, stage, &mut t, &mut caps)?;
+    } else if let Some(data) = t.get("contributions") {
+        for item in data.as_array().ok_or("expected [[contributions]]")? {
+            caps.insert(
+                item.get("capability")
+                    .and_then(Value::as_str)
+                    .ok_or("missing capability")?
+                    .to_owned(),
+            );
+        }
     }
     let compat = t
         .get_mut("compat")

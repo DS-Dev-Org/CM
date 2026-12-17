@@ -81,6 +81,36 @@ macro_rules! point {
 
 pub const POINTS: &[ExtPoint] = &[
     point!(
+        "ui.theme", "ui.theme", Theme, Instance, Exclusive, Fixed, Stable
+    ),
+    point!(
+        "ui.key", "ui.key", KeyBinding, Instance, Exclusive, Key, Stable
+    ),
+    ExtPoint {
+        event: Event::Canvas,
+        ..point!(
+            "ui.slot.statusbar.right",
+            "ui.slot.statusbar.right",
+            StatusbarRight,
+            Instance,
+            Exclusive,
+            Fixed,
+            Stable
+        )
+    },
+    ExtPoint {
+        event: Event::Canvas,
+        ..point!(
+            "ui.statusbar.replace",
+            "ui.statusbar.replace",
+            StatusbarReplace,
+            Instance,
+            Exclusive,
+            Fixed,
+            Stable
+        )
+    },
+    point!(
         "command.cli.add",
         "cli.command.v1",
         CliCommand,
@@ -372,6 +402,7 @@ impl ExtPoint {
 
     pub(crate) fn validate(&self, owner: &str, c: &Contribution) -> Result<(), String> {
         let r = c.resource.as_str();
+        crate::ui::validate(c)?;
         let valid = match self.resource {
             ResourceRule::Owned => crate::commands::valid_name(owner, r),
             ResourceRule::Fixed => r == self.id || r == self.capability,
@@ -429,6 +460,13 @@ impl ExtPoint {
             let alias = c.name.as_deref().ok_or("commands: expected name")?;
             if !name(alias) || protected(alias) {
                 return Err("commands: invalid or protected name".into());
+            }
+        } else if c.kind == Kind::KeyBinding {
+            if c.name
+                .as_deref()
+                .is_none_or(|id| !crate::loader::identifier(id))
+            {
+                return Err("ui.key requires a target mod name".into());
             }
         } else if c.name.is_some() {
             return Err("name: expected alias or rename".into());

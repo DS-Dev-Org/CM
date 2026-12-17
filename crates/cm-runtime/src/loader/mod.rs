@@ -24,7 +24,7 @@ use dl::native_dependencies;
 #[cfg(test)]
 mod security;
 use crate::manifest::Manifest;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) use dl::snapshot_path;
 pub(crate) use dl::{Snapshot, sealed_named_snapshot};
 
@@ -798,12 +798,12 @@ mod tests {
         let snapshot = sealed_snapshot(b"verified bytes").unwrap();
         let path = snapshot_path(&snapshot);
         assert_eq!(fs::read(&path).unwrap(), b"verified bytes");
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
             let mut writer = fs::OpenOptions::new().write(true).open(path).unwrap();
             assert!(writer.write_all(b"changed bytes!").is_err());
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         assert!(fs::OpenOptions::new().write(true).open(path).is_err());
     }
 

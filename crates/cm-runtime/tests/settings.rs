@@ -101,10 +101,13 @@ fn settings_apply_between_turns_without_public_values() {
                 [
                     "private file",
                     "Windows Credential Manager",
-                    "Secret Service"
+                    "Secret Service",
+                    "macOS Keychain"
                 ]
                 .contains(&location.as_str().unwrap())
             );
+            #[cfg(target_os = "macos")]
+            assert_eq!(location, "macOS Keychain");
             for value in [
                 panel,
                 doctor.clone(),

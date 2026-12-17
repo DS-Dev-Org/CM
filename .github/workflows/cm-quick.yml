@@ -53,6 +53,27 @@ jobs:
             git fetch --no-tags --depth=1 origin "$BASE"
           fi
           cargo xtask gen --check --base "$BASE"
+      - name: 检查界面变更
+        id: render
+        env:
+          BASE: ${{ inputs.base || github.event.before }}
+        run: cargo xtask ci render-plan "$BASE"
+      - name: 测量状态栏帧指令数
+        if: steps.render.outputs.run == 'true'
+        run: |
+          if ! command -v valgrind >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends valgrind
+          fi
+          cargo xtask ci render-bench
+      - name: 保存指令数与基准结果
+        if: ${{ !cancelled() && steps.render.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: statusbar-instructions-linux-x64
+          path: target/statusbar-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
       - run: cargo xtask upstream check
       - name: 测量示例 mod 加载与请求往返
         run: cargo xtask ci runtime-bench

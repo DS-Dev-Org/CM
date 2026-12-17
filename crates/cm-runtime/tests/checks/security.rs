@@ -74,7 +74,7 @@ fn invalid_packages_fail_before_entry() {
             .unwrap();
         let payload = (0..zip.len())
             .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
-            .find(|name| name.ends_with(".dll") || name.ends_with(".so"))
+            .find(|name| name.ends_with(std::env::consts::DLL_SUFFIX))
             .unwrap();
         let target = manifest
             .lines()

@@ -69,6 +69,8 @@ cm mod list --json
 
 `cargo cm check` 也可以在项目目录直接运行。它检查清单、ABI、`cm_api`、系统库和 glibc 发布基线。本机生成的包可能要求新版 glibc。若报告高于 2.28，请在 manylinux_2_28 容器重建并复查，再分发给其他 Linux 用户。Windows MSVC 请保留模板的 `.cargo/config.toml`。
 
+macOS 使用 `__DATA,__cm_meta` 保存声明。只允许系统库路径 `/usr/lib/` 和 `/System/Library/`，不要添加 `LC_RPATH` 或相对加载路径。用目标架构的作者工具分别构建并运行 `cargo cm check`。通用动态库会提取本机切片，两个架构分别发布 `macos-arm64` 和 `macos-x64` 包。
+
 ### 声明与打包
 
 在 `mod.toml` 中维护身份、版本、兼容范围、依赖和来源。发布自己的包前，替换模板的仓库、全零修订号及发布说明。属性宏用扩展点表的 `kind` 命名，支持 `id`、`resource`、`before`、`after`、命令别名 `name` 和流式策略 `stream`。用 `export_mod!(handlers = [foo, bar])` 导出多个处理器。同步和异步函数均可，异步函数可以等待 `cx.service(...)`、`cx.sleep(...)`，宿主取消请求时会丢弃未完成的 future。
@@ -179,6 +181,56 @@ stream = "placeholder"
 
 `sample` 是本轮从 1 开始的逻辑采样编号。限制为每轮一次的 mod 在 `sample > 1` 时返回 `{"cancel":"Turn budget exhausted"}`。同一步骤的传输重试复用改写结果，工具调用后的下一次采样会增加编号，新一轮从 1 重新开始。
 
+### 主题和键位
+
+主题和键位可以放在同一个无代码包中。用 `cargo cm new dawn` 生成清单，在单独的空目录里只放生成的 `mod.toml`，在文件末尾追加下列内容，运行 `cargo cm check` 和 `cargo cm pack`。生成的 `dawn-0.1.0-any.cmod` 不包含动态库。
+
+```toml
+[[contributions]]
+id = "colors"
+kind = "theme"
+capability = "ui.theme"
+resource = "ui.theme"
+
+[contributions.styles."diff.added"]
+fg = "#008866"
+
+[[contributions]]
+id = "toggle"
+kind = "key_binding"
+capability = "ui.key"
+resource = "ctrl+g"
+name = "meter"
+```
+
+样式名目前有 `diff.added`、`diff.removed`、`composer.background` 和 `composer.border`。颜色字段 `fg`、`bg` 使用 `#RRGGBB`，`bold`、`italic`、`underline` 接受布尔值。未声明的字段沿用 Codex 的样式。主题不改变原有文本，CM 添加的界面文字保持英文。
+
+安装并启用后，在 `$CODEX_HOME/cm/cm-runtime.toml` 的 `[exclusive]` 下写入 `"ui.theme" = "dawn"` 选择一个主题。键位的 `name` 指向接收事件的状态栏 mod，例如已启用的 `meter`。两个包登记同一个键时都不会接管它，按提示写入 `"ui.key:ctrl+g" = "dawn"` 选择键位提供者。键名使用小写组合，保留键 `Ctrl+]` 不可登记。只有输入框获得焦点且没有弹窗时才向槽位投递按键。
+
+### 状态栏和底部提示
+
+在原生 mod 里用 `#[codex_modloader::statusbar_right]` 声明右侧槽位。示例中的 `meter` 是 mod ID。用 `cargo cm pack` 打包后，通过 `cm mod list` 查看 `ui.slot.statusbar.right` 的占用者。
+
+```rust
+use codex_modloader::{CanvasEvent, prelude::*};
+
+#[codex_modloader::statusbar_right]
+async fn indicator(cx: &Context, event: CanvasEvent) -> Result<Value> {
+    let text = match &event {
+        CanvasEvent::Resize { .. } => "Meter ready",
+        CanvasEvent::Key { .. } => "Meter key received",
+    };
+    cx.push_status(event.columns(), text)?;
+    Ok(Value::Null)
+}
+
+codex_modloader::export_mod!(handlers = [indicator]);
+```
+
+用 `push_styled_status` 可附带 ABI 的 `CellStyle`。每帧是一整行，SDK 按显示宽度裁掉放不下的字形并补齐空格。状态变化后可主动推送新帧，参考 [translate 示例](../examples/mods/translate/src/lib.rs)。同一个原生实例只登记一个画布区域，使用 `#[codex_modloader::statusbar_replace]` 可替换默认状态栏。两个 mod 争用右侧时，在 `[exclusive]` 下指定 `"ui.slot.statusbar.right" = "meter"`。替换项用 `"ui.statusbar.replace"`。
+
+要关掉底部提示，可声明 `kind = "module_disable"`、`capability = "module.disable"`、`resource = "footer.hints"`，并指定唯一贡献 ID。资源 `statusbar` 关闭整条状态栏。安全模式标识始终单独显示。尺寸改变后，槽位约 50 毫秒未收到新帧时显示裁剪或补空的旧帧，500 毫秒后显示 `<mod> not responding`，再次推送后自动恢复。其他区域照常刷新。
+
 ## 排序与冲突
 
 同一位置的叠加与包装先满足依赖，再按贡献的 `before`、`after` 排序。引用可写 mod ID 或 `mod::贡献ID`。无约束时按安装顺序。环上的贡献只在成环的位置停用。多个 mod 争用同一个独占位置时，默认都不生效。启动提示和 `cm mod list` 给出冲突位置与归属。
@@ -244,7 +296,7 @@ version = 1
 preserve = true
 ```
 
-`Init.state_dir` 是只属于该实例的状态目录。Linux 传入本机路径字节，Windows 传入小端 UTF-16 字节。请在入口返回前复制所需信息。示例 mod 在 `on_unload` 中使用同一请求句柄向 `cm/state/write/count` 发送计数字节，在收到 `Event::Complete` 后完成卸载请求。CM 在私有目录内原子发布文件。下一次 `on_load` 从 `count` 读回计数。并发写入者会收到 `state_busy`。回滚时会恢复对应 checkpoint，保留最近五次切换的历史以及最近一次显式 checkpoint。
+`Init.state_dir` 是只属于该实例的状态目录。Linux 和 macOS 传入本机路径字节，Windows 传入小端 UTF-16 字节。请在入口返回前复制所需信息。示例 mod 在 `on_unload` 中使用同一请求句柄向 `cm/state/write/count` 发送计数字节，在收到 `Event::Complete` 后完成卸载请求。CM 在私有目录内原子发布文件。下一次 `on_load` 从 `count` 读回计数。并发写入者会收到 `state_busy`。回滚时会恢复对应 checkpoint，保留最近五次切换的历史以及最近一次显式 checkpoint。
 
 如果实例依赖只能初始化一次的资源，在 `mod.toml` 顶层、任何表之前写入 `reload = "restart"`。用户会看到重启提示，手动重载也会遵守该声明。
 

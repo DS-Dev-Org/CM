@@ -25,7 +25,12 @@ pub fn handle(id: &[u8], bytes: &[u8]) -> Option<Value> {
             json!({"system":"Extra instruction","context":["Second segment"]})
         }
         b"slow-display" if batch => {
-            BATCHES.fetch_add(1, Ordering::Relaxed);
+            if BATCHES.fetch_add(1, Ordering::Relaxed) == 0
+                && std::env::var_os("CM_TEST_NATIVE_CHILD").is_some()
+            {
+                // clean_child 为本次测试提供独立临时目录。收到第一批后才让生产者继续。
+                std::fs::File::create_new(std::env::temp_dir().join("cm-first-batch")).unwrap();
+            }
             std::thread::sleep(std::time::Duration::from_secs(2));
             json!({})
         }

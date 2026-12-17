@@ -31,6 +31,9 @@ macro_rules! points {
 }
 
 points! {
+    statusbar_right,"ui.slot.statusbar.right","ui.slot.statusbar.right",StatusbarRight,"ui.slot.statusbar.right";
+    statusbar_replace,"ui.statusbar.replace","ui.statusbar.replace",StatusbarReplace,"ui.statusbar.replace";
+    key_binding,"ui.key","ui.key",KeyBinding,"";
     cli_command,"command.cli.add","cli.command.v1",CliCommand,"";
     tui_command,"command.slash.add","tui.command.v1",TuiCommand,"";
     command_hide,"command.hide","command.edit",CommandHide,"";
@@ -214,7 +217,8 @@ fn export(input: TokenStream) -> Result<Tokens> {
             const PARTS:&[&[u8]]=&[#(HEADER,#paths::RECORD,#paths::SCHEMA,)* #config];
             const SIZE:usize={let mut i=0;let mut n=0;while i<PARTS.len(){n+=PARTS[i].len();i+=1;} n};
             #[used]
-            #[unsafe(link_section=".cm_meta")]
+            #[cfg_attr(target_os = "macos", unsafe(link_section="__DATA,__cm_meta"))]
+            #[cfg_attr(not(target_os = "macos"), unsafe(link_section=".cm_meta"))]
             static META:[u8;SIZE]={
                 let mut data=[0;SIZE];
                 let mut p=0;let mut i=0;

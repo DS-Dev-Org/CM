@@ -6,6 +6,10 @@
 
 | ID | 能力 | 贡献种类 | 事件 | 作用域 | 基数 | 资源 | 最低 cm_api | 稳定性 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ui.theme` | `ui.theme` | `theme` | Service | Instance | Exclusive | Fixed | 1.0 | Stable |
+| `ui.key` | `ui.key` | `key_binding` | Service | Instance | Exclusive | Key | 1.0 | Stable |
+| `ui.slot.statusbar.right` | `ui.slot.statusbar.right` | `statusbar_right` | Canvas | Instance | Exclusive | Fixed | 1.0 | Stable |
+| `ui.statusbar.replace` | `ui.statusbar.replace` | `statusbar_replace` | Canvas | Instance | Exclusive | Fixed | 1.0 | Stable |
 | `command.cli.add` | `cli.command.v1` | `cli_command` | Service | Instance | Exclusive | Cli | 1.0 | Stable |
 | `command.slash.add` | `tui.command.v1` | `tui_command` | Service | Instance | Exclusive | Slash | 1.0 | Stable |
 | `command.hide` | `command.edit` | `command_hide` | Service | Instance | Stack | Command | 1.0 | Stable |
@@ -38,6 +42,7 @@
 
 | 模块 | 说明 | 操作 | 生效时间 |
 | --- | --- | --- | --- |
+| `statusbar` | 状态栏与底部提示 | disable, replace, add_slot | 立即 |
 | `commands` | 命令 | disable, replace, wrap | 立即 |
 | `tools` | 工具 | disable, replace, wrap | 立即 |
 | `tool.schedule` | 工具调度 | replace | 立即 |

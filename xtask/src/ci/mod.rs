@@ -17,6 +17,7 @@ mod cache;
 mod fingerprint;
 mod manual;
 mod plan;
+mod render;
 mod reports;
 mod route;
 mod rust_tests;
@@ -209,6 +210,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         [name, action, options @ ..] if name == "workers" => workers::manage::run(root,action,options),
         [action] if action == "fuzz" => fuzz(root),
         [action] if action == "runtime-bench" => benchmark::run(root),
+        [action,base] if action=="render-plan" => render::plan(root,base),
+        [action] if action=="render-bench" => render::run(root),
         [action, platform] if action == "nextest" => tools::prepare_nextest(root,Platform::find(platform)?),
         [action] if action == "examples" => {
             let here=PLATFORMS.iter().find(|p|p.host.starts_with(std::env::consts::ARCH) && p.name.starts_with(std::env::consts::OS)).ok_or("未知原生平台")?;

@@ -52,5 +52,6 @@ pub(in crate::ci::build) fn tests(
         cmd.arg("--workspace");
     }
 
+    tools::test_environment(root, platform, &mut cmd)?;
     Ok(cmd)
 }

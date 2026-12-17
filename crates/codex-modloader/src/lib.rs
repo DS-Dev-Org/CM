@@ -2,7 +2,9 @@
 
 //! CM 的 mod 作者 SDK。
 
+mod canvas;
 mod host;
+pub use canvas::CanvasEvent;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod fs {
@@ -41,6 +43,9 @@ pub mod ext {
         )*};
     }
     points!(
+        StatusbarRight,
+        StatusbarReplace,
+        KeyBinding,
         CliCommand,
         TuiCommand,
         CommandHide,

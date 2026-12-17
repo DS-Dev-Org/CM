@@ -16,6 +16,11 @@ pub(in crate::ci::build) fn host(
     let toolchain = upstream_toolchain(upstream)?;
     let mut build = mode.cargo(root, platform, upstream);
     build.env("RUSTUP_TOOLCHAIN", toolchain);
+    // macOS 上 libgit2 的 SecureTransport 在拉取 V8 的 Chromium 子模块时会中断。
+    // 与 Windows 一样走系统 Git，保留 Cargo.lock 固定的修订和 HTTPS 校验。
+    if platform.host.ends_with("-apple-darwin") {
+        build.env("CARGO_NET_GIT_FETCH_WITH_CLI", "true");
+    }
     build.args([
         "build",
         "--locked",
@@ -33,4 +38,30 @@ pub(in crate::ci::build) fn host(
         build.args(["--target", target]);
     }
     Ok(build)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_host_uses_system_git_for_locked_submodules_in_both_pipelines() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::write(
+            repo.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel='1.99.1'\n",
+        )
+        .unwrap();
+        for target in ["macos-arm64", "macos-x64", "linux-x64", "windows-x64"] {
+            let platform = Platform::find(target).unwrap();
+            for cache in [Cache::Sccache, Cache::Mbx] {
+                let cmd = host(repo.path(), repo.path(), platform, cache).unwrap();
+                let cli = cmd.get_envs().any(|(k, v)| {
+                    k == "CARGO_NET_GIT_FETCH_WITH_CLI" && v == Some("true".as_ref())
+                });
+                assert_eq!(cli, target.starts_with("macos-"));
+                assert!(cmd.get_args().any(|arg| arg == "--locked"));
+            }
+        }
+    }
 }

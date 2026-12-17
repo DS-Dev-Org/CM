@@ -183,6 +183,10 @@ pub(super) fn resolve(
             let chosen = matches!(
                 id,
                 "command.replace"
+                    | "ui.theme"
+                    | "ui.key"
+                    | "ui.slot.statusbar.right"
+                    | "ui.statusbar.replace"
                     | "tool.replace"
                     | "tool.schedule"
                     | "command.rename"
@@ -196,7 +200,7 @@ pub(super) fn resolve(
                     .or_else(|| selection.exclusive.get(id))
             })
             .flatten();
-            if chosen.is_some() || items.len() > 1 {
+            if chosen.is_some() || items.len() > 1 || id == "ui.theme" {
                 for b in &mut items {
                     b.active = chosen == Some(&b.owner);
                 }

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM <cm-integration@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 16:03:27 +0800
+Subject: [PATCH] Connect CM theme styles
+
+
+diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
+index 51da035da0beca543c6f327e7b017c00eca412ac..f1b06e027a833d93710e8004de872e78d9a323bb 100644
+--- a/codex-rs/Cargo.lock
++++ b/codex-rs/Cargo.lock
+@@ -1948,11 +1948,13 @@ dependencies = [
+ name = "cm-runtime"
+ version = "0.1.0"
+ dependencies = [
++ "arc-swap",
+  "cc",
+  "codex-modloader-abi",
+  "libc",
+  "libloading",
+  "object",
++ "ratatui-core",
+  "rustix 1.1.6",
+  "semver",
+  "serde",
+@@ -1962,6 +1964,8 @@ dependencies = [
+  "toml 0.9.11+spec-1.1.0",
+  "tracing",
+  "tracing-subscriber",
++ "unicode-segmentation",
++ "unicode-width 0.2.1",
+  "windows-sys 0.61.2",
+  "zip",
+ ]
+diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+index 2af301654aed2988061636cae161b62a1f66e63e..4a6af2031c622f3d424fede1a480eb4f88424cab 100644
+--- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
++++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+@@ -4939,7 +4939,7 @@ impl ChatComposer {
+             selection.register(status.intersection(buf.area), changed);
+             selection.register(footer_rect.intersection(buf.area), changed);
+         }
+-        let style = user_message_style();
++        let style = cm_codex::ui::style("composer.background", user_message_style());
+         let mut block = Block::default().style(style);
+         // Mark the padding without guessing a fill that could hide the terminal's cursor.
+         if style.bg.is_none() && !textarea_rect.is_empty() {
+@@ -4947,7 +4947,7 @@ impl ChatComposer {
+             if gray != Color::Reset {
+                 block = block
+                     .borders(Borders::TOP | Borders::BOTTOM)
+-                    .border_style(gray);
++                    .border_style(cm_codex::ui::style("composer.border", Style::default().fg(gray)));
+             }
+         }
+         block.render(composer_rect, buf);
+diff --git a/codex-rs/tui/src/diff_render.rs b/codex-rs/tui/src/diff_render.rs
+index a8cd646b76d385518424f1a77964e5fa08e74190..162b68d2fbe49e8998c99feb394e1e58e5580060 100644
+--- a/codex-rs/tui/src/diff_render.rs
++++ b/codex-rs/tui/src/diff_render.rs
+@@ -926,6 +926,7 @@ fn render_wrapped_diff_line(
+             )),
+         )],
+     };
++    let (sign_style, line_style, styled) = cm_codex::ui::diff(sign, sign_style, line_style, styled);
+     let source_spans =
+         std::iter::once(RtSpan::styled(sign.to_string(), sign_style))
+             .chain(styled.iter().map(|span| {

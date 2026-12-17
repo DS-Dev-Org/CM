@@ -75,6 +75,7 @@ fn scope(
     if let Some(temp) = &scratch {
         cmd.envs([("TEMP", temp.path()), ("TMP", temp.path())]);
     }
+    tools::test_environment(root, platform, &mut cmd)?;
     let status = cmd.status()?;
     *record = serde_json::from_slice(&fs::read(result)?)?;
     let junit = dest.join("junit.xml");

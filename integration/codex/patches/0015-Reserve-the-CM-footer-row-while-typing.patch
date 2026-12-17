@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM <cm-integration@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 10:03:35 +0800
+Subject: [PATCH] Reserve the CM footer row while typing
+
+
+diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs b/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs
+index 624858f881e230418959bd3c6517a52faae2b6c5..ed79c4ed476f56efc66ca60eb2d7c150ffc6e4cc 100644
+--- a/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs
++++ b/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs
+@@ -304,7 +304,10 @@ impl ChatComposer {
+             .is_some_and(|footer| footer.cursor_column.is_some());
+         let mut footer = FooterLayout::new(
+             workspace_height,
+-            self.footer_hint_height(width, options),
++            cm_codex::ui::footer_height(
++                self.footer_hint_height(width, options),
++                options.unfocused || options.is_dialog_backdrop,
++            ),
+             /*priority_hint_rows*/ if find_active { 2 } else { 1 },
+         );
+         let wanted_status =

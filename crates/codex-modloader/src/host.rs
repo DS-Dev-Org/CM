@@ -59,6 +59,13 @@ pub struct Context {
 }
 
 impl Context {
+    pub(crate) fn frame(&self, frame: &abi::CanvasFrame) -> Result<()> {
+        let host = &self.instance.host;
+        let push = host.push_frame.ok_or(Status::Unavailable)?;
+        unsafe { push(host.context as *mut c_void, frame) }
+        Ok(())
+    }
+
     pub fn config<T: DeserializeOwned>(&self) -> Result<T> {
         serde_json::from_value(self.instance.config.clone()).map_err(|_| Status::InvalidArgument)
     }
@@ -131,6 +138,7 @@ impl Context {
 
 struct Host {
     context: usize,
+    push_frame: abi::PushFrameFn,
     complete: abi::CompleteFn,
     request: abi::DispatchFn,
 }
@@ -390,6 +398,15 @@ pub unsafe fn enter(
     let host = unsafe {
         Host {
             context: (*host).context as usize,
+            push_frame: if abi::field_available(
+                header.struct_size,
+                std::mem::offset_of!(abi::HostApi, push_frame),
+                size_of::<abi::PushFrameFn>(),
+            ) {
+                (*host).push_frame
+            } else {
+                None
+            },
             complete: (*host).complete,
             request: (*host).request,
         }
