@@ -631,6 +631,32 @@ class Flow(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "冲突"):
                 reservation.completed_receipt(lambda path: {"artifacts": [item, item]}, run)
 
+    def test_new_receipt_download_keeps_the_first_artifact_and_one_wait_budget(self):
+        run = dict(id=50096655724)
+        item = dict(id=17136926917)
+        missing = subprocess.CalledProcessError(1, ["gh"], stderr=b"HTTP 404")
+        page = {"artifacts": [item]}
+        with patch.object(reservation.time, "sleep") as pause, patch.object(
+            reservation, "receipt", side_effect=[missing, missing, {"run": run["id"]}]
+        ) as get:
+            api = unittest.mock.Mock(side_effect=[{"artifacts": []}, page])
+            self.assertEqual(reservation.completed_receipt(api, run), {"run": run["id"]})
+            self.assertEqual(api.call_count, 2)
+            self.assertEqual([c.args for c in get.call_args_list], [(api, run, item)] * 3)
+            self.assertEqual([c.args[0] for c in pause.call_args_list], [2, 5, 10])
+        with patch.object(reservation.time, "sleep"), patch.object(
+            reservation, "receipt", side_effect=missing
+        ) as get:
+            api = unittest.mock.Mock(side_effect=[{"artifacts": []}, page])
+            with self.assertRaisesRegex(TimeoutError, "禁止重复"):
+                reservation.completed_receipt(api, run)
+            self.assertEqual((api.call_count, get.call_count), (2, 4))
+        for error in (subprocess.CalledProcessError(1, ["gh"], stderr=b"HTTP 403"), ValueError("摘要")):
+            with patch.object(reservation, "receipt", side_effect=error) as get:
+                with self.assertRaises(type(error)):
+                    reservation.completed_receipt(lambda _: page, run)
+                get.assert_called_once()
+
     def test_busy_queue_waits_for_original_run_without_reissuing(self):
         sent = []
         clock = [0]

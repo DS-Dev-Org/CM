@@ -383,15 +383,23 @@ def unpack(raw):
 
 
 def completed_receipt(api, run):
-    # 50050065455 已成功，但首次列表尚为空。只重读本次回执，不重新提交登记或生产。
+    # 列表可见后，下载仍可能短暂返回 404。固定首个工件，两个阶段共用等待上限。
+    item = None
     for delay in (0, 2, 5, 10, 20):
         if delay:
             time.sleep(delay)
-        page = api(f"{BASE}/runs/{run['id']}/artifacts")
-        items = page["artifacts"]
-        require(len(items) <= 1 and page.get("total_count", len(items)) == len(items), "协调回执冲突或缺页")
-        if items:
-            return receipt(api, run, items[0])
+        if item is None:
+            page = api(f"{BASE}/runs/{run['id']}/artifacts")
+            items = page["artifacts"]
+            require(len(items) <= 1 and page.get("total_count", len(items)) == len(items), "协调回执冲突或缺页")
+            if not items:
+                continue
+            item = items[0]
+        try:
+            return receipt(api, run, item)
+        except subprocess.CalledProcessError as error:
+            if queries.status(error) != 404:
+                raise
     raise TimeoutError(f"协调运行 {run['id']} 成功但回执仍不可见，禁止重复登记")
 
 
