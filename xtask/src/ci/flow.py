@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 import subprocess
 import compatibility
+import environment
 import environment_audit
 import lineage
 import execution
@@ -29,6 +30,8 @@ def reserve(api, batch):
     tasks = []
     for plan in batch["plans"]:
         policy = access(plan, batch["candidate"], registered)
+        if rules["enabled"]:
+            policy["environment_format"] = environment.FORMAT
         consumed = {}
         tasks.append(
             dict(
@@ -63,12 +66,9 @@ def reserve(api, batch):
         sub = flow["pending"]["consumers"][consumer(task["plan"])]
         if sub["available"]:
             active = task["environment_policy"]["enabled"]
-            images = (
-                flow.setdefault("images", {}) if not active and task["plan"]["platform"].startswith("windows-") else None
-            )
             derived = {}
             stale = execution.verify_locations(
-                api, sub["available"].values(), datetime.now(timezone.utc), images=images, plan=task["plan"],
+                api, sub["available"].values(), datetime.now(timezone.utc), plan=task["plan"],
                 derived=derived if active else None, manifest=batch["manifest"]
             )
             gaps = sorted(k for k, row in derived.items() if row is None)
@@ -273,22 +273,9 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     dict(plan=plan, verified=False, error="生产输入不完整", attempts=attempts)
                 )
                 continue
-            image = None
             active = task["environment_policy"]["enabled"]
             if regroup(api, batch, flow, task, records):
                 continue
-            if not active and plan["platform"].startswith("windows-"):
-                image, stale = execution.image_changes(records.values(), flow.get("images", {}))
-                if stale:
-                    require(
-                        set(stale) <= {r["origin"]["id"] for r in sub["available"].values()}
-                        and not task.get("refreshed_image"),
-                        "新生产运行的镜像不一致，停止重复准备",
-                    )
-                    task["refreshed_image"] = image
-                    flow["fallback"].append(dict(platform=plan["platform"], reason="ImageVersion", ids=stale))
-                    update(api, batch, flow, "expire", [dict(task=task, ids=stale)])
-                    continue
             token = sub.get("recheck") or digest([key, "accept", sorted(records),
                                                  len(sub.get("environment_conflicts", []))])
             now = datetime.now(timezone.utc)
@@ -304,7 +291,7 @@ def advance(api, batch, flow, actor, enqueue, collect):
                 ):
                     selected.append(dict(origin=hits["rust"]["fixture"]))
                 derived = {}
-                stale = execution.verify_locations(api, selected, now, expected_image=image, plan=plan,
+                stale = execution.verify_locations(api, selected, now, plan=plan,
                                                    derived=derived if active else None, manifest=batch["manifest"])
                 gaps = sorted(name for name, row in derived.items() if row is None)
                 affected = lineage.evaluate(api, flow, {k: v.get("references", []) for k, v in hits.items()},

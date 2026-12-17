@@ -382,6 +382,19 @@ def unpack(raw):
     return msg
 
 
+def completed_receipt(api, run):
+    # 50050065455 已成功，但首次列表尚为空。只重读本次回执，不重新提交登记或生产。
+    for delay in (0, 2, 5, 10, 20):
+        if delay:
+            time.sleep(delay)
+        page = api(f"{BASE}/runs/{run['id']}/artifacts")
+        items = page["artifacts"]
+        require(len(items) <= 1 and page.get("total_count", len(items)) == len(items), "协调回执冲突或缺页")
+        if items:
+            return receipt(api, run, items[0])
+    raise TimeoutError(f"协调运行 {run['id']} 成功但回执仍不可见，禁止重复登记")
+
+
 def exchange(api, caller, action, **fields):
     msg = dict(action=action, caller=caller, **fields)
     ticket = msg["ticket"] = digest(msg)
@@ -412,8 +425,8 @@ def exchange(api, caller, action, **fields):
             require(
                 run["conclusion"] == "success" and run["head_sha"] == caller["sha"], "登记未完成或主线前移"
             )
-            (item,) = api(f"{BASE}/runs/{rid}/artifacts")["artifacts"]
-            output = receipt(api, run, item)
+            require(run["id"] == rid, "协调运行编号不符")
+            output = completed_receipt(api, run)
             require(output.get("format") == 2 and output["ticket"] == ticket, "登记版本或请求不符")
             return output
         time.sleep(15 if run["status"] in ("pending", "queued", "waiting") else 5)

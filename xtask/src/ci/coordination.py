@@ -91,6 +91,9 @@ class Ledger:
         needed = defaultdict(dict)
         for key, fp in sorted(missing.items()):
             slot = identity(plan, policy, key, fp)
+            # 进行中的旧生产没有承诺提供新证据。只区分活动请求，已发布的旧索引逐项迁移。
+            if "environment_format" in policy:
+                slot = digest([slot, "environment", policy["environment_format"]])
             if together:
                 slot = digest(["whole-platform", missing, slot])
             token = self.active.get(slot)

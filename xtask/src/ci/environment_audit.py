@@ -18,6 +18,9 @@ def comparison(row, legacy, current):
             reasons.append("verified-direction")
         if row.get("migrated") and row.get("effective"):
             reasons.append("verified-original")
+        if (row.get("normalized") and row.get("effective")
+                and set(row["normalized"]) <= compatibility.AUDIT_INPUTS | compatibility.TOOL_INPUTS):
+            reasons.append("same-effective-input")
     return dict(old=legacy, new=current, reasons=reasons,
                 unexplained=bool(current and not legacy and not reasons))
 
@@ -30,7 +33,7 @@ def gate(observations):
 
 
 def measurements(work):
-    stats, runs = Counter(), {}
+    stats, runs = Counter(runs=0, compiled=0, starts=0, inherited=0, whole=0), {}
     actual = set()
     for job in [*work["productions"].values(), *work.get("previous_accepts", []), *work["results"]]:
         repo = job["plan"]["worker"]["repository"]
@@ -78,6 +81,8 @@ def document(work):
             if check and check.get("status"):
                 row["migrated"] = record.get("migrated")
                 raw = job.get("report", {}).get("environment_checks", {}).get(name, {})
+                if raw and raw.get("effective") == row["effective"] and not row["missing"]:
+                    row["normalized"] = raw.get("changed_inputs", [])
                 legacy = (raw["original"] == raw["requested"] if raw else not row["audit"] and not row["changes"])
                 current = not row["missing"] and check["status"] in ("compatible", "exact")
                 if raw and set(raw.get("changed_inputs", [])) - (

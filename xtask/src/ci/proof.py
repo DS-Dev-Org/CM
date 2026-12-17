@@ -3,6 +3,8 @@ from datetime import datetime, timezone, timedelta
 import hashlib
 import io
 import json
+import re
+import subprocess
 import zipfile
 
 from review import matches, require, validate_report
@@ -74,6 +76,30 @@ def check_upload(report, rows, run, now):
             "测试程序上传记录")
 
 
+def with_container_audit(api, plan, job, report):
+    """托管作业只把容器标签放入计划。按同一作业的拉取日志补充审计，保留原报告。"""
+    tag = plan["environment"].get("container")
+    phases = report.get("environments", {})
+    worker = phases.get("worker")
+    if not tag or not worker or worker["audit"].get("container_digest"):
+        return report
+    require(job["name"] == "verify", "容器记录必须来自编译作业")
+    path = f"repos/{plan['worker']['repository']}/actions/jobs/{job['id']}/logs"
+    try:
+        prelude = api(path, binary=True)[:512 * 1024].decode(errors="replace")
+    except (subprocess.SubprocessError, TimeoutError):
+        return report
+    # Docker 拉取结果连续两行，严格绑定标签。原始日志和其他环境值不进入索引。
+    pattern = (r"(?m)^\S+ Digest: (sha256:[a-f0-9]{64})\r?\n\S+ Status: "
+               r"(?:Downloaded newer image for|Image is up to date for) " + re.escape(tag) + r"\r?$")
+    found = re.findall(pattern, prelude)
+    if len(found) != 1:
+        return report
+    audit = dict(worker["audit"], container_digest=found[0])
+    updated = dict(worker, audit=audit, container_job=job["id"])
+    return dict(report, environments=dict(phases, worker=updated))
+
+
 def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
     import bundles
     from contract import contract
@@ -90,6 +116,7 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
         inputs = dict(inputs,units={k:inputs["units"][k] for k in plan["units"]})
     require(plan["units"].keys() == inputs["units"].keys(), "计划目标与源码不符")
     witness.verify(plan,run,jobs,report,inputs)
+    report = with_container_audit(api, plan, jobs[0], report)
     require(all(v["status"] == "not_allowed" for v in report["save"].values()),"测试写入了正式缓存")
     records, downloads, proofs, checks = [], {}, {}, {}
     if producing:
@@ -106,8 +133,6 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
             if report.get("environments"):
                 record["snapshot"] = compatibility.checked(plan, report["environments"]["worker"])
                 record["effective"] = digest(compatibility.inputs(report["build_inputs"][record["key"]]["inputs"]))
-            if plan["platform"].startswith("windows-"):
-                record["image"] = execution.built_image(report, record["key"])
     else:
         choice=batch["choice"]
         if batch.get("selected"):

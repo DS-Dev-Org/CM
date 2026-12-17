@@ -40,7 +40,8 @@ def parse(raw):
         seen.add(row["id"])
         system, _, arch = row["platform"].partition("-")
         require(system in SYSTEM and arch in TARGETS and TARGETS[arch] == row["arch"]
-                and row["status"] in ("active", "revoked") and row["evidence"].strip(), "规则范围或证据缺失")
+                and row["status"] in ("active", "revoked") and isinstance(row["evidence"], str)
+                and row["evidence"].strip() and len(row["evidence"]) <= 512, "规则范围或证据缺失")
         # 项目锁、ABI、部署目标、文件内容和指纹永远不进入版本例外。
         require(row["tool"] in SYSTEM[system] | {"python"} and re.fullmatch("[a-z][a-z0-9_-]*", row["stage"]),
                 "工具不允许使用版本例外")

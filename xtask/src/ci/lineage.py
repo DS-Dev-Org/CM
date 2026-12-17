@@ -53,6 +53,11 @@ def summary(job):
 def latest(api):
     """只查询默认分支的新版本，不能从 PR 或旧计划取得当前撤销状态。"""
     sha = api(f"repos/{CM}/git/ref/heads/main")["object"]["sha"]
+    return pinned(api, sha)
+
+
+def pinned(api, sha):
+    """从控制端的不可变提交取回规则；调用方仍须与计划绑定的摘要一致。"""
     blob = api(f"repos/{CM}/contents/{compatibility.PATH}?ref={sha}")
     require(blob["encoding"] == "base64" and blob["type"] == "file" and blob["size"] <= 65536,
             "无法确认现行规则")
@@ -61,7 +66,7 @@ def latest(api):
 
 
 def public(path):
-    # 构建库没有调度令牌。只在实际使用例外时读取公开的、固定仓库内的撤销状态。
+    # 构建库没有调度令牌。只读取固定公开仓库的调度规则或当前撤销状态。
     with urllib.request.urlopen("https://api.github.com/" + path, timeout=15) as reply:
         return json.loads(reply.read(256 * 1024))
 

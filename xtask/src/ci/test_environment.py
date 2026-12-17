@@ -17,6 +17,7 @@ import compatibility as compat
 import environment_check
 import environment_audit
 import lineage
+import proof
 import base64
 import witness
 from review import digest
@@ -39,10 +40,17 @@ def historical():
     return data, records
 
 
+def rejected_in_original_run(records):
+    # 仅回放 49983333743。线上选择器不再根据工件的创建时间决定环境。
+    last = max(records.values(), key=lambda row: row["origin"]["created"])
+    return last["image"], sorted({row["origin"]["id"] for row in records.values()
+                                  if row["image"] != last["image"]})
+
+
 class History(unittest.TestCase):
     def test_rollout_gate_uses_the_same_inputs_as_history(self):
         _, rows = historical()
-        _, stale = execution.image_changes(rows.values(), {})
+        _, stale = rejected_in_original_run(rows)
         proofs = []
         for key, actual in rows.items():
             version = "20261213.340.1" if actual["origin"]["id"] in stale else "20261207.335.1"
@@ -70,7 +78,7 @@ class History(unittest.TestCase):
         self.assertEqual(programs["host"]["image"], programs["aux-cargo-cm"]["image"])
         self.assertNotEqual(programs["host"]["image"], programs["test-xtask-bin-xtask"]["image"])
         # 此前已经按镜像时间补过一轮。按最新工件再次淘汰会拒收刚编好的测试程序。
-        current, stale = execution.image_changes(programs.values(), {})
+        current, stale = rejected_in_original_run(programs)
         self.assertEqual(current, programs["host"]["image"])
         self.assertEqual(stale, [17083278849])
         self.assertTrue(stale and sample["controller"]["refreshed_image"])
@@ -143,12 +151,13 @@ class Rules(unittest.TestCase):
             self.assertEqual(compat.proposal(sha), {"rejected": "format"})
 
 
-def latest(data):
+def latest(data, pinned=None):
     def api(path):
         if path.endswith("git/ref/heads/main"):
             return {"object": {"sha": "b" * 40}}
-        assert path.endswith("environment-rules.json?ref=" + "b" * 40)
-        raw = json.dumps(data).encode()
+        is_pinned = path.endswith("environment-rules.json?ref=" + "a" * 40)
+        assert is_pinned or path.endswith("environment-rules.json?ref=" + "b" * 40)
+        raw = json.dumps(pinned if is_pinned else data).encode()
         return dict(type="file", encoding="base64", size=len(raw), content=base64.b64encode(raw).decode())
     return api
 
@@ -217,7 +226,7 @@ def measured_restore(source, target, before, after, rules, *, candidate=None, cu
     plan["units"] = compat.acceptance(task, records)
     packets = {"7": dict(environment=source, programs=dict(host=dict(fingerprint=old)))}
     rows = environment_check.restore(plan, target, {"host": fp(after)}, packets, candidate or rules,
-                                     api=latest(current or rules))
+                                     api=latest(current or rules, rules))
     if rows["host"]["allowed"] and not candidate:
         report = dict(environment_checks=rows, environments=dict(worker=target))
         with patch.object(compat, "trusted", return_value=(rules, basis)):
@@ -265,9 +274,30 @@ class Builds(unittest.TestCase):
         self.assertEqual(compat.compare(policy(), a, b, "rust")["missing"], [])
         self.assertFalse(measured_restore(a, snapshot("19.41.2"), old, new,
                                           dict(policy(), exceptions=[]), candidate=policy())["allowed"])
+        self.assertTrue(measured_restore(a, snapshot("19.41.2"), old, new, policy(),
+                                         candidate=dict(policy(), exceptions=[], enabled=False))["allowed"])
 
 
 class Snapshots(unittest.TestCase):
+    def test_linux_digest_from_current_pull_only(self):
+        tag = "quay.io/pypa/manylinux_2_28_aarch64:latest"
+        plan = dict(environment={"container": tag}, worker={"repository": "worker"})
+        job = dict(name="verify", id=154295777168)
+        report = dict(environments={"worker": {"audit": {}}, "native-smoke": {"audit": {}}})
+        actual = "sha256:daedec8eee37001857cff8e048a301ccb6b70ac8e3c7200b6c431a8748028e96"
+        lines = ("2026-12-17T12:16:14Z Digest: " + actual
+                 + "\n2026-12-17T12:16:14Z Status: Downloaded newer image for " + tag + "\n").encode()
+        def api(path, binary):
+            self.assertTrue(binary and path.endswith("/jobs/154295777168/logs"))
+            return lines
+        sample = proof.with_container_audit(api, plan, job, report)
+        self.assertEqual(sample["environments"]["worker"]["audit"]["container_digest"], actual)
+        self.assertEqual(sample["environments"]["native-smoke"]["audit"], {})
+        self.assertEqual(report["environments"]["worker"]["audit"], {})
+        self.assertEqual(proof.with_container_audit(lambda *a, **kw: lines * 2, plan, job, report), report)
+        plan["environment"]["container"] = tag.replace("aarch64", "x86_64")
+        self.assertEqual(proof.with_container_audit(api, plan, job, report), report)
+
     def test_binary_imports_without_executing_the_file(self):
         text = "VCRUNTIME140.dll\n    api-ms-win-crt-math-l1-1-0.dll\nKERNEL32.dll\n"
         self.assertEqual(env.linked("windows", text), ["ucrtbase.dll", "vcruntime140.dll"])
@@ -369,6 +399,21 @@ class Snapshots(unittest.TestCase):
             self.assertEqual(list(env.differences(first, second, "rust", ["libz.so.1"])), ["libz.so.1"])
             self.assertNotEqual(env.dependencies(first, "rust", ["libz.so.1"]),
                                 env.dependencies(second, "rust", ["libz.so.1"]))
+
+    def test_linker_missing_text_has_no_implicit_approval(self):
+        def run(*args):
+            return '{"version":"1267.0.0"}' if args[-1] == "-version_details" else ""
+        self.assertEqual(env.apple_linker(run)["value"], "1267.0.0")
+        with tempfile.TemporaryDirectory() as d:
+            linker = Path(d) / "ld"
+            linker.write_bytes(b"test-only")
+            select = lambda *args: str(linker) if args[1] == "--find" else ""
+            first = env.apple_linker(select)
+            self.assertEqual(first["value"], "sha256:" + hashlib.sha256(b"test-only").hexdigest())
+            linker.write_bytes(b"changed")
+            self.assertNotEqual(first["value"], env.apple_linker(select)["value"])
+            linker.unlink()
+            self.assertEqual(env.apple_linker(select)["unknown"], "linker-unconfirmed")
 
     def test_mac_targets_and_deployment(self):
         host, target = "aarch64-apple-darwin", "x86_64-apple-darwin"

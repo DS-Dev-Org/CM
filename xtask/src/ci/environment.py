@@ -20,8 +20,9 @@ def command(*args):
     try:
         p = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            timeout=12, check=False, encoding="utf-8", errors="replace")
-        # MSVC 的版本与帮助命令在没有输入文件时也可能返回非零值。
-        if p.returncode and Path(args[0]).name.lower() not in ("cl.exe", "link.exe"):
+        # 链接器同时打印版本与无输入错误时，只从受限命令的输出中解析明确的版本字段。
+        if (p.returncode and Path(args[0]).name.lower() not in ("cl.exe", "link.exe")
+                and args != ("xcrun", "ld", "-v")):
             return ""
         return p.stdout.strip()[:1048576 if args[0] == "ldconfig" else 4096]
     except (OSError, subprocess.TimeoutExpired):
@@ -132,6 +133,24 @@ def linux(run, which):
     return result
 
 
+def apple_linker(run):
+    version = match(run("xcrun", "ld", "-v"), r"(?:ld64-|ld-|ld version )(" + VERSION + ")")
+    if version:
+        return value(version, "xcrun ld -v")
+    try:
+        details = json.loads(run("xcrun", "ld", "-version_details"))
+    except ValueError:
+        details = None
+    if isinstance(details, dict):
+        version = details.get("version")
+        if isinstance(version, str) and re.fullmatch(VERSION, version):
+            return value(version, "xcrun ld -version_details")
+    # 两种版本格式均不可用时，精确绑定所选链接器的字节。文件摘要不适用版本例外。
+    selected = run("xcrun", "--find", "ld")
+    hashed = file_digest(selected) if selected and Path(selected).is_absolute() else None
+    return value("sha256:" + hashed if hashed else None, "xcrun --find ld+file", "linker-unconfirmed")
+
+
 def apple(target, env, run):
     deployment = env.get("MACOSX_DEPLOYMENT_TARGET")
     if not deployment:
@@ -140,7 +159,7 @@ def apple(target, env, run):
     selected = env.get("SDKROOT") or "macosx"
     return {"xcode": value(match(run("xcodebuild", "-version"), r"Xcode (" + VERSION + ")"), "xcodebuild"),
             "clang": value(match(run("xcrun", "clang", "--version"), r"clang version (" + VERSION + ")"), "xcrun"),
-            "linker": value(match(run("xcrun", "ld", "-v"), r"(?:ld-|ld64-)(" + VERSION + ")"), "xcrun"),
+            "linker": apple_linker(run),
             "apple_sdk": value(match(run("xcrun", "--sdk", selected, "--show-sdk-version")), "xcrun --sdk"),
             "deployment": value(deployment if deployment and re.fullmatch(VERSION, deployment) else None,
                                 "MACOSX_DEPLOYMENT_TARGET" if env.get("MACOSX_DEPLOYMENT_TARGET") else "rustc")}

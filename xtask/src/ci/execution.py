@@ -213,18 +213,6 @@ def decision(task, programs, history, now=None):
     return dict(keys=keys, hits={k: v[0] for k, v in hits.items()}, missing=sorted(missing))
 
 
-def built_image(report, name):
-    value = report["build_inputs"][name]["inputs"]["env/ImageVersion"]
-    require(sha256(value), "缺少编译镜像摘要")
-    return value
-
-
-def tested_image(row):
-    value = row["inputs"]["environment"]["ImageVersion"]
-    require(isinstance(value, str) and value, "缺少执行镜像版本")
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
 def original_report(api, record, run, items, now, reports):
     """只从同一次受信任运行补读报告。身份、压缩包摘要或已知输入冲突应立即终止。"""
     from proof import artifact, decode
@@ -251,41 +239,6 @@ def original_report(api, record, run, items, now, reports):
         )
         reports[identity] = data
     return reports[identity]
-
-
-def origin_image(api, record, run, items, now, reports):
-    if record.get("image"):
-        require(sha256(record["image"]), "镜像摘要不合法")
-        return record["image"]
-    data = original_report(api, record, run, items, now, reports)
-    source = record["origin"]
-    if source["name"] == "test-report":
-        name = record["name"]
-        row = data["rust_tests"][0] if name == "rust" else data["suites"][name]
-        require(row["fingerprint"] == record["fingerprint"] == digest(row["inputs"]), "执行环境指纹不符")
-        return tested_image(row)
-    key = record["key"]
-    require(
-        all(record[k] == data["programs"][key][k] for k in ("fingerprint", "sha256", "size")),
-        "编译环境指纹不符",
-    )
-    return built_image(data, key)
-
-
-def image_changes(records, known):
-    """按工件实际创建时间选择最近的已验证镜像。时间相同且冲突时停止。"""
-    versions = {}
-    for record in records:
-        source = record["origin"]
-        image = record.get("image") or known.get(str(source["id"]))
-        require(sha256(image), "未核对生产镜像")
-        versions.setdefault(image, {})[source["id"]] = timepoint(source["created"])
-    latest = max(max(items.values()) for items in versions.values())
-    current = [version for version, items in versions.items() if latest in items.values()]
-    require(len(current) == 1, "生产镜像顺序不明确")
-    return current[0], sorted(
-        i for version, items in versions.items() if version != current[0] for i in items
-    )
 
 
 def migrate(record, data, plan, manifest):
@@ -323,7 +276,7 @@ def migrate(record, data, plan, manifest):
     return dict(record, snapshot=measured, effective=effective, migrated=1)
 
 
-def verify_locations(api, records, now, *, images=None, expected_image=None, plan=None,
+def verify_locations(api, records, now, *, plan=None,
                      derived=None, manifest=None):
     """先按原始运行和尝试号核对工件。未发现与到期表示失效，篡改立即终止。"""
     checked, reports = {}, {}
@@ -384,12 +337,6 @@ def verify_locations(api, records, now, *, images=None, expected_image=None, pla
             else:
                 data = original_report(api, record, run, items, now, reports)
                 derived[name] = migrate(record, data, plan, manifest)
-        if images is not None:
-            image = origin_image(api, record, run, items, now, reports)
-            require(images.setdefault(str(source["id"]), image) == image, "同一工件的生产镜像不符")
-        if expected_image and source["name"] == "test-report":
-            if origin_image(api, record, run, items, now, reports) != expected_image:
-                missing.add(source["id"])
     return missing
 
 
@@ -439,8 +386,6 @@ def facts(plan, report, where, fixture, keys, consumed=None):
             require(snapshot, "缺少实际执行环境 " + name)
             output[name]["snapshot"] = snapshot
             output[name]["libraries"] = libraries(plan, name, report)
-        if plan.get("platform", "").startswith("windows-"):
-            output[name]["image"] = tested_image(row)
     return output
 
 

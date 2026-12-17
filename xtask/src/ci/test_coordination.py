@@ -55,6 +55,21 @@ class Coordination(unittest.TestCase):
         self.restore()
         return cid, token
 
+    def test_unconfirmed_legacy_intent_cannot_own_a_measured_request(self):
+        cid, old = self.subscribe(1)
+        self.db.requesting(old, 1, 2)
+        self.db.unsubscribe(cid, 3)
+        self.restore()
+        self.policy["environment_format"] = 1
+        _, new = self.subscribe(2, now=307)
+        _, follow = self.subscribe(3, now=308)
+        self.assertNotEqual(old, new)
+        self.assertEqual(new, follow)
+        self.assertEqual(self.db.producers[old]["phase"], "dispatched")
+        self.assertIsNone(self.db.producers[old]["run"])
+        self.assertEqual(len(self.db.producers[new]["subscribers"]), 2)
+        self.db.validate()
+
     def test_two_simultaneous_misses_and_lost_response(self):
         a, key = self.begin()
         b, again = self.subscribe(2)

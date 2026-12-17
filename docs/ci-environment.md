@@ -12,6 +12,7 @@
 | macOS x64 | macos-26，ARM64 交叉编译，Rosetta 2 执行 | 同上，部署目标取 x86_64-apple-darwin |
 
 Windows 环境变量缺失时按需查 vswhere、Kits 注册表及 Include 下一级版本名。只检查目标头文件和导入库。不要打包环境、递归散列 SDK 或打印凭据。
+macOS 链接器的文本版本不可读时，另查结构化版本，必要时用所选 ld 文件的 SHA-256 严格比对。文件摘要不参与版本区间匹配。Linux 若没有注入容器摘要，调度器从本次编译作业的 Docker 拉取记录核对标签和摘要，不使用原生冒烟作业的值。
 `metrics.collections` 应为 1。`elapsed_us` 是探测耗时，`process_us` 包含 Python 启动。本地 Windows x64 一次探测为 89,983 微秒。各架构的真实耗时以各自的作业报告为准。
 
 例如下列 v1 快照节选中，`identity` 固定平台条件，`tools` 按单元选择，`audit` 供追溯。工具缺测时保留 `value=null`、来源和原因。容器摘要只有入口提供时才可记录。

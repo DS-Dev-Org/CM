@@ -46,7 +46,8 @@ def batch(number):
         pipeline="standard",
         purpose="pr",
         dispatch=dispatch,
-        environment={},
+        environment=dict(host="x86_64-unknown-linux-gnu", target="x86_64-unknown-linux-gnu",
+                         runner="ubuntu-26.04", container="manylinux_2_28:latest"),
         reuse="auto",
         stages=["setup", "compile", "test", "smoke", "report"],
         suites=["cli"],
@@ -150,6 +151,8 @@ class Flow(unittest.TestCase):
             self.assertTrue(flow.advance(None, second, reuse, 7, self.enqueue, collect))
             self.assertEqual(len(self.jobs), 1)
             self.assertEqual(reuse["results"][0]["attempts"], [])
+            self.assertEqual(reuse["environment_report"]["totals"],
+                             dict(runs=0, compiled=0, starts=0, inherited=3, whole=0))
             keys = initial["results"][0]["choice"]["keys"]
             del self.ledger["executions"][keys["cli"]]
             third = another(3)
@@ -337,6 +340,11 @@ class Flow(unittest.TestCase):
         row = entry["attempts"][0]
         entry.update(verified=True, productions=[])
         if p["role"] == "produce":
+            measured = snapshot(arch="aarch64" if p["platform"].endswith("arm64") else "x86_64")
+            if p["platform"].startswith("linux"):
+                measured["identity"] = dict(flow.environment.identity(p["platform"], p["pipeline"],
+                                            p["environment"], False), series="almalinux-8")
+                measured["tools"].update(cc={"value": "14.2.1"}, glibc={"value": "2.28"})
             for name, fp in p["units"].items():
                 loc = dict(
                     repository=p["worker"]["repository"],
@@ -355,6 +363,7 @@ class Flow(unittest.TestCase):
                         key=name,
                         scope=p["scope"],
                         compilation=fp,
+                        snapshot=deepcopy(measured),
                         shareable=True,
                         fingerprint="4" * 64,
                         sha256="5" * 64,
@@ -420,45 +429,32 @@ class Flow(unittest.TestCase):
                 [1, 2, 3],
             )
 
-    def test_mixed_runner_images_return_only_old_programs_to_preparation(self):
+    def test_mixed_images_preserve_all_independent_inputs(self):
         a, b = batch(1), batch(2)
         for item in (a, b):
-            item["plans"][0]["platform"] = "windows-arm64"
-            item["plans"][0]["worker"]["repository"] = CM + "-build-windows-arm64"
+            plan = item["plans"][0]
+            plan["platform"] = "windows-arm64"
+            plan["environment"] = snapshot(arch="aarch64")["identity"]
+            plan["worker"]["repository"] = CM + "-build-windows-arm64"
         b["manifest"]["units"]["mod-example"]["files"]["mod-example"] = "6" * 64
-        old, new = "a" * 64, "b" * 64
 
         def collect(api, entry, actor, context):
             self.collect(api, entry, actor, context)
             for row in entry["productions"]:
-                row["image"] = old if entry["plan"]["source"]["pr"] == 1 else new
-                row["origin"]["created"] = (self.now + timedelta(seconds=row["origin"]["run"])).isoformat()
-                if row["image"] == new:
+                if entry["plan"]["source"]["pr"] == 2:
+                    row["snapshot"]["audit"]["ImageVersion"] = "20261213.244.1"
                     row["sha256"] = "6" * 64
 
         with patch.object(flow, "exchange", side_effect=self.exchange):
             first = flow.reserve(None, a)
             self.assertTrue(flow.advance(None, a, first, 7, self.enqueue, collect))
             second = flow.reserve(None, b)
-            self.assertFalse(flow.advance(None, b, second, 7, self.enqueue, collect))
-            self.assertEqual(second["results"], [])
-            self.assertEqual(self.jobs[-1]["role"], "produce")
-            self.assertEqual(list(self.jobs[-1]["units"]), ["mod-example"])
-            self.assertEqual(second["fallback"][0]["reason"], "ImageVersion")
             self.assertTrue(flow.advance(None, b, second, 7, self.enqueue, collect))
-            self.assertEqual([p["role"] for p in self.jobs[3:]], ["produce", "produce", "produce", "accept"])
-            self.assertEqual(
-                {k for p in self.jobs[4:6] for k in p["units"]}, {"host", "test-example-lib-example"}
-            )
-            self.assertEqual({r["run"] for r in self.jobs[-1]["origins"]}, {4, 5, 6})
-            self.assertFalse(second["results"][0]["choice"]["hits"])
-            records = list(second["results"][0]["programs"].values())
-            records[0]["image"] = old
-            for r in records:
-                r["origin"]["created"] = self.now.isoformat()
-            with self.assertRaisesRegex(ValueError, "顺序不明确"):
-                flow.execution.image_changes(records, {})
-
+            self.assertFalse(second["fallback"])
+            self.assertEqual([p["role"] for p in self.jobs[3:]], ["produce", "accept"])
+            self.assertEqual(list(self.jobs[3]["units"]), ["mod-example"])
+            self.assertEqual({r["run"] for r in self.jobs[-1]["origins"]}, {1, 2, 4})
+            self.assertEqual(set(second["results"][0]["choice"]["hits"]), {"cli"})
     def test_expired_artifact_is_rebuilt_but_a_forgery_stops(self):
         with patch.object(flow, "exchange", side_effect=self.exchange):
             a, b, c = batch(1), batch(2), batch(3)
@@ -609,6 +605,32 @@ class Flow(unittest.TestCase):
                 self.assertEqual(result["plan"]["worker"], consumer["plans"][0]["worker"])
                 self.assertEqual(len(result["choice"]["hits"]), 2)
 
+    def test_empty_receipt_after_success_reads_same_run_without_resubmitting(self):
+        sent = []
+        requests = []
+        control = batch(1)["dispatch"]
+        run = dict(id=50050065455, status="completed", conclusion="success", head_sha=control["sha"])
+        item = {"id": 17113882362}
+        def api(path, body=None):
+            if body:
+                sent.append(reservation.unpack(body["inputs"]["plan"]))
+                return {"workflow_run_id": run["id"]}
+            if path.endswith("/artifacts"):
+                requests.append(path)
+                return {"artifacts": [item] if len(requests) == 3 else []}
+            return run
+        def check(actual, observed, artifact):
+            self.assertEqual((actual, observed, artifact), (api, run, item))
+            return dict(format=2, ticket=sent[0]["ticket"])
+        with patch.object(reservation.time, "sleep") as pause, patch.object(reservation, "receipt", side_effect=check):
+            reservation.exchange(api, control, "expire", updates=[])
+            self.assertEqual((len(sent), len(requests), len(set(requests)), pause.call_count), (1, 3, 1, 2))
+            with self.assertRaisesRegex(TimeoutError, "禁止重复"):
+                reservation.exchange(api, control, "expire", updates=[])
+            self.assertEqual((len(sent), len(requests)), (2, 8))
+            with self.assertRaisesRegex(ValueError, "冲突"):
+                reservation.completed_receipt(lambda path: {"artifacts": [item, item]}, run)
+
     def test_busy_queue_waits_for_original_run_without_reissuing(self):
         sent = []
         clock = [0]
@@ -622,7 +644,7 @@ class Flow(unittest.TestCase):
                 return dict(artifacts=[{}])
             self.assertTrue(path.endswith("/49602888771"))
             phase = "queued" if clock[0] < 1500 else "in_progress" if clock[0] < 1514 else "completed"
-            return dict(status=phase, conclusion="success", head_sha=caller["sha"])
+            return dict(id=49602888771, status=phase, conclusion="success", head_sha=caller["sha"])
 
         def sleep(seconds):
             clock[0] += seconds

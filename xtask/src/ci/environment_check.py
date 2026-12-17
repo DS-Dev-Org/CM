@@ -14,6 +14,7 @@ def restore(plan, target, units, staged, rules, api=lineage.public):
     basis = compat.metadata(rules, plan["dispatch"]["sha"])
     compat.checked(plan, target)
     result = {}
+    fetched = False
     for ref in plan["origins"]:
         packet = staged[str(ref["id"])]
         source = packet.get("environment")
@@ -27,12 +28,17 @@ def restore(plan, target, units, staged, rules, api=lineage.public):
                     == old["digest"] == proof["fingerprint"], "生产指纹不符 " + key)
             # 旧包没有快照时，仅在可信端已从同次报告补证，且本机条件逐项完全相同时可用。
             bound = plan["units"][key] == compat.seal(basis, key, old["digest"], source or target)
+            previous = packet.get("plan", {}).get("units", {}).get(key)
+            legacy = plan["units"][key] == previous or packet.get("plan", {}).get("schema") == 2
+            if not bound and not legacy and not fetched:
+                # 候选可以修改自己的规则文件。实际判定只允许计划签发者绑定的版本。
+                rules, basis = lineage.pinned(api, plan["dispatch"]["sha"])
+                fetched = True
+                bound = plan["units"][key] == compat.seal(basis, key, old["digest"], source or target)
             prior = source or (target if bound else None)
             row = compat.build(rules, prior, target, old["inputs"], wanted["inputs"])
             same = all(wanted[k] == old[k] for k in ("version", "unit", "dir", "files", "unknown"))
             active = bound and rules["enabled"]
-            previous = packet.get("plan", {}).get("units", {}).get(key)
-            legacy = plan["units"][key] == previous or packet.get("plan", {}).get("schema") == 2
             decision = not row["missing"] if active else legacy and old == wanted
             row.update(policy=basis, active=active, allowed=decision and same and not old["unknown"],
                        original=old["digest"], requested=wanted["digest"],
