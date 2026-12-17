@@ -16,7 +16,7 @@ def identity(value):
 
 def required(platform):
     names = {"rust", "cli", "extensions", "tools", "resume"}
-    if platform.startswith("linux-"):
+    if platform.startswith(("linux-", "macos-")):
         names.update(("budget", "translation"))
     return names
 

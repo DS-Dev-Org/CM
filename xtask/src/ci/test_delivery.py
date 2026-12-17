@@ -16,7 +16,7 @@ import push
 import catalog
 from test_flow import batch
 from contract import contract
-from review import digest
+from review import digest, required_suites
 
 
 class Delivery(unittest.TestCase):
@@ -78,6 +78,33 @@ class Delivery(unittest.TestCase):
 
     def make(self):
         return push.packet(self.entry, self.now, None)
+
+    def test_all_standard_targets_require_the_full_acceptance_scope(self):
+        for system in ("linux", "macos", "windows"):
+            for arch in ("x64", "arm64"):
+                platform = f"{system}-{arch}"
+                with self.subTest(platform=platform):
+                    entry = deepcopy(self.entry)
+                    plan = entry["plan"]
+                    plan["platform"] = platform
+                    repo = plan["worker"]["repository"] = f"{catalog.CM}-build-{platform}"
+                    expected = {"rust"} | required_suites(plan)
+                    self.assertEqual(delivery.required(platform), expected)
+                    choice = entry["choice"]
+                    for name in set(choice["hits"]) - expected:
+                        del choice["hits"][name], choice["keys"][name]
+                    for row in [entry["programs"]["host"], *choice["hits"].values()]:
+                        row["origin"].update(platform=platform, repository=repo)
+                        row["origin"]["worker"]["repository"] = repo
+                    packet = push.packet(entry, self.now, None)
+                    self.assertEqual(set(packet["evidence"]), expected)
+                    fixed = dict(self.fixed, platform=platform, repository=repo)
+                    for missing in expected:
+                        partial = deepcopy(packet)
+                        del partial["evidence"][missing], partial["request"]
+                        partial["request"] = delivery.identity(partial)
+                        with self.assertRaisesRegex(ValueError, "正式包"):
+                            delivery.check(partial, fixed, contract)
 
     def test_package_uses_only_bound_host_and_current_licenses(self):
         plan = self.make()
