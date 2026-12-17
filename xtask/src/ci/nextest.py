@@ -13,6 +13,9 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from environment import execution_inputs
+
 
 def digest(value):
     raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -200,6 +203,7 @@ def run(tool, scope, platform, dest, args):
         result["targets"] = sorted(data["rust-suites"])
         result["inputs"] = execution(tool, scope, platform, result["config_sha256"], args, data, result["selection"])
         result["fingerprint"] = digest(result["inputs"])
+        result["effective"] = digest(execution_inputs(result["inputs"], "rust"))
         start = time.monotonic()
         with subprocess.Popen([*base, "run", "--retries", "0", "--no-fail-fast", *common]) as proc:
             result["starts"] = 1

@@ -337,6 +337,14 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         for stage in stages {
             let phase_start = std::time::Instant::now();
             begin_stage(root, &mut report, stage)?;
+            if stage == Stage::Compile || (native && stage == Stage::Smoke) {
+                let pipeline = if mode == Cache::Mbx {
+                    "mbx"
+                } else {
+                    "standard"
+                };
+                super::environment::prepare(root, platform, pipeline, native, &mut report)?;
+            }
             let result = match stage {
                 Stage::Setup => (|| -> Result {
                     if mode == Cache::Sccache {

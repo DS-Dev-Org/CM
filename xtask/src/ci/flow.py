@@ -2,6 +2,9 @@
 
 from datetime import datetime, timezone
 import subprocess
+import compatibility
+import environment_audit
+import lineage
 import execution
 import time
 
@@ -22,12 +25,14 @@ def expected(plan, manifest):
 
 def reserve(api, batch):
     registered = [p["worker"] for p in batch["plans"]]
+    _, rules = compatibility.trusted(batch["dispatch"]["sha"])
     tasks = []
     for plan in batch["plans"]:
         policy = access(plan, batch["candidate"], registered)
         tasks.append(
             dict(
                 plan=plan,
+                environment_policy=rules,
                 policy=policy,
                 units=expected(plan, batch["manifest"]),
                 candidate=batch["candidate"],
@@ -41,6 +46,8 @@ def reserve(api, batch):
     ack = exchange(api, batch["dispatch"], "reserve", tasks=tasks)
     flow = dict(
         tasks=tasks,
+        environment_policy=rules,
+        proposed_rules=compatibility.proposal(batch["manifest"]["sha"]),
         reservations=[ack["run"]],
         owners=[ack["ticket"]],
         pending=ack["state"],
@@ -53,16 +60,22 @@ def reserve(api, batch):
     for task in tasks:
         sub = flow["pending"]["consumers"][consumer(task["plan"])]
         if sub["available"]:
+            active = task["environment_policy"]["enabled"]
             images = (
-                flow.setdefault("images", {}) if task["plan"]["platform"].startswith("windows-") else None
+                flow.setdefault("images", {}) if not active and task["plan"]["platform"].startswith("windows-") else None
             )
+            derived = {}
             stale = execution.verify_locations(
-                api, sub["available"].values(), datetime.now(timezone.utc), images=images
+                api, sub["available"].values(), datetime.now(timezone.utc), images=images, plan=task["plan"],
+                derived=derived if active else None, manifest=batch["manifest"]
             )
-            if stale:
-                updates.append(dict(task=task, ids=sorted(stale)))
+            gaps = sorted(k for k, row in derived.items() if row is None)
+            if derived:
+                flow.setdefault("migrated", {})[consumer(task["plan"])] = derived
+            if stale or gaps:
+                updates.append(dict(task=task, ids=sorted(stale), units=gaps))
                 flow["fallback"].append(
-                    dict(platform=task["plan"]["platform"], reason="miss or expiry", ids=sorted(stale))
+                    dict(platform=task["plan"]["platform"], reason="miss or expiry", ids=sorted(stale), units=gaps)
                 )
     if updates:
         update(api, batch, flow, "expire", updates)
@@ -141,6 +154,20 @@ def launch(api, flow, actor, enqueue):
                     job["attempts"].append(initial)
 
 
+def regroup(api, batch, flow, task, records, actual=None):
+    plan = task["plan"]
+    if not task["environment_policy"]["enabled"] or not task["policy"]["read"]:
+        return False
+    conflict = compatibility.conflict(plan, records, actual)
+    if not conflict:
+        return False
+    update(api, batch, flow, "environment", [dict(task=task, records=records, actual=actual, conflict=conflict)])
+    saved = flow["pending"]["consumers"][consumer(plan)]["environment_conflicts"][-1]
+    if not any(row.get("marker") == saved["marker"] for row in flow["fallback"]):
+        flow["fallback"].append(dict(saved, platform=plan["platform"], reason="environment"))
+    return True
+
+
 def advance(api, batch, flow, actor, enqueue, collect):
     bases = batch["plans"]
     launch(api, flow, actor, enqueue)
@@ -217,6 +244,9 @@ def advance(api, batch, flow, actor, enqueue, collect):
         result = next((r for r in flow["results"] if r["plan"] == plan), None)
         if result is None:
             records = dict(sub["available"])
+            for name, row in flow.get("migrated", {}).get(key, {}).items():
+                if row and name in records and row["origin"] == records[name]["origin"]:
+                    records[name] = row
             waiting = False
             for token, keys in sub["requests"].items():
                 p = state["producers"][token]
@@ -242,7 +272,10 @@ def advance(api, batch, flow, actor, enqueue, collect):
                 )
                 continue
             image = None
-            if plan["platform"].startswith("windows-"):
+            active = task["environment_policy"]["enabled"]
+            if regroup(api, batch, flow, task, records):
+                continue
+            if not active and plan["platform"].startswith("windows-"):
                 image, stale = execution.image_changes(records.values(), flow.get("images", {}))
                 if stale:
                     require(
@@ -254,7 +287,8 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     flow["fallback"].append(dict(platform=plan["platform"], reason="ImageVersion", ids=stale))
                     update(api, batch, flow, "expire", [dict(task=task, ids=stale)])
                     continue
-            token = digest([key, "accept", sorted(records)])
+            token = sub.get("recheck") or digest([key, "accept", sorted(records),
+                                                 len(sub.get("environment_conflicts", []))])
             now = datetime.now(timezone.utc)
             update(
                 api, batch, flow, "select", [dict(consumer=key, request=token, task=task, programs=records)]
@@ -267,10 +301,17 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     k not in ("rust", "cli") for k in choice["missing"]
                 ):
                     selected.append(dict(origin=hits["rust"]["fixture"]))
-                stale = execution.verify_locations(api, selected, now, expected_image=image)
-                if stale:
+                derived = {}
+                stale = execution.verify_locations(api, selected, now, expected_image=image, plan=plan,
+                                                   derived=derived if active else None, manifest=batch["manifest"])
+                gaps = sorted(name for name, row in derived.items() if row is None)
+                affected = lineage.evaluate(api, flow, {k: v.get("references", []) for k, v in hits.items()},
+                                            "select")
+                gaps = sorted(set(gaps) | affected.keys())
+                if stale or gaps or derived:
                     update(
-                        api, batch, flow, "invalidate", [dict(consumer=key, request=token, ids=sorted(stale))]
+                        api, batch, flow, "invalidate", [dict(consumer=key, request=token, ids=sorted(stale),
+                                                              units=gaps, migrated=derived)]
                     )
                     choice = flow["pending"]["consumers"][key]["choice"]
                     hits = choice["hits"]
@@ -296,18 +337,25 @@ def advance(api, batch, flow, actor, enqueue, collect):
                 token,
                 1,
                 task["policy"]["scope"],
-                task["units"],
+                compatibility.acceptance(task, records),
                 records.values(),
                 carry=carry,
             )
+            require(not lineage.evaluate(api, flow, {k: v.get("references", []) for k, v in hits.items()},
+                                         "restore"), "恢复前执行资格已撤销")
             initial = start(api, wire, actor, enqueue, True)
             require(initial, "验收派发未确认")
             result = dict(plan=plan, wire=wire, attempts=[initial], choice=choice, programs=records)
             flow["results"].append(result)
         if "verified" not in result:
             current = dict(result, plan=result["wire"])
-            collect(api, current, actor, dict(batch, choice=result["choice"]))
+            collect(api, current, actor, dict(batch, choice=result["choice"], selected=result["programs"]))
             result.update(current, plan=plan)
+            if current.get("verified") is False and current.get("environment_conflict"):
+                if regroup(api, batch, flow, task, result["programs"], current["environment_conflict"]):
+                    flow.setdefault("previous_accepts", []).append(result)
+                    flow["results"].remove(result)
+                    continue
             if current.get("verified") is False and len(result["attempts"]) == 1:
                 failed = result["attempts"][-1]
                 if failed.get("conclusion") == "failure" and failed.get("infrastructure") in RETRY:
@@ -329,6 +377,21 @@ def advance(api, batch, flow, actor, enqueue, collect):
                         result.pop("verified")
                         result.pop("error", None)
             if current.get("verified"):
+                if lineage.evaluate(api, flow, {"accept": lineage.summary(result)}, "conclude"):
+                    result.update(verified=False, error="核验时规则已撤销")
+                    continue
+                snapshots = current.get("report", {}).get("environments", {})
+                changes = execution.recheck(task, result["choice"]["hits"], snapshots) if snapshots else {}
+                result["execution_checks"] = changes
+                gaps = sorted(k for k, row in changes.items() if row["missing"])
+                if gaps and task["environment_policy"]["enabled"]:
+                    # 已执行的范围按本轮原运行登记。仅向独立验收补派本机条件不符的历史断言。
+                    update(api, batch, flow, "recheck", [
+                        dict(consumer=key, request=current["plan"]["request"], proofs=current["proofs"],
+                             gaps=gaps, changes=changes)])
+                    flow.setdefault("previous_accepts", []).append(result)
+                    flow["results"].remove(result)
+                    continue
                 update(
                     api,
                     batch,
@@ -336,7 +399,11 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     "conclude",
                     [dict(consumer=key, request=current["plan"]["request"], proofs=current["proofs"])],
                 )
-    return len(flow["results"]) == len(bases) and all("verified" in r for r in flow["results"])
+    done = len(flow["results"]) == len(bases) and all("verified" in r for r in flow["results"])
+    if done:
+        lineage.finalize(api, flow)
+        flow["environment_report"] = environment_audit.document(flow)
+    return done
 
 
 def withdraw(api, actor, caller, control, *, finish=False, pause=time.sleep):

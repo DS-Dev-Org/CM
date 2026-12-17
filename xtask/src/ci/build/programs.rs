@@ -166,6 +166,12 @@ pub(super) fn prepare(
         }
     }
     let available = super::artifacts::recover(root, &units, report)?;
+    // 已验证的恢复记录始终保留源指纹。当前机器的差异单独存入报告。
+    for fp in &mut units {
+        if let Some(program) = available.get(&fp.unit.key()) {
+            *fp = program.fingerprint.clone();
+        }
+    }
     assemble(root, upstream, platform, mode, report, &units, available)
 }
 
@@ -222,6 +228,7 @@ pub(super) fn assemble(
     let mut upload = super::artifacts::Index::from_env()?;
     if let Some(index) = &mut upload {
         index.required = units.iter().map(|fp| fp.unit.key()).collect();
+        index.environment = report["environments"]["worker"].clone();
     }
     let mut sorted = needed;
     sorted.sort_by_key(|u| matches!(u.unit, Unit::Host));

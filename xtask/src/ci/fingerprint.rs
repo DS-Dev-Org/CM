@@ -757,6 +757,18 @@ mod tests {
         let mut embedded = fixture();
         embedded.extra.insert(
             "crates/sdk/src/lib.rs".into(),
+            Extra::parse(r#"const BUILD:Option<&str>=option_env!("ImageVersion");"#),
+        );
+        let units = matrix(&embedded, &Files::new());
+        assert_eq!(
+            units
+                .iter()
+                .map(|fp| fp.inputs.contains_key("embedded/ImageVersion"))
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        embedded.extra.insert(
+            "crates/sdk/src/lib.rs".into(),
             Extra::parse(r#"const DATA:&str=include_str!(concat!(env!("OUT_DIR"),"/data"));"#),
         );
         let changed = matrix(&embedded, &Files::new());

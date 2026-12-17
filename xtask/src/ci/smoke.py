@@ -15,6 +15,8 @@ import time
 import traceback
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from environment import execution_inputs
 ROOT = HERE.parents[2]
 TESTS = ROOT / "integration/codex/tests"
 PTY = {"translation", "budget"}
@@ -151,7 +153,7 @@ def execute(cases, current, history, force, invoke, checkpoint=lambda data: None
         try:
             record = current(name)
             key = digest(record)
-            row.update(fingerprint=key, inputs=record)
+            row.update(fingerprint=key, inputs=record, effective=digest(execution_inputs(record, name)))
             origin = None if name in force else previous(name, key, history, time.time())
             if origin:
                 row.update(action="reused", source=origin)

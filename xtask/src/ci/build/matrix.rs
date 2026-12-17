@@ -37,6 +37,11 @@ pub(in crate::ci) fn verify_matrix(source: &Path, platform: &Platform) -> Result
         "xtask/src/ci/nextest.py",
         &fs::read_to_string(source.join("xtask/src/ci/nextest.py"))?,
     )?;
+    put(
+        root,
+        "xtask/src/ci/environment.py",
+        include_str!("../environment.py"),
+    )?;
     let upstream = root.join("target/upstream/codex/codex-rs");
     capture(command(root, "git").args(["init", "--quiet"]))?;
     put(root, ".gitignore", "/target/\n")?;
@@ -151,6 +156,7 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
     let mut index = super::artifacts::Index {
         version: 1,
         run_id: 15,
+        environment: serde_json::Value::Null,
         attempt: 1,
         plan: plan.clone(),
         programs: programs::Programs::new(),
@@ -289,6 +295,7 @@ fn verify_groups(
     let mut index = Index {
         version: 1,
         run_id: 21,
+        environment: serde_json::Value::Null,
         attempt: 1,
         plan: production.clone(),
         programs: programs::Programs::new(),
@@ -369,6 +376,21 @@ fn verify_groups(
         return Err("验收缺项时启动了编译".into());
     }
     write(4)?;
+    let library = staging.join("91/mod-a.bin");
+    let mut bytes = fs::read(&library)?;
+    bytes[0] ^= 1;
+    fs::write(&library, &bytes)?;
+    let problem = verified(root, &units, &mut report, &acceptance, &staging).unwrap_err();
+    if !problem.to_string().contains("mod-a") || report.get("compiler_runs").is_some() {
+        return Err("替换动态库没有在执行前拒绝".into());
+    }
+    bytes[0] ^= 1;
+    fs::write(&library, bytes)?;
+    let mut foreign = acceptance.clone();
+    foreign["pipeline"] = json!("mbx");
+    if verified(root, &units, &mut report, &foreign, &staging).is_ok() {
+        return Err("允许跨流水线使用程序".into());
+    }
     for key in ["digest", "worker", "template", "source"] {
         let mut forged = acceptance.clone();
         forged["origins"][0][key] = json!("forged");
@@ -464,6 +486,7 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     let mut index = super::artifacts::Index {
         version: 1,
         run_id: 1,
+        environment: serde_json::Value::Null,
         attempt: 1,
         plan: json!({"platform":platform.name}),
         programs: programs::Programs::new(),

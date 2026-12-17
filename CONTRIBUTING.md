@@ -253,6 +253,8 @@ cargo xtask ci cache compare --last 10
 
 升级 sccache 时更新 xtask 平台表中的版本和各归档的 SHA-256。升级 mbx 时改同一平台表读取的 `xtask/src/ci/mbx-version.txt`。构建库模板从派发计划读取这些版本。
 
+环境探测、复用判定和历史故障回放见[CI 环境维护](docs/ci-environment.md)。
+
 ## 更新 Codex 集成
 
 在仓库根目录运行 `cargo xtask upstream sync`。它在 `target/upstream/codex` 建立 `upstream.toml` 指定的分支。Codex workspace 通过相对路径引用 CM crates，修改 CM 源码后可直接重建。

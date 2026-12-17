@@ -7,6 +7,8 @@ import tempfile
 from pathlib import Path
 
 import smoke
+import compatibility
+import environment
 from catalog import timepoint
 from review import digest, require, required_suites, sha256
 
@@ -58,30 +60,28 @@ def sources(plan, manifest):
     return result
 
 
+def relevant(plan, name, values):
+    if name == "rust":
+        return {k: v for k, v in values.items() if k != "host"}
+    selected = {k: v for k, v in values.items() if k == "host" or name != "cli" and (
+        k.startswith("mod-") or k.startswith("test-cm-runtime-test-ext_"))}
+    if name == "translation" and plan["platform"].startswith("macos-"):
+        selected["aux-cargo-cm"] = values["aux-cargo-cm"]
+    return selected
+
+
 def requests(task, programs):
     plan = task["plan"]
     values = {k: v["sha256"] for k, v in programs.items()}
     keys = {}
     for name, version in task["scripts"].items():
-        if name == "rust":
-            relevant = {k: v for k, v in values.items() if k != "host"}
-        else:
-            relevant = {
-                k: v
-                for k, v in values.items()
-                if k == "host"
-                or name != "cli"
-                and (k.startswith("mod-") or k.startswith("test-cm-runtime-test-ext_"))
-            }
-        if name == "translation" and task["plan"]["platform"].startswith("macos-"):
-            relevant["aux-cargo-cm"] = values["aux-cargo-cm"]
         # 执行环境与编译环境分开核对。模板变更时先重验执行。
         keys[name] = digest(
             [
                 task["policy"]["scope"],
                 name,
                 version,
-                relevant,
+                relevant(plan, name, values),
                 plan["environment"],
                 task.get("execution_template", plan["worker"]["sha256"]),
                 plan["toolchain"],
@@ -137,6 +137,29 @@ def finish(state, request, proofs):
         row.update(proof)
 
 
+def observed(plan, name, snapshots):
+    native = name != "rust" and plan["platform"].startswith("linux-")
+    snapshot = snapshots.get("native-smoke" if native else "worker")
+    return compatibility.checked(plan, snapshot, native) if snapshot else None
+
+
+def recheck(task, hits, snapshots):
+    """仅复核实际已分配的作业。历史快照不能用另一作业的实时值补齐。"""
+    plan = task["plan"]
+    policy, _ = compatibility.trusted(plan["dispatch"]["sha"])
+    changes = {}
+    for name, hit in hits.items():
+        target = observed(plan, name, snapshots)
+        if target:
+            source = hit.get("snapshot")
+            if not source:
+                changes[name] = dict(status="insufficient", missing=["snapshot"])
+            else:
+                changes[name] = compatibility.compare(policy, source, target, name,
+                    libraries=hit.get("libraries", []), consumed=hit.get("consumed", []))
+    return changes
+
+
 def decision(task, programs, history, now=None):
     keys = requests(task, programs)
     force = () if task["policy"]["inherit"] else keys
@@ -166,16 +189,14 @@ def tested_image(row):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def origin_image(api, record, run, items, now, reports):
-    """旧快照没有镜像字段。只从同一次受信任运行的原始报告补读。"""
+def original_report(api, record, run, items, now, reports):
+    """只从同一次受信任运行补读报告。身份、压缩包摘要或已知输入冲突应立即终止。"""
     from proof import artifact, decode
 
     source = record["origin"]
-    if record.get("image"):
-        require(sha256(record["image"]), "镜像摘要不合法")
-        return record["image"]
     rid = source["run"]
-    if rid not in reports:
+    identity = source["repository"], rid, source["attempt"]
+    if identity not in reports:
         item = artifact(items.values(), run, "test-report", now)
         require(item["size_in_bytes"] <= 8 << 20, "原始报告过大")
         raw = api(f"repos/{source['repository']}/actions/artifacts/{item['id']}/zip", binary=True)
@@ -192,8 +213,16 @@ def origin_image(api, record, run, items, now, reports):
             ),
             "原始镜像记录身份不符",
         )
-        reports[rid] = data
-    data = reports[rid]
+        reports[identity] = data
+    return reports[identity]
+
+
+def origin_image(api, record, run, items, now, reports):
+    if record.get("image"):
+        require(sha256(record["image"]), "镜像摘要不合法")
+        return record["image"]
+    data = original_report(api, record, run, items, now, reports)
+    source = record["origin"]
     if source["name"] == "test-report":
         name = record["name"]
         row = data["rust_tests"][0] if name == "rust" else data["suites"][name]
@@ -223,12 +252,52 @@ def image_changes(records, known):
     )
 
 
-def verify_locations(api, records, now, *, images=None, expected_image=None):
+def migrate(record, data, plan, manifest):
+    """生成派生记录，不修改旧工件、原始摘要或有效期。"""
+    import witness
+    where = record["origin"]
+    if where["name"] == "test-report":
+        phase = record["name"]
+        row = data["rust_tests"][0] if phase == "rust" else data["suites"][phase]
+        require(row["fingerprint"] == record["fingerprint"] == digest(row["inputs"]), "旧执行摘要不符")
+        if not data.get("environments"):
+            return None
+        measured = observed(plan, phase, data["environments"])
+        effective = digest(environment.execution_inputs(row["inputs"], phase))
+    else:
+        phase = "compile"
+        key = record["key"]
+        row = data["programs"][key]
+        details = data["build_inputs"][key]
+        require(all(record[k] == row[k] for k in ("fingerprint", "sha256", "size"))
+                and row["action"] == "compiled" and not details["unknown"]
+                and record["fingerprint"] == witness.fingerprint(
+                    details["version"], details["inputs"], manifest["units"][key]["files"]),
+                "旧编译清单不符 " + key)
+        measured = data.get("environments", {}).get("worker")
+        effective = digest(compatibility.inputs(details["inputs"]))
+        if measured:
+            compatibility.checked(plan, measured)
+    if not measured or not all(environment.dependencies(measured, phase).values()):
+        return None
+    return dict(record, snapshot=measured, effective=effective, migrated=1)
+
+
+def verify_locations(api, records, now, *, images=None, expected_image=None, plan=None,
+                     derived=None, manifest=None):
     """先按原始运行和尝试号核对工件。未发现与到期表示失效，篡改立即终止。"""
     checked, reports = {}, {}
     missing = set()
     for record in records:
         source = record["origin"]
+        if plan:
+            worker = source["worker"]
+            require(source["repository"] == worker["repository"] == plan["worker"]["repository"]
+                    and worker["path"] == plan["worker"]["path"] == ".github/workflows/build.yml"
+                    and source["pipeline"] == plan["pipeline"] and source["platform"] == plan["platform"]
+                    and source["source"]["repository"] == "DS-Dev-Org/CM"
+                    and sha256(worker["sha256"]) and sha256(source["plan"]),
+                    "原始工作流、平台或流水线不符")
         key = source["repository"], source["run"], source["attempt"]
         if key not in checked:
             repo, rid, attempt = key
@@ -256,6 +325,7 @@ def verify_locations(api, records, now, *, images=None, expected_image=None):
             continue
         require(
             item["workflow_run"]["id"] == source["run"]
+            and item["workflow_run"]["head_branch"] == source["worker"]["branch"] == run["head_branch"]
             and item["digest"] == source["digest"]
             and item["workflow_run"]["head_sha"] == run["head_sha"] == source["worker"]["sha"]
             and item["name"] == f"cm-{source['name']}-{source['run']}-{source['attempt']}"
@@ -265,6 +335,15 @@ def verify_locations(api, records, now, *, images=None, expected_image=None):
         if item["expired"] or now >= min(timepoint(source["expires"]), timepoint(item["expires_at"])):
             missing.add(source["id"])
             continue
+        if derived is not None and "fingerprint" in record and not record.get("snapshot"):
+            name = record.get("name", record["key"])
+            reports_found = [a for a in items.values()
+                             if a["name"] == f"cm-test-report-{source['run']}-{source['attempt']}"]
+            if not reports_found or reports_found[0]["expired"] or now >= timepoint(reports_found[0]["expires_at"]):
+                derived[name] = None
+            else:
+                data = original_report(api, record, run, items, now, reports)
+                derived[name] = migrate(record, data, plan, manifest)
         if images is not None:
             image = origin_image(api, record, run, items, now, reports)
             require(images.setdefault(str(source["id"]), image) == image, "同一工件的生产镜像不符")
@@ -296,6 +375,8 @@ def facts(plan, report, where, fixture, keys):
                 "继承不能生成新执行记录",
             )
         require(digest(row["inputs"]) == row["fingerprint"], "原始执行输入不符")
+        effective = digest(environment.execution_inputs(row["inputs"], name))
+        require(row.get("effective", effective) == effective, "派生执行输入不符")
         output[name] = dict(
             status="passed",
             complete=True,
@@ -306,8 +387,13 @@ def facts(plan, report, where, fixture, keys):
             created=where["created"],
             expires=where["expires"],
             environment=digest(row["inputs"]["environment"]),
+            effective=effective,
             fixture=fixture if name == "rust" else None,
         )
+        if report.get("environments"):
+            snapshot = observed(plan, name, report["environments"])
+            require(snapshot, "缺少实际执行环境 " + name)
+            output[name]["snapshot"] = snapshot
         if plan.get("platform", "").startswith("windows-"):
             output[name]["image"] = tested_image(row)
     return output

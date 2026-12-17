@@ -9,6 +9,8 @@ from review import matches, require, validate_report
 import execution
 from cost import consumption
 import catalog
+import compatibility
+import lineage
 import witness
 
 
@@ -89,7 +91,7 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
     require(plan["units"].keys() == inputs["units"].keys(), "计划目标与源码不符")
     witness.verify(plan,run,jobs,report,inputs)
     require(all(v["status"] == "not_allowed" for v in report["save"].values()),"测试写入了正式缓存")
-    records, downloads, proofs = [], {}, {}
+    records, downloads, proofs, checks = [], {}, {}, {}
     if producing:
         outputs = {}
         for key in plan["units"]:
@@ -101,10 +103,19 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
         records = catalog.published(plan,run,report,outputs,dict(policy,publish=True))
         for record in records:
             record.update(shareable=policy["publish"], compilation=plan["units"][record["key"]])
+            if report.get("environments"):
+                record["snapshot"] = compatibility.checked(plan, report["environments"]["worker"])
+                record["effective"] = digest(compatibility.inputs(report["build_inputs"][record["key"]]["inputs"]))
             if plan["platform"].startswith("windows-"):
                 record["image"] = execution.built_image(report, record["key"])
     else:
         choice=batch["choice"]
+        if batch.get("selected"):
+            if report.get("environments"):
+                checks = compatibility.confirm(plan, report, batch["selected"])
+            else:
+                require(not compatibility.trusted(plan["dispatch"]["sha"])[1]["enabled"],
+                        "缺少验收作业的实测快照")
         require((plan["stages"],plan["suites"])==execution.stages(base,choice),"验收范围不符")
         origin=catalog.location(plan,run,item,"report","test-report")
         fixture=None
@@ -132,8 +143,40 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
         if plan["platform"].startswith("linux-") and "smoke" in plan["stages"]:
             require(report["native_smoke"]["artifact_id"] == artifact(rows,run,"native",now)["id"],
                     "原生作业输入与运行不符")
+    references = {}
+    if not producing and batch.get("selected"):
+        references = lineage.annotate(plan, batch["selected"], checks, proofs, choice["hits"])
     return dict(report=report,artifact_id=item["id"],digest=item["digest"],productions=records,proofs=proofs,
-                usage=consumption(report,rows,downloads))
+                program_references=references,
+                usage=consumption(report,rows,downloads), environment_checks=checks)
+
+
+def failed_environment(api, plan, run, selected):
+    """只接受已认证、未启动编译和测试的恢复阶段工具差异。普通失败维持原结论。"""
+    data, basis = compatibility.trusted(plan["dispatch"]["sha"])
+    if not basis["enabled"]:
+        return None
+    repo = plan["worker"]["repository"]
+    received, report, _, _ = checked(api, repo, run)
+    require(received == plan and report["run_id"] == run["id"] and report["attempt"] == run["run_attempt"]
+            and report["source"] == plan["source"] and report["worker"] == plan["worker"]
+            and report["dispatch"] == plan["dispatch"] and report["request"] == plan["request"],
+            "验收冲突来源不符")
+    if (not report.get("missing_units") or report.get("compiler_runs") or report.get("rust_tests")
+            or report.get("suites") or report.get("test_misses")):
+        return None
+    target = compatibility.checked(plan, report["environments"]["worker"])
+    conflict = compatibility.conflict(plan, selected, target)
+    if not conflict or set(report["missing_units"]) != conflict["gaps"].keys():
+        return None
+    for key, source in selected.items():
+        row = report["environment_checks"][key]
+        require(row["active"] and row["policy"] == basis and row["original"] == source["fingerprint"]
+                and row["effective"] == source["effective"] and row["artifact"] == source["origin"]["id"]
+                and row["allowed"] == (key not in conflict["gaps"])
+                and plan["units"][key] == compatibility.seal(basis, key, source["fingerprint"], source["snapshot"]),
+                "环境冲突与已登记输入不符 " + key)
+    return target
 
 
 def verify_results(api, plan, run, actor, jobs, batch):

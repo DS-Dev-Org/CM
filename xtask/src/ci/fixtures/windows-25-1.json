@@ -1,0 +1,153 @@
+{
+  "platform": "windows-x64",
+  "repository": "DS-Dev-Org/CM-build-windows-x64",
+  "source": "d6dc7462fa7d3e43824084432d78ba463a110838",
+  "worker": "457837107dcb9061edf0935c1ebe5c3c9cb308ab",
+  "controller": {
+    "run": 49983333743,
+    "attempt": 1,
+    "id": 17086747629,
+    "digest": "sha256:edfeab169aa1d87dd3c4b7c4d9d7503d1c6c32448b2e7bbfa70d84b9663b943a",
+    "sha": "7f063d1f61ecb2666f97735294c4fa2cda3ea33b",
+    "result": "failure",
+    "refreshed_image": "20261213.340.1"
+  },
+  "producers": [
+    {
+      "run": 49984318553,
+      "attempt": 1,
+      "job": 154072646641,
+      "image": "20261207.335.1",
+      "report": 17086456917,
+      "digest": "sha256:7417d9e5e34142fb474d287e6ca8a2139fc3895e076722a8e35afec6a30b8eb0",
+      "files": [
+        {
+          "bundle": "host",
+          "id": 17085184895,
+          "created": "2026-12-17T06:10:49Z",
+          "digest": "sha256:4066d79f290469481cdbd44f22c3cda32a8a5a2b4ff903b1503ca0606b50a004",
+          "units": [
+            "host"
+          ]
+        }
+      ]
+    },
+    {
+      "run": 49984314660,
+      "attempt": 1,
+      "job": 154072634148,
+      "image": "20261207.335.1",
+      "report": 17083937603,
+      "digest": "sha256:b23bf789fb792e2e2bf221d9fceb940cd2890f279fe0b24e4569d002c1d2789d",
+      "files": [
+        {
+          "bundle": "mod-example-tool",
+          "id": 17084955449,
+          "created": "2026-12-17T05:36:16Z",
+          "digest": "sha256:82de1d2c4cba191bab86680b3410ba741a506e3aca3eb0669ba9b2e56c98fe52",
+          "units": [
+            "mod-example-tool"
+          ]
+        },
+        {
+          "bundle": "rust-sdk",
+          "id": 17084795724,
+          "created": "2026-12-17T05:36:23Z",
+          "digest": "sha256:fd3d5864610aedde09cfd4ac44cc9f2401f540594bc6d3f9a43255335aeaf6a9",
+          "units": [
+            "test-cm-test-support-lib-cm_test_support",
+            "test-codex-modloader-abi-lib-codex_modloader_abi",
+            "test-codex-modloader-abi-test-c_layout",
+            "test-codex-modloader-lib-codex_modloader",
+            "test-codex-modloader-macros-proc-macro-codex_modloader_macros",
+            "test-codex-modloader-test-author"
+          ]
+        },
+        {
+          "bundle": "rust-state",
+          "id": 17084780717,
+          "created": "2026-12-17T05:36:20Z",
+          "digest": "sha256:94463eb276dc0cca8271b2c2aceb593ff7d57f1a280be6ab3c2476e993ad3209",
+          "units": [
+            "test-cm-runtime-test-settings",
+            "test-cm-runtime-test-state",
+            "test-cm-runtime-test-store",
+            "test-cm-runtime-test-upgrade"
+          ]
+        },
+        {
+          "bundle": "rust-ext",
+          "id": 17084167226,
+          "created": "2026-12-17T05:36:18Z",
+          "digest": "sha256:81cc41fd70c689b0213e232ef101a894905419430501562bbd610bc632f0de8b",
+          "units": [
+            "test-cm-runtime-test-ext_commands",
+            "test-cm-runtime-test-ext_model_io",
+            "test-cm-runtime-test-ext_model_request",
+            "test-cm-runtime-test-ext_tools"
+          ]
+        },
+        {
+          "bundle": "rust-runtime",
+          "id": 17083867761,
+          "created": "2026-12-17T05:36:22Z",
+          "digest": "sha256:245a0489b3f01b11529c4d56e5e5492d893e261b236a8a6c1483d0fe54624ed6",
+          "units": [
+            "test-cm-runtime-test-crash",
+            "test-cm-runtime-test-reload",
+            "test-cm-runtime-test-runtime"
+          ]
+        },
+        {
+          "bundle": "rust-core",
+          "id": 17083668201,
+          "created": "2026-12-17T05:36:25Z",
+          "digest": "sha256:47d71cecde05b79c89c5efb7cf88dc7d5caf20a53c4f18e8e8192c13c5502518",
+          "units": [
+            "test-cm-cli-lib-cm_cli",
+            "test-cm-runtime-lib-cm_runtime"
+          ]
+        },
+        {
+          "bundle": "rust-tools",
+          "id": 17083343714,
+          "created": "2026-12-17T05:36:24Z",
+          "digest": "sha256:01cbba70858e8c06ab82eadd44e4f2d844a29de0eee55daad27ca3921485748b",
+          "units": [
+            "test-cargo-cm-bin-cargo-cm",
+            "test-cargo-cm-lib-cargo_cm"
+          ]
+        },
+        {
+          "bundle": "rust-author",
+          "id": 17083174667,
+          "created": "2026-12-17T05:36:17Z",
+          "digest": "sha256:8f077b9f42fa0da746ec17b66d988c64f11567312c8bf0e18c7e12eb896802b1",
+          "units": [
+            "aux-cargo-cm",
+            "test-cargo-cm-test-author"
+          ]
+        }
+      ]
+    },
+    {
+      "run": 49983564532,
+      "attempt": 1,
+      "job": 154070184999,
+      "image": "20261213.340.1",
+      "report": 17083268843,
+      "digest": "sha256:fc7e5662a00b684b05d54bfe4fbe39f0f34cc923ee0ed198bf0a039593566665",
+      "files": [
+        {
+          "bundle": "rust-tools",
+          "id": 17083278849,
+          "created": "2026-12-17T05:28:09Z",
+          "digest": "sha256:add14b39e413b22a6648285209161abfa83f92e15eee886344f45d3c671778b4",
+          "units": [
+            "test-xtask-bin-xtask"
+          ]
+        }
+      ]
+    }
+  ]
+}

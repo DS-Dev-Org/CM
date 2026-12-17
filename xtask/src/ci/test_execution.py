@@ -8,9 +8,77 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import execution
+import bundles
+from test_environment import snapshot
+from review import digest
+import witness
+import json
 
 
 class Execution(unittest.TestCase):
+    def test_retest_must_have_real_execution_on_the_third_machine(self):
+        source = snapshot(image="20261216.100.1")
+        plan = dict(environment=source["identity"], platform="windows-x64", pipeline="standard")
+        inputs = {"environment": source["audit"]}
+        unit = dict(starts=1, exit=0, counts=dict(passed=1, unrun=0, filtered=0), failures=[],
+                    selection=["one"], fingerprint=digest(inputs), inputs=inputs)
+        cli = dict(unit, action="executed", status="passed")
+        report = dict(environments={"worker": source}, rust_tests=[unit], suites={"cli": cli})
+        where = dict(created=self.now.isoformat(), expires=(self.now + timedelta(days=1)).isoformat(),
+                     run=101, attempt=1)
+        keys = dict(rust="r", cli="c")
+        facts = execution.facts(plan, report, where, None, keys)
+        self.assertTrue(all(r["snapshot"] == source and r["origin"]["run"] == 101 for r in facts.values()))
+        cli.update(starts=0, action="reused")
+        with self.assertRaisesRegex(ValueError, "继承"):
+            execution.facts(plan, report, where, None, keys)
+
+    def test_migrate_without_extending_or_rewriting(self):
+        source = snapshot()
+        plan = dict(environment=source["identity"], platform="windows-x64", pipeline="standard")
+        fp = witness.fingerprint(2, {"rustc": "1.95.0"}, {})
+        row = dict(fingerprint=fp, sha256="8" * 64, size=91, action="compiled")
+        original = dict(row, key="host", origin=dict(name="host", expires="2026-12-12T00:00:00Z"))
+        report = dict(programs=dict(host=row), environments=dict(worker=source),
+                      build_inputs={"host": dict(inputs={"rustc": "1.95.0"}, unknown=[], version=2)})
+        manifest = {"units": {"host": {"files": {}}}}
+        old = json.dumps([original, report])
+        inputs = {"environment": {"python": "3.13.1"}}
+        cli = dict(key="abc", name="cli", fingerprint=digest(inputs), origin={"name": "test-report"})
+        tests = dict(suites=dict(cli=dict(inputs=inputs, fingerprint=digest(inputs))))
+        new = dict(snapshot=source, fingerprint="c" * 64)
+        for attempt in range(2):
+            host = execution.migrate(original, report, plan, manifest)
+            self.assertEqual(host["origin"], original["origin"])
+            self.assertEqual(host["fingerprint"], fp)
+            trial = execution.migrate(cli, tests, plan, manifest)
+            self.assertEqual([k for k, r in dict(host=host, cli=trial, rust=new).items() if not r],
+                             [] if attempt else ["cli"])
+            self.assertEqual(json.dumps([original, report]), old)
+            tests = dict(tests, environments={"worker": source})
+        bad = dict(original, fingerprint="a" * 64)
+        with self.assertRaisesRegex(ValueError, "清单"):
+            execution.migrate(bad, report, plan, manifest)
+        self.assertIsNone(execution.migrate(original, dict(report, environments={}), plan, manifest))
+
+    def test_untrusted_artifacts_stop_before_restore(self):
+        from test_flow import batch
+        plan = batch(1)["plans"][0]
+        worker = plan["worker"]
+        source = dict(worker=worker, repository=worker["repository"], platform=plan["platform"],
+                      source=plan["source"], pipeline="standard", plan="9" * 64)
+        for bad in (dict(source, pipeline="mbx"), dict(source, worker=dict(worker, path="untrusted")),
+                    dict(source, repository=source["repository"] + "-mbx")):
+            with self.assertRaisesRegex(ValueError, "流水线"):
+                execution.verify_locations(None, [{"origin": bad}], self.now, plan=plan)
+        author = "test-cargo-cm-test-author"
+        row = {"restored": None, "fingerprint": {"unknown": []}, "sha256": "b" * 64}
+        test = dict(row, nextest={"unit": {"helper": {"sha256": "a" * 64}}})
+        with self.assertRaisesRegex(ValueError, "辅助程序"):
+            bundles.partition({"programs": {author: test, "aux-cargo-cm": row}})
+        with self.assertRaisesRegex(ValueError, "同源"):
+            bundles.partition({"programs": {author: test}})
+
     def setUp(self):
         self.now = datetime(2026, 12, 1, tzinfo=timezone.utc)
         self.keys = {
@@ -103,6 +171,22 @@ class Execution(unittest.TestCase):
             self.assertEqual({key for key in initial if initial[key] != newer[key]}, affected)
         changed = execution.requests(dict(item, scripts=dict(item["scripts"], budget="edited")), programs)
         self.assertEqual({key for key in initial if initial[key] != changed[key]}, {"budget"})
+
+    def test_python_changes_only_consumers(self):
+        source, target = snapshot(), snapshot(image="20261213.340.1")
+        target["tools"]["python"]["value"] = "3.14.0"
+        target["tools"]["browser"] = {"value": "99"}
+        target["tools"]["msvc"]["value"] = None
+        plan = dict(environment=source["identity"], dispatch=dict(sha="a" * 40),
+                    platform="windows-x64", pipeline="standard")
+        hits = {name: {"snapshot": source} for name in ("cli", "rust")}
+        rows = execution.recheck(dict(plan=plan), hits, {"worker": target})
+        self.assertEqual(rows["rust"]["missing"], [])
+        self.assertEqual(rows["cli"]["missing"], ["python"])
+        hits["rust"]["consumed"] = ["ImageVersion"]
+        self.assertEqual(execution.recheck(dict(plan=plan), hits, {"worker": target})["rust"]["missing"],
+                         ["input.ImageVersion"])
+        self.assertEqual(execution.recheck(dict(plan=plan), hits, {}), {})
 
 
 if __name__ == "__main__":

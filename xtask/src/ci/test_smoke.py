@@ -41,6 +41,19 @@ def exercise(tests):
         return driver["inputs"](case, ctx, tests, True)
 
     assert "author" not in current("cli")["code"]
+    original = current("cli")
+    effective = driver["execution_inputs"]
+    observed = dict(original, environment=dict(original["environment"], ImageVersion="new", release="new"))
+    assert effective(original, "cli") == effective(observed, "cli")
+    observed["environment"]["python"] = "3.14"
+    assert effective(original, "cli") != effective(observed, "cli")
+    assert effective(original, "rust") == effective(observed, "rust")
+    ran_python = []
+    start = time.time()
+    history = [dict(suites={"cli": dict(status="passed", fingerprint=driver["digest"](original))},
+                    created=start - 1, expires=start + 99, origin={"run": 99})]
+    result = driver["execute"](["cli"], lambda case: observed, history, set(), ran_python.append)
+    assert ran_python == ["cli"] and result["cli"]["starts"] == 1
     ctx["target"] = driver["AUTHOR_TARGET"]
     with patch.dict(driver["inputs"].__globals__, author_inputs=lambda: "sdk-v1"):
         first_cli = current("cli")

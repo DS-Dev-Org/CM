@@ -24,6 +24,8 @@ pub(super) struct Index {
     pub plan: Value,
     pub programs: Programs,
     pub required: Vec<String>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub environment: Value,
 }
 
 impl Index {
@@ -48,6 +50,7 @@ impl Index {
             plan,
             programs: Programs::new(),
             required: vec![],
+            environment: Value::Null,
         }))
     }
 
@@ -170,6 +173,19 @@ pub(super) fn verified(
         return Ok(available);
     }
     let catalog: Value = serde_json::from_slice(&fs::read(staging.join("sources.json"))?)?;
+    let decisions = if split && report["environments"]["worker"].is_object() {
+        let rows = crate::ci::environment::restore(
+            root,
+            staging,
+            plan,
+            units,
+            &report["environments"]["worker"],
+        )?;
+        report["environment_checks"] = rows.clone();
+        Some(rows)
+    } else {
+        None
+    };
     for origin in catalog["sources"].as_array().ok_or("缺少测试产物索引")? {
         let id = origin["run"]
             .as_u64()
@@ -252,16 +268,22 @@ pub(super) fn verified(
                 }
                 report["test_misses"][&key] = json!("legacy: missing nextest metadata");
             }
-            if program.fingerprint != *fp {
-                report["input_changes"][&key][id.to_string()] =
-                    json!(fp.differences(&program.fingerprint));
-                continue;
-            }
             let source = dir.join(format!("{key}.bin"));
             if !source.symlink_metadata()?.is_file()
+                || source.metadata()?.len() != program.size
                 || crate::ci::fingerprint::hash_file(&source)? != program.sha256
             {
                 return Err(format!("恢复文件校验失败 {key}").into());
+            }
+            if program.fingerprint != *fp {
+                report["input_changes"][&key][id.to_string()] =
+                    json!(fp.differences(&program.fingerprint));
+            }
+            if !decisions.as_ref().map_or_else(
+                || program.fingerprint == *fp,
+                |rows| rows[&key]["allowed"] == true && rows[&key]["artifact"] == artifact,
+            ) {
+                continue;
             }
             let target = program.path(root)?;
             let parent = target.parent().ok_or("程序目录无效")?;
@@ -324,6 +346,7 @@ mod tests {
             plan: json!({"source":{"sha":"b".repeat(40)},"worker":{"branch":"ci-test"},"platform":"windows-x64","pipeline":"standard"}),
             programs: Programs::new(),
             required: vec![],
+            environment: Value::Null,
         };
         index.stage(root, &program).unwrap();
         program.restored = Some(json!({"run":122}));

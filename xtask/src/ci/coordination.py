@@ -78,7 +78,7 @@ class Ledger:
             )
         )
 
-    def reserve(self, plan, policy, missing, now, *, extend=False):
+    def reserve(self, plan, policy, missing, now, *, extend=False, together=False):
         """所有者持有短期互斥。传入再次核对索引后仍缺失的单元。"""
         cid = consumer(plan)
         if cid in self.consumers:
@@ -91,10 +91,12 @@ class Ledger:
         needed = defaultdict(dict)
         for key, fp in sorted(missing.items()):
             slot = identity(plan, policy, key, fp)
+            if together:
+                slot = digest(["whole-platform", missing, slot])
             token = self.active.get(slot)
             if token is None:
                 # Host 与工作区使用不同的目标目录，按运行分别获得生产资格。
-                lane = "host" if key == "host" else "tests"
+                lane = "whole" if together else ("host" if key == "host" else "tests")
                 needed[lane][key] = slot
             else:
                 p = self.producers[token]
@@ -110,6 +112,46 @@ class Ledger:
             p = self.create(plan, group, {k: missing[k] for k in group}, {cid: now}, now, 1)
             c["requests"][p["request"]] = list(group)
         return c["requests"]
+
+    def regroup(self, task, records, conflict, now):
+        plan, policy = task["plan"], task["policy"]
+        cid = consumer(plan)
+        sub = self.consumers[cid]
+        history = sub.setdefault("environment_conflicts", [])
+        marker = digest([conflict, {k: r["origin"] for k, r in records.items()}])
+        if any(row["marker"] == marker for row in history):
+            return []  # 同一冲突通知在恢复或续等时只读原请求。
+        require(sub["active"] and sub["scope"] == policy["scope"] and policy["read"]
+                and records.keys() == task["units"].keys() and conflict["gaps"]
+                and conflict["gaps"].keys() <= records.keys(), "无效的环境补编范围")
+        require(len(history) < 2, "该平台整批生产后仍冲突 " + str(conflict["gaps"]))
+        owned = dict(sub["available"])
+        for token, keys in sub["requests"].items():
+            producer = self.producers[token]
+            if keys:
+                require(producer["phase"] == "published", "分散生产尚未全部成功")
+                owned.update({r["key"]: r for r in producer["records"] if r["key"] in keys})
+        require(owned.keys() == records.keys() and all(
+            all(records[k][f] == owned[k][f] for f in ("fingerprint", "origin", "sha256", "compilation"))
+            and records[k]["compilation"] == task["units"][k] for k in records), "冲突来源与登记不符")
+        whole = bool(history)
+        keys = set(records if whole else conflict["gaps"])
+        pair = {"test-cargo-cm-test-author", "aux-cargo-cm"}
+        if keys & pair:
+            keys |= pair
+        sub["available"] = {k: v for k, v in records.items() if k not in keys}
+        for token in sub["requests"]:
+            sub["requests"][token] = []
+        for field in ("choice", "execution", "recheck"):
+            sub.pop(field, None)
+        self.reserve(plan, policy, {k: task["units"][k] for k in keys}, now, extend=True, together=whole)
+        requests = [k for k, names in sub["requests"].items() if names]
+        require(requests and (not whole or len(requests) == 1), "整批生产者不唯一")
+        entry = dict(marker=marker, conflict=conflict, requests=requests, whole=whole, at=now)
+        history.append(entry)
+        self.data["audit"].append(dict(operation="environment", consumer=cid, **entry))
+        self.data["revision"] += 1
+        return requests
 
     def create(self, plan, units, fingerprints, subscribers, now, generation):
         require(not set(units.values()).intersection(self.active), "已有有效生产者")

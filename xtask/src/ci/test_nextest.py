@@ -83,6 +83,13 @@ class Evidence(unittest.TestCase):
             self.assertNotEqual(first, key(**field))
         with patch.dict(os.environ, ImageVersion="new"):
             self.assertNotEqual(first, key())
+        raw = nextest.execution(TOOL, "probe", "windows-x64", "ci", [], data, selected)
+        changed = dict(raw, environment=dict(raw["environment"], ImageVersion="new", python="3.14.0"))
+        self.assertEqual(nextest.execution_inputs(raw, "rust"), nextest.execution_inputs(changed, "rust"))
+        self.assertNotEqual(nextest.execution_inputs(raw, "rust", ["ImageVersion"]),
+                            nextest.execution_inputs(changed, "rust", ["ImageVersion"]))
+        self.assertNotEqual(nextest.execution_inputs(raw, "rust"),
+                            nextest.execution_inputs(dict(changed, retries=1), "rust"))
         row = dict(exit=1, fingerprint=first)
         origin = nextest.evidence(row)
         with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="999999"):

@@ -7,7 +7,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from proof import date, verify_results
+from proof import date, verify_results, failed_environment
 import flow
 import queries
 from coordination import PROBES
@@ -216,6 +216,9 @@ def collect(api, entry, actor, batch=None):
             annotations = []
         messages = [r["message"] for r in annotations if r.get("annotation_level") == "failure"]
         attempt["infrastructure"] = infrastructure(run["conclusion"], "\n".join(messages))
+        if (plan.get("role") == "accept" and run["conclusion"] == "failure"
+                and not attempt["infrastructure"] and batch and batch.get("selected")):
+            entry["environment_conflict"] = failed_environment(api, plan, run, batch["selected"])
         if plan.get("schema")!=3 and run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
             entry["attempts"].append(enqueue(api, plan))
             return
@@ -298,6 +301,7 @@ def verify_quick_jobs(api, run):
 def final_summary(state, result):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         print(f"## CM Acceptance · {result}", file=output)
+        flow.environment_audit.emit(state.get("flow", {}), output)
         if "cost" in state:
             total = state["cost"]["totals"]
             print(f"实际任务 {state['cost']['runs']}，runner 占用 {total.get('runner', 0):.1f} s，"
@@ -333,7 +337,7 @@ def final_summary(state, result):
                     print(f"  * 排队 {times['queue']:.1f} s · 作业 {times['job']:.1f} s · 总计 {times['total']:.1f} s", file=output)
             for change in state.get("flow", {}).get("fallback", []):
                 if change["platform"] == plan["platform"]:
-                    print(f"* 重新准备 · {change['reason']} · 工件 {change['ids']}", file=output)
+                    print(f"* 重新准备 · {change['reason']} · 工件 {change.get('ids', [])}", file=output)
             for name, record in sorted(entry.get("programs", {}).items()):
                 origin = record["origin"]
                 number, attempt = origin["run"], origin["attempt"]
@@ -443,7 +447,8 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
     if run.get("created_at"):
         state["elapsed"] = max(0, time.time() - date(run["created_at"]).timestamp())
     producers=list(state.get("flow",{}).get("productions",{}).values())
-    state["cost"] = summarize([dict(state,results=producers+state["results"])])
+    previous_accepts=state.get("flow",{}).get("previous_accepts",[])
+    state["cost"] = summarize([dict(state,results=producers+previous_accepts+state["results"])])
     save(state)
     return state
 
@@ -476,6 +481,7 @@ def manual(data):
         raise
     flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as output:
+        flow.environment_audit.emit(work, output)
         for entry in state["results"]:
             print(f"### {entry['plan']['platform']} · {entry['plan']['reuse']} · {outcome(entry)}",file=output)
             for row in entry["attempts"]:

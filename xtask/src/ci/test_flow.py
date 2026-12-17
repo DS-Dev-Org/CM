@@ -19,6 +19,12 @@ import monitor
 import queries
 import reservation
 from review import digest
+from test_environment import snapshot, historical, policy, latest
+import compatibility
+import environment_check
+import environment_audit
+import bundles
+import witness
 
 
 def batch(number):
@@ -64,6 +70,240 @@ def batch(number):
 
 
 class Flow(unittest.TestCase):
+    def test_json_and_summary_use_one_count_for_shared_attempts(self):
+        import html
+        plan = batch(1)["plans"][0]
+        where = dict(repository=plan["worker"]["repository"], run=90, attempt=1, id=55)
+        job = dict(plan=plan, attempts=[dict(id=90, attempt=1, seconds={"job": 5})],
+                   report=dict(compile_counts={"host": 1}, rust_tests=[dict(starts=1)],
+                               suites={"cli": dict(starts=1)}, environments={"worker": snapshot()}))
+        accept = dict(plan=plan, attempts=[], choice=dict(hits={"cli": dict(
+            origin=dict(where, run=70), fingerprint="8" * 64)}),
+            execution_checks=dict(cli=dict(status="compatible", changes={"python": {"from": "3.12"}},
+                                           rules={"python": {"id": "demo"}})))
+        work = dict(productions={"a": job, "b": deepcopy(job)}, results=[accept], fallback=[],
+                    environment_policy=compatibility.trusted(plan["dispatch"]["sha"])[1])
+        report = work["environment_report"] = environment_audit.document(work)
+        out = io.StringIO()
+        environment_audit.emit(work, out)
+        lines = [json.loads(html.unescape(line)) for line in out.getvalue().splitlines() if line.startswith("{")]
+        for key in ("runs", "decisions"):
+            self.assertEqual([x[key] for x in lines if key in x], report[key])
+        self.assertEqual(report["totals"], dict(runs=1, compiled=1, starts=2, inherited=1, whole=0))
+        self.assertIn({"totals": report["totals"]}, lines)
+
+    def windows_history(self, number, mode="retest"):
+        # 沿用历史工件分组和运行号。旧报告未采集的工具在本回放中明确使用受控样本。
+        sample, rows = historical()
+        item = batch(number)
+        plan = item["plans"][0]
+        plan.update(platform="windows-x64", reuse=mode, environment=snapshot()["identity"])
+        plan["worker"].update(repository=sample["repository"], sha=sample["worker"])
+        item["manifest"]["units"] = {k: {"files": {}, "unknown": []} for k in rows}
+        ids = flow.expected(plan, item["manifest"])
+        scope = flow.access(plan, item["candidate"], [plan["worker"]])["scope"]
+        versions = {p["run"]: p["image"] for p in sample["producers"]}
+        for k, r in rows.items():
+            origin = r["origin"]
+            rid = origin["run"]
+            origin.update(repository=sample["repository"], platform="windows-x64", pipeline="standard",
+                          name=next(f["bundle"] for p in sample["producers"] for f in p["files"] if k in f["units"]),
+                          worker=plan["worker"], plan=digest(rid), source=dict(plan["source"], sha=sample["source"]),
+                          expires=(self.now + timedelta(days=4)).isoformat())
+            measured = snapshot(image=versions[rid])
+            fields = {"env/ImageVersion": r["image"]}
+            r.update(scope=scope, compilation=ids[k], shareable=True, snapshot=measured, effective=digest({}),
+                     fingerprint=witness.fingerprint(2, fields, {}), sha256=digest(k), size=51)
+            self.ledger["producers"].setdefault(str(rid), dict(
+                phase="published", subscribers={}, records=[]))["records"].append(r)
+        return item
+
+    def test_auto_no_worker_then_one_suite_and_local_recheck(self):
+        item = self.windows_history(1, "auto")
+        rules = dict(policy(), exceptions=[])
+        meta = compatibility.metadata(rules, item["dispatch"]["sha"])
+        def collect(api, entry, actor, context):
+            self.collect(api, entry, actor, context)
+            measured = snapshot(image="20261213.340.1")
+            if self.jobs[-1]["source"]["pr"] == 3:
+                measured["tools"]["python"]["value"] = "3.14"
+            entry["report"] = dict(environments=dict(worker=measured))
+            for k, row in entry["proofs"].items():
+                row["snapshot"] = measured
+                if k == "rust":
+                    row["fixture"] = dict(worker=entry["plan"]["worker"], expires=row["expires"], id=53,
+                                          run=row["origin"]["run"], attempt=1, digest="sha256:" + "3"*64)
+        def another(number):
+            newer = deepcopy(item)
+            original = batch(number)
+            newer.update(dispatch=original["dispatch"], candidate=original["candidate"])
+            newer["plans"][0].update(dispatch=newer["dispatch"], source=newer["candidate"]["source"])
+            newer["manifest"]["sha"] = original["manifest"]["sha"]
+            return newer
+        with patch.object(flow, "exchange", side_effect=self.exchange), \
+             patch.object(compatibility, "trusted", return_value=(rules, meta)), \
+             patch.object(flow.execution, "sources", return_value={"rust": "r", "cli": "c", "tools": "t"}):
+            initial = flow.reserve(None, item)
+            self.assertTrue(flow.advance(None, item, initial, 7, self.enqueue, collect))
+            second = another(2)
+            reuse = flow.reserve(None, second)
+            self.assertTrue(flow.advance(None, second, reuse, 7, self.enqueue, collect))
+            self.assertEqual(len(self.jobs), 1)
+            self.assertEqual(reuse["results"][0]["attempts"], [])
+            keys = initial["results"][0]["choice"]["keys"]
+            del self.ledger["executions"][keys["cli"]]
+            third = another(3)
+            partial = flow.reserve(None, third)
+            self.assertFalse(flow.advance(None, third, partial, 7, self.enqueue, collect))
+            self.assertEqual(self.jobs[-1]["suites"], ["cli"])
+            self.assertTrue(flow.advance(None, third, partial, 7, self.enqueue, collect))
+            self.assertEqual(self.jobs[-1]["suites"], ["tools"])
+            self.assertEqual([p["role"] for p in self.jobs], ["accept"] * 3)
+            self.assertEqual(partial["results"][0]["choice"]["hits"]["rust"]["origin"]["run"], 1)
+            self.assertEqual(set(partial["results"][0]["proofs"]), {"tools"})
+
+    def test_revoke_after_selection_reexecutes_only_stale_suite(self):
+        base = self.windows_history(1, "auto")
+        rules = policy()
+        revoked = policy()
+        revoked["exceptions"][0]["status"] = "revoked"
+        first_rule = rules["exceptions"][0]
+        meta = compatibility.metadata(rules, base["dispatch"]["sha"])
+        with patch.object(flow, "exchange", side_effect=self.exchange), \
+             patch.object(compatibility, "trusted", return_value=(rules, meta)):
+            initial = flow.reserve(None, base)
+            self.assertTrue(flow.advance(None, base, initial, 7, self.enqueue, self.collect))
+            keys = initial["results"][0]["choice"]["keys"]
+            old = self.ledger["executions"][keys["cli"]][0]
+            old["references"] = [dict(id=first_rule["id"], digest=digest(first_rule),
+                                      platform="windows-x64", path=["compile/host", "execution/cli"])]
+            before = deepcopy(old)
+            newer = deepcopy(base)
+            newer["dispatch"]["run_id"] = 4
+            newer["plans"][0]["dispatch"] = newer["dispatch"]
+            work = flow.reserve(latest(revoked), newer)
+            self.assertTrue(flow.advance(latest(revoked), newer, work, 7, self.enqueue, self.collect))
+            self.assertEqual(work["revoked"][0]["stage"], "select")
+            self.assertEqual(self.jobs[-1]["suites"], ["cli"])
+            self.assertTrue(self.jobs[-1]["carry"])
+            self.assertEqual(self.ledger["executions"][keys["cli"]][1], before)
+            self.assertFalse(work["results"][0]["references"])
+            self.assertFalse(work["fallback"] or self.ledger["retries"])
+
+    def test_conflict_recovery_uses_one_whole_platform_producer(self):
+        item = self.windows_history(1)
+        original = self.ledger["producers"]["49983564532"]["records"][0]
+        original["snapshot"]["tools"]["windows_sdk"]["value"] = "10.0.28000.0"
+        rules = dict(policy(), exceptions=[])
+        meta = compatibility.metadata(rules, item["dispatch"]["sha"])
+        def collect(api, entry, actor, context):
+            self.collect(api, entry, actor, context)
+            for r in entry["productions"]:
+                r["snapshot"] = deepcopy(original["snapshot"])
+                group = bundles.group(r["key"])
+                r["origin"].update(platform="windows-x64", pipeline="standard", name=group,
+                                   id=int(digest([group, r["origin"]["run"]])[:10], 16))
+            if entry["plan"]["role"] == "accept":
+                entry.update(verified=False, environment_conflict=snapshot())
+        with patch.object(flow, "exchange", side_effect=self.exchange), \
+             patch.object(compatibility, "trusted", return_value=(rules, meta)):
+            a = flow.reserve(None, item)
+            self.assertFalse(flow.advance(None, item, a, 7, self.enqueue, collect))
+            self.assertFalse(flow.advance(None, item, a, 7, self.enqueue, collect))
+            self.assertEqual(list(self.jobs[0]["units"]), [original["key"]])
+            self.assertEqual([row["whole"] for row in a["fallback"]], [False, True])
+            token, = a["fallback"][-1]["requests"]
+            self.assertEqual(len(self.ledger["producers"][token]["units"]), 26)
+            # 第二批独立订阅者请求相同整批输入，必须沿用已登记的生产。
+            from coordination import Ledger, consumer
+            db = Ledger(self.ledger)
+            task = deepcopy(a["tasks"][0])
+            task["plan"]["dispatch"]["run_id"] = 23
+            before = set(db.producers)
+            requests = db.reserve(task["plan"], task["policy"], task["units"], 100, together=True)
+            self.assertEqual(set(requests), {token})
+            self.assertEqual(before, set(db.producers))
+            db.validate()
+            self.ledger = db.data
+            # 保存意图再续等。不会派发另一个整批生产者。
+            self.assertFalse(flow.advance(None, item, a, 7, self.enqueue, lambda *_: None))
+            again = json.loads(json.dumps(a))
+            self.assertEqual(again["pending"]["consumers"][consumer(item["plans"][0])]
+                             ["environment_conflicts"][-1]["requests"], [token])
+            with self.assertRaisesRegex(ValueError, "整批生产后仍冲突"):
+                flow.advance(None, item, again, 7, self.enqueue, collect)
+            self.assertEqual([j["role"] for j in self.jobs], ["produce", "produce", "accept"])
+            self.assertEqual(len(self.jobs[1]["units"]), 26)
+            self.assertEqual(len(self.ledger["retries"]), 0)
+            self.assertEqual(self.ledger["producers"][token]["phase"], "published")
+
+    def test_no_environment_budget_for_other_failures(self):
+        rules = dict(policy(), exceptions=[])
+        for fault in ("compile", "test", "digest", "runner", "date"):
+            self.jobs, self.ledger = [], empty()
+            a = self.windows_history(1)
+            meta = compatibility.metadata(rules, a["dispatch"]["sha"])
+            if fault == "compile":
+                del self.ledger["producers"]["49984318553"]
+            def collect(api, entry, actor, context):
+                if fault == "date":
+                    return self.collect(api, entry, actor, context)
+                entry["verified"] = False
+                entry["attempts"][-1].update(conclusion="failure",
+                    infrastructure="runner" if fault == "runner" else None)
+                entry["error"] = fault
+            with self.subTest(fault=fault), patch.object(flow, "exchange", side_effect=self.exchange), \
+                 patch.object(compatibility, "trusted", return_value=(rules, meta)):
+                work = flow.reserve(None, a)
+                done = flow.advance(None, a, work, 7, self.enqueue, collect)
+                if fault == "runner":
+                    self.assertFalse(done)
+                    done = flow.advance(None, a, work, 7, self.enqueue, collect)
+                self.assertTrue(done)
+                self.assertEqual(work["results"][0]["verified"], fault == "date")
+                self.assertEqual(work["fallback"], [])
+                self.assertFalse(any(x["operation"] == "environment" for x in self.ledger["audit"]))
+                self.assertEqual(len(self.ledger["retries"]), int(fault == "runner"))
+                self.assertEqual(len(self.jobs), 2 if fault == "runner" else 1)
+
+    def test_retest_25_plus_one_on_third_image(self):
+        item = self.windows_history(1)
+        measure = snapshot(image="20261216.100.1")
+        rules = dict(policy(), exceptions=[])
+        meta = compatibility.metadata(rules, item["dispatch"]["sha"])
+        def collect(api, entry, actor, context):
+            plan = entry["plan"]
+            self.assertEqual(plan["role"], "accept")
+            self.assertFalse(plan["cache"]["write"])
+            wanted, packets = {}, {}
+            for key, row in context["selected"].items():
+                old = dict(version=2, unit=key, dir=key, files={}, unknown=[], digest=row["fingerprint"],
+                           inputs={"env/ImageVersion": row["image"]})
+                packet = packets.setdefault(str(row["origin"]["id"]), dict(environment=row["snapshot"], programs={}))
+                packet["programs"][key] = dict(fingerprint=old)
+                fields = {"env/ImageVersion": digest("third")}
+                wanted[key] = dict(old, inputs=fields, digest=witness.fingerprint(2, fields, {}))
+            checks = environment_check.restore(plan, measure, wanted, packets, rules)
+            self.assertEqual(sum(r["allowed"] for r in checks.values()), 26)
+            report = dict(environment_checks=checks, environments={"worker": measure})
+            compatibility.confirm(plan, report, context["selected"])
+            self.collect(api, entry, actor, context)
+            entry["report"] = dict(report, compiler_runs=[], compile_counts={k: 0 for k in checks})
+            for p in entry["proofs"].values():
+                p.update(snapshot=measure)
+        with patch.object(flow, "exchange", side_effect=self.exchange), \
+             patch.object(compatibility, "trusted", return_value=(rules, meta)):
+            replay = flow.reserve(None, item)
+            self.assertTrue(flow.advance(None, item, replay, 7, self.enqueue, collect))
+        self.assertEqual([j["role"] for j in self.jobs], ["accept"])
+        actual, = replay["results"]
+        self.assertEqual({r["run"] for r in actual["wire"]["origins"]}, {49984318553, 49984314660, 49983564532})
+        self.assertEqual(actual["choice"]["hits"], {})
+        self.assertEqual(set(actual["proofs"]), {"cli", "rust"})
+        self.assertEqual(actual["proofs"]["rust"]["snapshot"], measure)
+        self.assertEqual(sum(actual["report"]["compile_counts"].values()), 0)
+        self.assertFalse(replay["fallback"])
+
     def setUp(self):
         scripts = patch.object(flow.execution, "sources", return_value={"rust": "1" * 64, "cli": "2" * 64})
         scripts.start()

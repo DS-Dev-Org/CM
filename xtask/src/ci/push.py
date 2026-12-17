@@ -200,7 +200,8 @@ def advance(api, batch, state, now):
         platform = row["plan"]["platform"]
         if "verified" not in row or platform in deliveries:
             continue
-        if not row["verified"]:
+        if not row["verified"] or flow.lineage.evaluate(
+                api, work, {platform: flow.lineage.summary(row)}, "delivery"):
             deliveries[platform] = dict(verified=False)
             continue
         plan = packet(row, now, api)
@@ -288,8 +289,15 @@ def main(batch):
     if state["pending"]:
         return
     flow.withdraw(monitor.api, ACTOR, control, control)
+    if not flow.lineage.finalize(monitor.api, state["flow"]):
+        for entry in state["flow"]["results"]:
+            if not entry["verified"]:
+                state["deliveries"][entry["plan"]["platform"]]["verified"] = False
+        state["flow"]["environment_report"] = flow.environment_audit.document(state["flow"])
+        save(state)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
         print("### CM main · " + control["sha"], file=out)
+        flow.environment_audit.emit(state["flow"], out)
         for item in state["flow"]["results"]:
             name = item["plan"]["platform"]
             shipment = state["deliveries"][name]

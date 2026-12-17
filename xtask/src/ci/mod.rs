@@ -14,6 +14,7 @@ mod batch;
 mod benchmark;
 mod build;
 mod cache;
+mod environment;
 mod fingerprint;
 mod manual;
 mod plan;

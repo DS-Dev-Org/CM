@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from catalog import CM, timepoint
 from coordination import Ledger, empty, consumer, RETRY
 import execution
+import compatibility
 import queries
 from proof import decode, exact
 from review import digest, require
@@ -133,6 +134,7 @@ def operation(db, msg, now):
                             and rec["scope"] == policy["scope"]
                             and desired.get(key) == rec["compilation"]
                             and timepoint(rec["origin"]["expires"]).timestamp() > now
+                            and compatibility.eligible(task, rec)
                         ):
                             available[key] = rec
             # 配套程序的来源必须相同，缺一个就重新生产一对。
@@ -221,12 +223,28 @@ def operation(db, msg, now):
             sub = db.consumers[consumer(plan)]
             require(sub["active"] and sub["caller"] == msg["caller"] == plan["dispatch"], "过期处理批次不符")
             missing = {}
+            gaps = set(update.get("units", []))
+            pair = {"test-cargo-cm-test-author", "aux-cargo-cm"}
+            if gaps & pair:
+                gaps |= pair
             for key, row in list(sub["available"].items()):
-                if row["origin"]["id"] in update["ids"]:
+                if key in gaps or row["origin"]["id"] in update["ids"]:
                     del sub["available"][key]
                     missing[key] = task["units"][key]
             requests = db.reserve(plan, task["policy"], missing, now, extend=True)
             for token in requests:
+                p = db.producers[token]
+                if p["phase"] == "reserved":
+                    db.requesting(token, p["generation"], now)
+                    p.update(owner=msg["ticket"], scope=task["policy"]["scope"], candidate=task["candidate"])
+            continue
+        if command == "environment":
+            task = update["task"]
+            plan = task["plan"]
+            require(msg["caller"] == plan["dispatch"], "冲突批次不符")
+            conflict = compatibility.conflict(plan, update["records"], update.get("actual"))
+            require(conflict and conflict == update["conflict"], "未经证实的环境冲突")
+            for token in db.regroup(task, update["records"], conflict, now):
                 p = db.producers[token]
                 if p["phase"] == "reserved":
                     db.requesting(token, p["generation"], now)
@@ -239,10 +257,15 @@ def operation(db, msg, now):
                 "执行记录不能跨批次失效",
             )
             choice = sub["choice"]
+            for name, row in update.get("migrated", {}).items():
+                if row:
+                    hit = choice["hits"][name]
+                    require(all(row[k] == v for k, v in hit.items()), "迁移篡改了原始数据")
+                    choice["hits"][name] = row
             extra = {
                 k: choice["keys"][k]
                 for k, hit in choice["hits"].items()
-                if hit["origin"]["id"] in update["ids"]
+                if k in update.get("units", []) or hit["origin"]["id"] in update["ids"]
                 or (hit.get("fixture") and hit["fixture"]["id"] in update["ids"])
             }
             for k in extra:
@@ -250,7 +273,7 @@ def operation(db, msg, now):
             choice["missing"] = sorted(set(choice["missing"]).union(extra))
             execution.begin(db.data, sub["execution"], extra, now)
             continue
-        if command in ("select", "conclude"):
+        if command in ("select", "conclude", "recheck"):
             sub = db.consumers[update["consumer"]]
             require(sub["active"] and sub["caller"] == msg["caller"], "已撤销的验收请求")
             request = update["request"]
@@ -271,6 +294,18 @@ def operation(db, msg, now):
                     "回传与选中范围不符",
                 )
                 execution.finish(db.data, request, update["proofs"])
+                if command == "recheck":
+                    choice = sub["choice"]
+                    extra = set(update["gaps"])
+                    require(extra and extra <= choice["hits"].keys() and not sub.get("recheck"),
+                            "验收环境反复变化，停止追加测试")
+                    choice["hits"].update(update["proofs"])
+                    for name in extra:
+                        del choice["hits"][name]
+                    choice["missing"] = sorted(extra)
+                    token = digest([request, "recheck", choice["missing"]])
+                    execution.begin(db.data, token, {k: choice["keys"][k] for k in extra}, now)
+                    sub.update(execution=token, recheck=token, execution_changes=update["changes"])
             continue
         token, generation = update["request"], update["generation"]
         p = db.producers[token]

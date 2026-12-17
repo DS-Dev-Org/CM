@@ -1,0 +1,232 @@
+"""作业内一次采集。只输出经过筛选的标量、文件摘要及探测来源。"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+FORMAT = 1
+VERSION = r"\d+(?:\.\d+){1,4}"
+ARCH = {"AMD64": "x86_64", "ARM64": "aarch64", "arm64": "aarch64", "x86_64": "x86_64",
+        "aarch64": "aarch64", "X64": "x86_64"}
+
+
+def command(*args):
+    try:
+        p = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=12, check=False, encoding="utf-8", errors="replace")
+        # MSVC 的版本与帮助命令在没有输入文件时也可能返回非零值。
+        if p.returncode and Path(args[0]).name.lower() not in ("cl.exe", "link.exe"):
+            return ""
+        return p.stdout.strip()[:1048576 if args[0] == "ldconfig" else 4096]
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def match(text, pattern=VERSION):
+    result = re.search(pattern, text)
+    return result.group(result.lastindex or 0) if result else None
+
+
+def value(observed, source, reason="unavailable"):
+    return {"value": observed or None, "via": source, "unknown": None if observed else reason}
+
+
+def file_digest(path):
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    except OSError:
+        return None
+
+
+def file_tool(path, source):
+    return value(file_digest(path), source, "file-unreadable")
+
+
+def windows_kits():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows Kits\Installed Roots",
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_32KEY) as handle:
+            return Path(winreg.QueryValueEx(handle, "KitsRoot10")[0])
+    except (ImportError, OSError):
+        return None
+
+
+def windows_sdk(arch, env, root):
+    """只查版本目录和实际选用的头文件与目标库，不遍历 SDK。"""
+    version = env.get("WindowsSDKVersion", "").strip("\\/")
+    if not root:
+        return value(None, "Windows Kits")
+    try:
+        choices = [version] if version else sorted(
+            (p.name for p in (root / "Include").iterdir() if re.fullmatch(VERSION, p.name)),
+            key=lambda s: tuple(map(int, s.split("."))), reverse=True)
+        for v in choices:
+            if re.fullmatch(VERSION, v) and (root / "Include" / v / "um/windows.h").is_file() and (
+                    root / "Lib" / v / "um" / arch / "kernel32.lib").is_file():
+                return value(v, "WindowsSDKVersion+files" if version else "Windows Kits+target library")
+    except OSError:
+        pass
+    return value(None, "Windows Kits", "missing-target-sdk")
+
+
+def windows(arch, env, run, which):
+    target = {"x86_64": "x64", "aarch64": "arm64"}[arch]
+    root = Path(env["WindowsSdkDir"]) if env.get("WindowsSdkDir") else windows_kits()
+    compiler = which("cl.exe")
+    if not compiler:
+        install = env.get("VCToolsInstallDir")
+        if not install:
+            where = Path(env.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
+                "Microsoft Visual Studio/Installer/vswhere.exe"
+            base = run(str(where), "-latest", "-products", "*", "-property", "installationPath")
+            if base:
+                vs = Path(base) / "VC"
+                try:
+                    tools = (vs / "Auxiliary/Build/Microsoft.VCToolsVersion.default.txt").read_text().strip()
+                    if re.fullmatch(VERSION, tools):
+                        install = vs / "Tools/MSVC" / tools
+                except OSError:
+                    pass
+        if install:
+            for host in (f"Host{target}", "Hostx64"):
+                cl = Path(install) / "bin" / host / target / "cl.exe"
+                if cl.is_file():
+                    compiler = str(cl)
+                    break
+    linker = str(Path(compiler).with_name("link.exe")) if compiler else which("link.exe")
+    desc = run(compiler, "/Bv") if compiler else ""
+    detected = match(desc.lower(), r"\b(x64|arm64|x86)\b")
+    result = {"msvc": value(match(desc) if detected == target else None, "cl /Bv", "compiler-target"),
+              "msvc_target": value(detected, "cl /Bv"),
+              "linker": value(match(run(linker, "/?")) if linker else None, "link /?"),
+              "windows_sdk": windows_sdk(target, env, root)}
+    for dll in ("vcruntime140.dll", "msvcp140.dll", "ucrtbase.dll"):
+        result[dll] = file_tool(Path(env.get("SystemRoot", r"C:\Windows")) / "System32" / dll, "System32")
+    return result
+
+
+def linux(run, which):
+    libs = run("ldconfig", "-p")
+    result = {"glibc": value(match(run("getconf", "GNU_LIBC_VERSION")), "getconf"),
+              "cc": value(match(run("cc", "-dumpfullversion")), "cc -dumpfullversion"),
+              "linker": value(match(run("ld", "--version")), "ld --version"),
+              "bwrap": file_tool(which("bwrap"), "PATH")}
+    for lib in ("libgcc_s.so.1", "libstdc++.so.6", "libz.so.1"):
+        path = match(libs, r"(?m)^\s*" + re.escape(lib) + r"\s+.*?=>\s+(/\S+)")
+        result[lib] = file_tool(path, "ldconfig+file")
+    return result
+
+
+def apple(target, env, run):
+    deployment = env.get("MACOSX_DEPLOYMENT_TARGET")
+    if not deployment:
+        deployment = match(run("rustc", "--print", "deployment-target", "--target", target),
+                           r"MACOSX_DEPLOYMENT_TARGET=(" + VERSION + ")")
+    selected = env.get("SDKROOT") or "macosx"
+    return {"xcode": value(match(run("xcodebuild", "-version"), r"Xcode (" + VERSION + ")"), "xcodebuild"),
+            "clang": value(match(run("xcrun", "clang", "--version"), r"clang version (" + VERSION + ")"), "xcrun"),
+            "linker": value(match(run("xcrun", "ld", "-v"), r"(?:ld-|ld64-)(" + VERSION + ")"), "xcrun"),
+            "apple_sdk": value(match(run("xcrun", "--sdk", selected, "--show-sdk-version")), "xcrun --sdk"),
+            "deployment": value(deployment if deployment and re.fullmatch(VERSION, deployment) else None,
+                                "MACOSX_DEPLOYMENT_TARGET" if env.get("MACOSX_DEPLOYMENT_TARGET") else "rustc")}
+
+
+def identity(name, pipeline, env, native):
+    host, target = env["host"], env["target"]
+    cross = target != host
+    series = name.split("-")[0]
+    return dict(platform=name, pipeline=pipeline, runner=env["runner"], system=series,
+                host=host, target=target, host_arch=host.split("-")[0], arch=target.split("-")[0],
+                build="cross" if cross else "native", execution="rosetta2" if cross else "native",
+                stage="native-smoke" if native else "worker",
+                container=None if native else (env["container"] or "").split("@")[0] or None)
+
+
+def dependencies(snapshot, phase, libraries=()):
+    """每个调用方只取得本阶段的依赖，缺少必要字段时保留未知。"""
+    system = snapshot["identity"]["system"]
+    keys = set(libraries)
+    if phase == "compile":
+        keys.update({"linux": ("cc", "linker", "glibc"),
+                     "windows": ("msvc", "msvc_target", "linker", "windows_sdk"),
+                     "macos": ("xcode", "clang", "linker", "apple_sdk", "deployment")}[system])
+    elif phase != "rust":
+        keys.add("python")
+        if phase == "extensions" and system == "linux":
+            keys.add("bwrap")
+    if system == "linux":
+        keys.add("glibc")
+    return {k: snapshot["tools"].get(k, {}).get("value") for k in sorted(keys)}
+
+
+def execution_inputs(record, phase, consumed=()):
+    """保留完整原始记录。仅在派生的执行输入中剔除未被测试读取的审计字段。"""
+    audit = {"ImageVersion", "ImageOS", "ImageRelease", "release", "container_digest"}
+    if phase == "rust":
+        audit.add("python")
+    ignored = audit - set(consumed)
+    return dict(record, environment={k: v for k, v in record["environment"].items() if k not in ignored})
+
+
+def differences(source, target, phase, libraries=()):
+    """固定条件必须相等。工具差异留给可信规则核对，两端未知也算缺项。"""
+    result = {}
+    for field in sorted(source["identity"].keys() | target["identity"].keys()):
+        a, b = (s["identity"].get(field) for s in (source, target))
+        if a != b or (field != "container" and not a):
+            result["identity." + field] = {"from": a, "to": b, "reason": "platform"}
+    left, right = (dependencies(s, phase, libraries) for s in (source, target))
+    for key in sorted(left.keys() | right.keys()):
+        a, b = left.get(key), right.get(key)
+        if not a or not b or a != b:
+            reason = "different" if a and b else "unknown"
+            result[key] = {"from": a, "to": b, "reason": reason}
+    return result
+
+
+def collect(name, pipeline, env, native=False, variables=None, run=command, which=shutil.which):
+    """env 为计划中的平台声明。只按白名单读取 runner 变量。"""
+    start = time.perf_counter_ns()
+    variables = os.environ if variables is None else variables
+    fixed = identity(name, pipeline, env, native)
+    arch = fixed["arch"]
+    system = fixed["system"]
+    observed = ARCH.get(platform.machine())
+    actual_os = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}.get(platform.system())
+    if observed != fixed["host_arch"] or actual_os != system:
+        raise ValueError("作业系统或宿主架构与计划不符")
+    if variables.get("RUNNER_ARCH") and ARCH.get(variables["RUNNER_ARCH"]) != observed:
+        raise ValueError("runner 架构与宿主不符")
+    audit = {k: v for k in ("ImageOS", "ImageVersion", "ImageRelease", "RUNNER_OS", "RUNNER_ARCH")
+             if (v := variables.get(k)) and re.fullmatch(r"[A-Za-z0-9._ -]{1,72}", v)}
+    audit["release"] = platform.release()[:96]
+    if fixed["container"]:
+        audit["container_digest"] = match(env["container"], r"sha256:[0-9a-f]{64}") or match(
+            variables.get("CM_CONTAINER_DIGEST", ""), r"^sha256:[0-9a-f]{64}$")
+    if system == "windows":
+        tools = windows(arch, variables, run, which)
+        fixed["series"] = platform.release()
+    elif system == "linux":
+        tools = linux(run, which)
+        release = platform.freedesktop_os_release()
+        fixed["series"] = release.get("ID", "") + "-" + release.get("VERSION_ID", "").split(".")[0]
+    else:
+        tools = apple(fixed["target"], variables, run)
+        fixed["series"] = match(run("sw_vers", "-productVersion"), r"^\d+")
+    tools["python"] = value(platform.python_version(), "python runtime")
+    return {"format": FORMAT, "identity": fixed, "tools": tools, "audit": audit,
+            "metrics": {"collections": 1, "elapsed_us": max(1, (time.perf_counter_ns() - start) // 1000)}}
+
+
+if __name__ == "__main__":
+    print(json.dumps(collect(*json.loads(sys.argv[1])), sort_keys=True))
