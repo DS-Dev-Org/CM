@@ -1,0 +1,19 @@
+{
+  "base": "6185cde2b698209ae7bfd2f89f81d996265af1e5",
+  "mode": "auto",
+  "purpose": "核对程序和执行输入完全相同时，六端仍有验收结论，快速检查照常运行。",
+  "platforms": [
+    "linux-x64",
+    "linux-arm64",
+    "windows-x64",
+    "windows-arm64",
+    "macos-arm64",
+    "macos-x64"
+  ],
+  "expected": {
+    "worker_runs": 0,
+    "compiled_programs": 0,
+    "executed_suites": 0,
+    "inherited_suites": 38
+  }
+}
