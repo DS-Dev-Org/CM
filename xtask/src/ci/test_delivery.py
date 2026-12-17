@@ -147,6 +147,27 @@ class Delivery(unittest.TestCase):
         )
         self.assertTrue(push.observed(current, dict(run, status="completed", display_title=title)))
 
+    def test_fresh_evidence_is_checked_at_delivery_after_collection(self):
+        state = dict(flow=dict(results=[self.entry], pending={}), deliveries={})
+        batch = dict(plans=[self.entry["plan"]])
+        observed = self.now - timedelta(seconds=1)
+
+        def collect(*args):
+            nonlocal observed
+            observed = self.now
+            return True
+
+        with self.assertRaisesRegex(ValueError, "验收记录"):
+            push.packet(self.entry, observed, None)
+        with patch.object(push.flow, "advance", side_effect=collect), patch.object(
+            push.flow, "start", return_value=dict(id=1, attempt=1)
+        ) as start, patch.object(push, "save"):
+            self.assertFalse(push.advance(None, batch, state, lambda: observed))
+            start.assert_called_once()
+        self.assertEqual(self.check.call_args.args[2], self.now)
+        with self.assertRaisesRegex(ValueError, "验收记录"):
+            push.packet(self.entry, self.now + timedelta(days=1), None)
+
     def test_all_deliveries_are_submitted_before_observation_even_after_response_loss(self):
         plans = [
             dict(self.make(), platform=t)
@@ -174,13 +195,13 @@ class Delivery(unittest.TestCase):
         ) as lookup, patch.object(
             push, "observed", return_value=True
         ) as seen:
-            self.assertFalse(push.advance(poll, batch, state, self.now))
+            self.assertFalse(push.advance(poll, batch, state, lambda: self.now))
             seen.assert_not_called()
             lookup.assert_not_called()
             self.assertEqual(calls, [p["platform"] for p in plans])
-            self.assertFalse(push.advance(poll, batch, state, self.now))
+            self.assertFalse(push.advance(poll, batch, state, lambda: self.now))
             self.assertEqual(seen.call_count, 3)
-            self.assertFalse(push.advance(poll, batch, state, self.now))
+            self.assertFalse(push.advance(poll, batch, state, lambda: self.now))
             self.assertEqual(seen.call_count, 7)
             self.assertEqual(len(calls), 4)
             self.assertEqual([v["id"] for v in state["deliveries"].values()], [1, 2, 3, 4])

@@ -190,7 +190,7 @@ def observed(current, run):
     return False
 
 
-def advance(api, batch, state, now):
+def advance(api, batch, state, clock):
     work = state["flow"]
     ready = flow.advance(api, batch, work, ACTOR, monitor.enqueue, monitor.collect)
     deliveries = state["deliveries"]
@@ -204,6 +204,8 @@ def advance(api, batch, state, now):
                 api, work, {platform: flow.lineage.summary(row)}, "delivery"):
             deliveries[platform] = dict(verified=False)
             continue
+        # 收集六端结果期间可能刚生成报告。每个平台在核验交付时独立取时。
+        now = clock()
         plan = packet(row, now, api)
         previous = existing(api, work, plan, now)
         if previous is not None:
@@ -236,7 +238,7 @@ def advance(api, batch, state, now):
             continue
         if run["status"] == "completed":
             if run["conclusion"] == "success":
-                current["package"] = verify_package(api, current["plan"], run, datetime.now(timezone.utc))
+                current["package"] = verify_package(api, current["plan"], run, clock())
                 current["verified"] = True
                 flow.update(
                     api, batch, work, "deliver", [dict(consumer=flow.consumer(row["plan"]), entry=current)]
@@ -278,7 +280,7 @@ def main(batch):
         save(state)
     try:
         while True:
-            state["pending"] = not advance(monitor.api, batch, state, datetime.now(timezone.utc))
+            state["pending"] = not advance(monitor.api, batch, state, lambda: datetime.now(timezone.utc))
             save(state)
             if not state["pending"] or time.monotonic() >= deadline:
                 break
