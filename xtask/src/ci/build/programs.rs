@@ -375,10 +375,7 @@ pub(super) fn load(root: &Path) -> Result<Programs> {
 pub(super) fn run(root: &Path, platform: &Platform, report: &mut Value) -> Result {
     let programs = load(root)?;
     nextest::verify(root, report)?;
-    let helper = programs
-        .get("aux-cargo-cm")
-        .map(|p| p.verify(root))
-        .transpose()?;
+    let helper = nextest::author_helper(root, platform, &programs)?;
     let args = [
         "--cargo-metadata",
         nextest::CARGO,

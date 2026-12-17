@@ -25,6 +25,29 @@ pub(super) fn author_binary() -> String {
     format!("debug/cargo-cm{}", env::consts::EXE_SUFFIX)
 }
 
+pub(super) fn author_helper(
+    root: &Path,
+    platform: &Platform,
+    programs: &Programs,
+) -> Result<Option<PathBuf>> {
+    let Some(cli) = programs.get("aux-cargo-cm") else {
+        return Ok(None);
+    };
+    let path = cli.verify(root)?;
+    if cli.restored.is_some() {
+        // 恢复可执行文件不会填充 Cargo 源码缓存。作者测试在离线模式下生成并测试模板。
+        let mut fetch = command(root, "cargo");
+        tools::test_environment(root, platform, &mut fetch)?;
+        crate::ci::run_command(fetch.args([
+            "fetch",
+            "--locked",
+            "--target",
+            platform.target().unwrap_or(platform.host),
+        ]))?;
+    }
+    Ok(Some(path))
+}
+
 pub(super) fn valid_path(target: &str, file: &str) -> bool {
     let prefix = format!("{TARGET}/debug/deps/{}-", target.replace('-', "_"));
     file.strip_prefix(&prefix)

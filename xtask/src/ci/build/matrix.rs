@@ -574,6 +574,9 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         }
     }
     let mut prior = programs.clone();
+    for program in prior.values_mut() {
+        program.restored = Some(json!({"run": 1, "attempt": 1}));
+    }
     let meta = prior
         .get_mut("test-cargo-cm-test-author")
         .unwrap()
@@ -585,7 +588,14 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     nextest::filter(&after, &mut prior, &mut report)?;
     nextest::compose(&after, platform, &cargo, &prior, &mut report)?;
     nextest::verify(&after, &report)?;
-    let cli = programs["aux-cargo-cm"].verify(&after)?;
+    let lock = after.join("Cargo.lock");
+    let saved = temp.path().join("Cargo.lock");
+    fs::rename(&lock, &saved)?;
+    if nextest::author_helper(&after, platform, &prior).is_ok() || lock.exists() {
+        return Err("恢复作者程序时未使用锁定依赖".into());
+    }
+    fs::rename(saved, lock)?;
+    let cli = nextest::author_helper(&after, platform, &prior)?.ok_or("恢复后缺少作者程序")?;
     crate::ci::rust_tests::worker(
         &after,
         platform,
