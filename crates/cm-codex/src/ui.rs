@@ -22,6 +22,13 @@ pub fn key(event: crossterm::event::KeyEvent, focused: bool) -> bool {
     hub().is_some_and(|h| h.ui().route(&key, focused))
 }
 
+pub fn footer_height(hint_rows: u16, inactive: bool) -> u16 {
+    if inactive || hint_rows > 0 {
+        return hint_rows;
+    }
+    u16::from(hub().is_some_and(|h| h.ui().needs_footer_row()))
+}
+
 pub fn footer<F: Fn(Duration) + Send + Sync + 'static>(
     area: Rect,
     buf: &mut Buffer,

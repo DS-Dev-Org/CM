@@ -12,3 +12,4 @@
 0012-Connect-CM-theme-styles.patch
 0013-Render-CM-status-slots-and-route-focused-keys.patch
 0014-Record-CM-macOS-Keychain-dependency.patch
+0015-Reserve-the-CM-footer-row-while-typing.patch
