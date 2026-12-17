@@ -115,11 +115,20 @@ fn slow_mod_receives_batches_without_blocking_output_or_history() {
             let owner = hub.thread();
             let turn = owner.turn();
             let stream = hub.observe(id.clone());
+            let first_batch = std::env::temp_dir().join("cm-first-batch");
+            assert!(!first_batch.exists());
             let start = Instant::now();
             for _ in 0..100 {
                 stream.push("x");
             }
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            // 计时器可能在同一轮唤醒。等真实回调接收第一批，等待也计入原有的一秒预算。
+            while !first_batch.is_file() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(1),
+                    "first batch did not start"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             for _ in 0..100 {
                 stream.push("y");
             }

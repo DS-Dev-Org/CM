@@ -48,7 +48,7 @@ release_notes = "Portable theme fixture"
 
 ## 原生包与贡献
 
-每个归档只包含一份与当前目标匹配的动态库，命名为 `<id>-<version>-<平台>.cmod`。`[binary]` 必填 `path`、`size`、`sha256`、`target`、`cpu`、`entry = "cm_mod_entry"` 和该系统的最低版本。Linux 写 `glibc_min = "主.次"`，Windows 写 `windows_min = "主.次.构建号"`，两者互斥。
+每个归档只包含一份与当前目标匹配的动态库，命名为 `<id>-<version>-<平台>.cmod`。`[binary]` 必填 `path`、`size`、`sha256`、`target`、`cpu`、`entry = "cm_mod_entry"`。macOS 使用 `.dylib`，不填写 `glibc_min` 或 `windows_min`。Linux 写 `glibc_min = "主.次"`，Windows 写 `windows_min = "主.次.构建号"`，两者互斥。
 
 | 平台 | target | cpu | 后缀 |
 | --- | --- | --- | --- |
@@ -56,6 +56,8 @@ release_notes = "Portable theme fixture"
 | linux-arm64 | aarch64-unknown-linux-gnu | armv8-a | .so |
 | windows-x64 | x86_64-pc-windows-msvc | x86-64 | .dll |
 | windows-arm64 | aarch64-pc-windows-msvc | armv8-a | .dll |
+| macos-x64 | x86_64-apple-darwin | x86-64 | .dylib |
+| macos-arm64 | aarch64-apple-darwin | armv8-a | .dylib |
 
 原生包声明 1 到 128 个 `[[contributions]]`，每项包含 `id`、`kind`、`resource` 和 `capability`。能力必须列入 `compat.required_capabilities`。以 `id = "example"` 的工具 mod 为例，清单中的一项可以写成
 

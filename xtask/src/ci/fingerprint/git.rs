@@ -190,6 +190,8 @@ pub(in crate::ci) fn expected(root: &Path, revision: &str) -> Result<Value> {
                 | "xtask/src/ci/rust_tests.rs"
                 | "xtask/src/ci/tools.rs"
                 | "xtask/src/ci/smoke.py"
+                | "examples/mods/translate/mod.toml"
+                | "examples/mods/translate/src/lib.rs"
         ) || path.starts_with("integration/codex/tests/") && path.ends_with(".py")
         {
             execution.insert(path.clone(), value.clone());

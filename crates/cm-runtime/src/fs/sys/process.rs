@@ -42,9 +42,13 @@ pub(crate) fn random_bytes(bytes: &mut [u8]) -> std::io::Result<()> {
 }
 
 pub(crate) fn current_executable() -> std::io::Result<PathBuf> {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         fs::canonicalize("/proc/self/exe")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        fs::canonicalize(std::env::current_exe()?)
     }
     #[cfg(windows)]
     {

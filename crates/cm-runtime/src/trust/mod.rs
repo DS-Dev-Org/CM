@@ -5,12 +5,12 @@
 
 //! Offline provenance is independent of package integrity, ABI and state compatibility.
 use std::collections::BTreeMap;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use std::fs::File;
 use std::io::Read;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{DirBuilderExt, symlink};
 #[cfg(not(windows))]
 use std::os::unix::process::CommandExt;
@@ -31,14 +31,18 @@ use crate::LoadError;
 use crate::loader::{self, InputPin, InstallationSnapshot};
 
 const LIMIT: u64 = 2 * 1024 * 1024;
-#[cfg(all(not(windows), target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const POLICY: &str = include_str!("distribution-policy.json");
-#[cfg(all(not(windows), target_arch = "aarch64"))]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const POLICY: &str = include_str!("distribution-policy-arm64.json");
 #[cfg(all(windows, target_arch = "x86_64"))]
 const POLICY: &str = include_str!("distribution-policy-windows-x64.json");
 #[cfg(all(windows, target_arch = "aarch64"))]
 const POLICY: &str = include_str!("distribution-policy-windows-arm64.json");
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const POLICY: &str = include_str!("distribution-policy-macos-x64.json");
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const POLICY: &str = include_str!("distribution-policy-macos-arm64.json");
 const ROOT: &[u8] = include_bytes!("distribution-root.jsonl");
 
 fn failure(message: &str) -> LoadError {
@@ -163,22 +167,22 @@ fn receipt(bytes: &[u8]) -> Result<Receipt, LoadError> {
     Ok(parsed)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn parent_path(file: &File) -> PathBuf {
     format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()).into()
 }
 
 fn proof_path(snapshot: &loader::Snapshot) -> PathBuf {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     return parent_path(snapshot);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     loader::snapshot_path(snapshot)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 struct BundleAlias(crate::profile::Directory);
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 impl BundleAlias {
     fn new(bundle: &File) -> Result<Self, LoadError> {
         let path = std::env::temp_dir().join(crate::profile::temporary("distribution"));
@@ -205,7 +209,7 @@ impl BundleAlias {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 impl Drop for BundleAlias {
     fn drop(&mut self) {
         unsafe { libc::unlinkat(self.0.file.as_raw_fd(), c"bundle.jsonl".as_ptr(), 0) };
@@ -330,11 +334,11 @@ fn verify_signature(bytes: &[u8], bundle: &[u8], signer: &Signer) -> Result<Inpu
     let bundle = loader::sealed_named_snapshot(bundle, c"cm-distribution-bundle")
         .map_err(|_| failure("cannot pin bundle"))?;
     let roots = loader::sealed_snapshot(ROOT).map_err(|_| failure("cannot pin roots"))?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let bundle_alias = BundleAlias::new(&bundle)?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let bundle_path = bundle_alias.path();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let bundle_path = loader::snapshot_path(&bundle);
     let policy: Value = serde_json::from_str(POLICY).expect("compiled policy");
     let repository = policy["builder_repository"]
@@ -530,7 +534,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     fn bundle_alias_keeps_sealed_bytes_and_cleans_up() {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;

@@ -121,7 +121,7 @@ def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, ma
         text = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", bytes(buf))
         return b"".join(text.split()).decode(errors="replace")
 
-    def pump(seconds, expected=None, frame=None):
+    def pump(seconds, expected=None, frame=None, *, present=(), absent=()):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if select.select([master], [], [], 0.05)[0]:
@@ -129,8 +129,11 @@ def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, ma
                 for query in list(probes):
                     if query in buf:
                         os.write(master, probes.pop(query))
-            if expected and expected in (frame(buf) if frame else display()):
-                return
+            if expected:
+                screen = frame(buf) if frame else display()
+                if (expected in screen and all(item in screen for item in present)
+                        and not any(item in screen for item in absent)):
+                    return
             if proc.poll() is not None:
                 break
         if expected or proc.poll() is not None:
@@ -240,6 +243,8 @@ model_provider = "test"
 web_search = "live"
 suppress_unstable_features_warning = true
 features.daemon_auto_start = false
+# 临时 home 随会话清理，禁止无关的后台插件同步继续向其中写入。
+features.plugins = false
 notice.model_migrations."gpt-5.5" = "gpt-6-sol"
 [projects.{json.dumps(str(root))}]
 trust_level = "trusted"
@@ -259,9 +264,9 @@ supports_standalone_web_search = true
                 "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH"):
         env.pop(key, None)
 
-    def run(*args):
+    def run(*args, timeout=75):
         result = subprocess.run([binary, *args], stdin=subprocess.DEVNULL, capture_output=True,
-                                env=env, cwd=root, text=True, encoding="utf-8", timeout=75)
+                                env=env, cwd=root, text=True, encoding="utf-8", timeout=timeout)
         if result.returncode:
             raise RuntimeError(f"{args} exited {result.returncode} {result.stderr[-2000:]}")
         return result

@@ -924,6 +924,8 @@ mod tests {
     fn metadata_fixture(id: &str, kind: Kind, capability: &str, resource: &str) -> Manifest {
         let binary = if cfg!(windows) {
             serde_json::json!({"path":"mod.dll", "windows_min":"10.0.26100"})
+        } else if cfg!(target_os = "macos") {
+            serde_json::json!({"path":"mod.dylib"})
         } else {
             serde_json::json!({"path":"mod.so", "glibc_min":"2.17"})
         };

@@ -74,12 +74,10 @@ def project(short=False):
 
 def configure(binary, fixtures, root, url):
     home, cm, env, run = setup(binary, fixtures, root, url)
-    config = home / "config.toml"
-    # 关闭与当前用例无关的后台插件仓库同步，保证退出后可立即清理项目。
-    extra = "features.plugins = false\n"
     if os.name == "nt":
-        extra += 'windows.sandbox = "unelevated"\n'
-    config.write_text(extra + config.read_text(encoding="utf-8"), encoding="utf-8")
+        config = home / "config.toml"
+        config.write_text('windows.sandbox = "unelevated"\n' + config.read_text(encoding="utf-8"),
+                          encoding="utf-8")
     return home, cm, env, run
 
 
@@ -209,6 +207,12 @@ def check_security(binary, fixtures):
             local = root / "bin" / binary.name
             shutil.copy2(binary, local)
             _, cm, _, run = configure(local, fixtures, root, "http://127.0.0.1:1/v1")
+            if sys.platform == "darwin":
+                # 每份新副本单独测首次启动。沙箱命令和写入断言仍用原来的 75 秒时限。
+                start = time.monotonic()
+                version = run("--version", timeout=120).stdout.strip()
+                assert version.startswith("cm "), version
+                print(f"CM sandbox copy --version: {time.monotonic() - start:.2f}s", flush=True)
             if with_mod:
                 activate_packages(cm, ["workspace", "reviewer"])
             sandbox(root, run, cm, with_mod)

@@ -1,0 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CM <cm-integration@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 17:54:09 +0800
+Subject: [PATCH] Record CM macOS Keychain dependency
+
+
+diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
+index f1b06e027a833d93710e8004de872e78d9a323bb..243c075a63310a9a5eba2cfe0dce730027de4227 100644
+--- a/codex-rs/Cargo.lock
++++ b/codex-rs/Cargo.lock
+@@ -1956,6 +1956,7 @@ dependencies = [
+  "object",
+  "ratatui-core",
+  "rustix 1.1.6",
++ "security-framework 3.5.1",
+  "semver",
+  "serde",
+  "serde_json",

@@ -40,7 +40,7 @@ def panel(binary, root, env, calls):
     home = Path(env["CODEX_HOME"])
     endpoint = home / "app-server-control/app-server-control.sock"
     endpoint.parent.mkdir(mode=0o700, exist_ok=True)
-    # Linux 的 Unix 域套接字路径限长，测试工程使用短路径。
+    # Unix 域套接字路径限长，测试工程使用短路径。
     with socket.socket(socket.AF_UNIX) as old:
         old.bind(str(endpoint))
         old.listen()
@@ -95,6 +95,8 @@ def check_management(binary, fixtures):
         return events
 
     with project(short=os.name == "posix") as root, model_server(respond) as (url, _):
+        # macOS 的 /tmp 指向 /private/tmp，信任配置与子进程的工作目录要一致。
+        root = root.resolve(strict=True)
         home, cm, env, _ = configure(binary, fixtures, root, url)
         supplied = root / "supplied"
         cm.rename(supplied)
@@ -154,12 +156,13 @@ def check_management(binary, fixtures):
             assert "api_key" not in (cm / "config/translate.toml").read_text(encoding="utf-8")
             backend = json.loads(run("mod", "doctor", "--json").stdout)["secret_storage"]["translate"]["api_key"]
             protected = cm / "secrets/translate.toml"
-            if backend == "private file":
+            if backend == "private file" and sys.platform != "darwin":
                 assert "secrets/translate.toml" in run("mod", "doctor").stdout
                 if os.name == "posix":
                     assert protected.stat().st_mode & 0o777 == 0o600
             else:
-                assert backend in ("Secret Service", "Windows Credential Manager")
+                expected = {"darwin": "macOS Keychain", "win32": "Windows Credential Manager"}
+                assert backend == expected.get(sys.platform, "Secret Service"), backend
                 assert dummy not in protected.read_text(encoding="utf-8")
             assert "CM-SETTINGS-en-true" in run("showsettings").stdout
             print(f"CM managed settings, masked diagnostics and storage verified ({backend})", flush=True)

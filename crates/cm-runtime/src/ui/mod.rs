@@ -146,6 +146,11 @@ impl Surface {
             .any(|r| r.owner == owner && r.key(key))
     }
 
+    /// 输入后快捷键提示可能消失，可见的槽位仍需要一行绘制空间。
+    pub fn needs_footer_row(&self) -> bool {
+        !self.hidden && (self.right.is_some() || self.replacement.is_some())
+    }
+
     /// 返回留给原有提示的可用区域，安全模式提示由外层独立绘制。
     pub fn footer<F: Fn(Duration) + Send + Sync + 'static>(
         &self,
@@ -174,5 +179,23 @@ impl Surface {
         } else {
             area
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Surface;
+
+    #[test]
+    fn only_visible_slots_request_a_footer_row() {
+        assert!(!Surface::default().needs_footer_row());
+        let (mut ui, _) = Surface::preview("meter");
+        assert!(ui.needs_footer_row());
+        ui.hide_hints = true;
+        assert!(ui.needs_footer_row());
+        ui.replacement = ui.right.take();
+        assert!(ui.needs_footer_row());
+        ui.hidden = true;
+        assert!(!ui.needs_footer_row());
     }
 }

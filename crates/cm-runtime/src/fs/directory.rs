@@ -70,6 +70,27 @@ mod tests {
     use std::os::unix::fs::DirBuilderExt;
 
     #[test]
+    fn enumerating_twice_preserves_directory_position_and_conflicting_publish() {
+        let temp = cm_test_support::TempHome::new().unwrap();
+        let root = Directory::open(&temp.path().join("mods")).unwrap();
+        root.create_file("target", b"original").unwrap();
+        root.create_file("source", b"new").unwrap();
+        assert!(!root.publish("source", "target").unwrap());
+        assert_eq!(
+            std::fs::read(root.path.join("target")).unwrap(),
+            b"original"
+        );
+        for _ in 0..2 {
+            let mut names = fs::entries(&root.file)
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            names.sort();
+            assert_eq!(names, ["source", "target"]);
+        }
+    }
+
+    #[test]
     fn staging_cleanup_preserves_a_replacement_directory() {
         let path = std::env::temp_dir().join(crate::profile::temporary("directory-test"));
         std::fs::DirBuilder::new()

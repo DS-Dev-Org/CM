@@ -45,6 +45,8 @@ pub fn fixture(mode: &str, reentrant: bool) -> Package {
         ),
         ("linux", "x86_64") => ("x86_64-unknown-linux-gnu", "x86-64", "glibc_min = '2.17'"),
         ("linux", "aarch64") => ("aarch64-unknown-linux-gnu", "armv8-a", "glibc_min = '2.17'"),
+        ("macos", "x86_64") => ("x86_64-apple-darwin", "x86-64", ""),
+        ("macos", "aarch64") => ("aarch64-apple-darwin", "armv8-a", ""),
         _ => unreachable!(),
     };
     #[cfg(target_os = "linux")]

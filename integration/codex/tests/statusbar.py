@@ -18,12 +18,13 @@ def delayed_frame(master, pump, buf, resize):
     elapsed = time.monotonic() - start
     assert elapsed >= 0.48, f"过早提示超时 {elapsed}"
     os.write(master, b"uiok")
-    pump(1, "uiok", transcript_frame)
+    # PTY 一次读取可能只到输入行。等同一帧的状态栏也写完再核对。
+    pump(1, "uiok", transcript_frame, present=("meter not responding",))
     screen = transcript_frame(buf)
-    assert "meter not responding" in screen, screen
-    pump(5, "Meter recovered", transcript_frame)
+    assert "uiok" in screen and "meter not responding" in screen, screen
+    pump(5, "Meter recovered", transcript_frame, present=("uiok",), absent=("meter not responding",))
     screen = transcript_frame(buf)
-    assert "uiok" in screen and "meter not responding" not in screen, screen
+    assert "Meter recovered" in screen and "uiok" in screen and "meter not responding" not in screen, screen
     print(f"CM statusbar timeout {elapsed:.3f}s, concurrent input and recovery passed", flush=True)
 
 

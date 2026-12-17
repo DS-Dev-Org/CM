@@ -43,6 +43,8 @@ impl Binary {
         match self.target.as_str() {
             "x86_64-unknown-linux-gnu" => Some("linux-x64"),
             "aarch64-unknown-linux-gnu" => Some("linux-arm64"),
+            "x86_64-apple-darwin" => Some("macos-x64"),
+            "aarch64-apple-darwin" => Some("macos-arm64"),
             "x86_64-pc-windows-msvc" => Some("windows-x64"),
             "aarch64-pc-windows-msvc" => Some("windows-arm64"),
             _ => None,
@@ -51,8 +53,12 @@ impl Binary {
 
     pub(crate) fn valid_platform(&self) -> bool {
         let cpu = match self.target.as_str() {
-            "x86_64-unknown-linux-gnu" | "x86_64-pc-windows-msvc" => "x86-64",
-            "aarch64-unknown-linux-gnu" | "aarch64-pc-windows-msvc" => "armv8-a",
+            "x86_64-unknown-linux-gnu" | "x86_64-pc-windows-msvc" | "x86_64-apple-darwin" => {
+                "x86-64"
+            }
+            "aarch64-unknown-linux-gnu" | "aarch64-pc-windows-msvc" | "aarch64-apple-darwin" => {
+                "armv8-a"
+            }
             _ => return false,
         };
         self.cpu == cpu
@@ -64,6 +70,10 @@ impl Binary {
                         .as_deref()
                         .and_then(windows_version)
                         .is_some()
+            } else if self.target.ends_with("-apple-darwin") {
+                self.path.ends_with(".dylib")
+                    && self.glibc_min.is_empty()
+                    && self.windows_min.is_none()
             } else {
                 self.path.ends_with(".so")
                     && self.windows_min.is_none()
@@ -391,6 +401,8 @@ impl Manifest {
             if !binary.valid_platform() {
                 return Err(if binary.target.ends_with("-pc-windows-msvc") {
                     "binary.windows_min: invalid or mixed system declaration"
+                } else if binary.target.ends_with("-apple-darwin") {
+                    "binary: macOS requires a dylib without a Linux or Windows version"
                 } else {
                     "binary.glibc_min: invalid system declaration"
                 }
@@ -717,6 +729,12 @@ mod tests {
             binary.glibc_min.clear();
             binary.windows_min = Some("10.0.26100".into());
         }
+        #[cfg(target_os = "macos")]
+        {
+            let binary = manifest.binary.as_mut().unwrap();
+            binary.path = "payload.dylib".into();
+            binary.glibc_min.clear();
+        }
         manifest.validate().unwrap();
         manifest.compatible(&host).unwrap();
         let foreign_cpu = if cfg!(target_arch = "x86_64") {
@@ -799,6 +817,29 @@ mod tests {
         );
         manifest.codex = Some("~0.175".into());
         manifest.compatible(&host).unwrap();
+    }
+
+    #[test]
+    fn apple_targets_require_dylibs_and_reject_other_system_minimums() {
+        for (target, platform, cpu) in [
+            ("x86_64-apple-darwin", "macos-x64", "x86-64"),
+            ("aarch64-apple-darwin", "macos-arm64", "armv8-a"),
+        ] {
+            let mut binary: Binary = serde_json::from_value(serde_json::json!({
+                "target":target,"path":"libexample.dylib","cpu":cpu,"size":1,"sha256":"a".repeat(64),
+                "entry":"cm_mod_entry"
+            })).unwrap();
+            assert_eq!(binary.platform(), Some(platform));
+            assert!(binary.valid_platform());
+            binary.glibc_min = "2.17".into();
+            assert!(!binary.valid_platform());
+            binary.glibc_min.clear();
+            binary.windows_min = Some("10.0.19041".into());
+            assert!(!binary.valid_platform());
+            binary.windows_min = None;
+            binary.path = "libexample.so".into();
+            assert!(!binary.valid_platform());
+        }
     }
 
     #[test]

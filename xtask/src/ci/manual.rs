@@ -362,7 +362,7 @@ mod tests {
                 .iter()
                 .filter(|t| t.blocked_by.is_none())
                 .count(),
-            4
+            6
         );
         assert!(route.targets.iter().all(|t| t.suites.len() == 3));
     }

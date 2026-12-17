@@ -24,6 +24,10 @@ pub fn read_payload(path: &Path) -> Result<Vec<u8>, String> {
     if bytes.len() as u64 > loader::MAX_PAYLOAD {
         return Err("cdylib exceeds limit".into());
     }
+    let image = loader::dl::native_image(&bytes)?;
+    if image.len() != bytes.len() {
+        return Ok(image.to_vec());
+    }
     Ok(bytes)
 }
 

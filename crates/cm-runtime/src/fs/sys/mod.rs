@@ -4,21 +4,31 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 pub(crate) mod keyring;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub(crate) use platform::reflink;
 mod process;
 pub(crate) use process::{current_executable, executable_hash, random_bytes};
 #[cfg(windows)]
 mod windows;
 
 #[cfg(not(windows))]
-pub(crate) use linux::{
+pub(crate) use unix::{
     Handle, adopt_private_directory, check_private_directory, copy_metadata, discard, entries,
     entry_is_dir, information, open_at, open_directory, open_lock, private_metadata,
-    private_regular, reflink, snapshot_file, try_lock,
+    private_regular, snapshot_file, try_lock,
 };
 #[cfg(not(windows))]
-pub(super) use linux::{discard_file, rename, write_file};
+pub(super) use unix::{discard_file, rename, write_file};
 #[cfg(windows)]
 pub(crate) use windows::{
     Handle, adopt_private_directory, check_private_directory, copy_metadata, discard, entries,

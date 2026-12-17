@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "domain": "cm.distribution-policy.v1",
+  "source_repository": "DS-Dev-Org/CM",
+  "source_repository_id": 1430833890,
+  "builder_repository": "DS-Dev-Org/CM-build-macos-arm64",
+  "builder_repository_id": 1492135522,
+  "workflow": ".github/workflows/build.yml",
+  "ref": "refs/heads/main",
+  "issuer": "https://token.actions.githubusercontent.com",
+  "predicate_type": "https://slsa.dev/provenance/v1",
+  "verifier": {
+    "version": "2.103.3",
+    "source_commit": "63837fb778d6a39f02be0ce76ff89f2bc8d74bdc",
+    "asset_id": 679195704,
+    "archive": "gh_2.103.3_macOS_arm64.zip",
+    "archive_sha256": "d700207eae9ae98fe2b89535c2c087c07823d4628c56364695a5a07ef311c062",
+    "url": "https://github.com/cli/cli/releases/download/v2.103.3/gh_2.103.3_macOS_arm64.zip",
+    "license": "MIT"
+  }
+}

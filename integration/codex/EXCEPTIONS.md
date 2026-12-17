@@ -35,3 +35,4 @@ Cargo 生成的 `codex-rs/Cargo.lock` 可以用 `*` 登记指定补丁中的整�
 | 0009-Record-the-Linux-OpenSSL-dependency-for-cm-codex.patch | codex-rs/Cargo.lock | * | Cargo 为 cm-codex 记录 Linux 所用的 openssl-sys 依赖，沿用上游锁定版本 |
 | 0010-Connect-CM-security-settings-and-protect-runtime-pat.patch | codex-rs/rollout/src/policy.rs | 138 | 仅持久化字段完整的 CM 自动批准事件。rollout 直接调用 cm-codex 会形成循环依赖，普通警告仍按上游策略处理 |
 | 0012-Connect-CM-theme-styles.patch | codex-rs/Cargo.lock | * | Cargo 为 cm-runtime 登记固定版本的帧交换、字符格和 Unicode 依赖 |
+| 0014-Record-CM-macOS-Keychain-dependency.patch | codex-rs/Cargo.lock | * | Cargo 为 cm-runtime 记录 macOS 钥匙串依赖，沿用上游锁定的 security-framework 版本 |
