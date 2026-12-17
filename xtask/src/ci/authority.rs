@@ -130,6 +130,30 @@ mod tests {
     }
 
     #[test]
+    fn long_builds_resume_the_same_dispatch_with_scoped_tokens() {
+        let dispatch = include_str!("../../../.github/workflows/cm-dispatch.yml");
+        let wait = include_str!("../../../.github/actions/cm-wait/action.yml");
+        assert_eq!(dispatch.matches("cargo xtask ci dispatch").count(), 1);
+        assert_eq!(
+            dispatch.matches("uses: ./.github/actions/cm-wait").count(),
+            4
+        );
+        for previous in ["wait", "wait2", "wait3", "wait4", "wait5"] {
+            assert!(dispatch.contains(&format!("if: steps.{previous}.outputs.pending == 'true'")));
+        }
+        assert!(wait.contains("cargo xtask ci wait"));
+        assert!(wait.contains("steps.wait.outputs.pending"));
+        assert!(wait.contains("inputs.shared == 'true' && 'write' || 'read'"));
+        assert!(wait.contains("permission-contents: read"));
+        assert!(!wait.contains("checkout@"));
+        assert!(!wait.contains("ci dispatch"));
+        let (_, report) = dispatch.split_once("id: report-token").unwrap();
+        assert!(report.contains("permission-actions: read"));
+        assert!(report.contains("steps.report-token.outputs.token"));
+        assert!(!report.contains("permission-actions: write"));
+    }
+
+    #[test]
     fn test_code_gets_no_app_maintenance_or_release_credentials() {
         let quick = include_str!("../../../.github/workflows/cm-quick.yml");
         let pr = include_str!("../../../.github/workflows/cm-pr.yml");

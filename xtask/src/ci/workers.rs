@@ -64,6 +64,15 @@ impl Kind {
     }
 }
 
+// macOS 冷编译再运行原生或 Rosetta 冒烟可能超过 100 分钟。
+fn build_timeout(platform: &Platform) -> &'static str {
+    if platform.name.starts_with("macos-") {
+        "180"
+    } else {
+        "100"
+    }
+}
+
 pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
     owner(source)?;
     let (name, build) = match kind {
@@ -105,6 +114,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         ("", "        continue-on-error: true\n", "", String::new())
     };
     let legacy = linux::jobs(include_str!("worker.yml"), platform, false)
+        .replace("@TIMEOUT_MINUTES@", build_timeout(platform))
         .replace("@BUILD@", build)
         .replace("@CACHE@", name)
         .replace("@PRUNE@", prune)
@@ -125,7 +135,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         .replace("@RUNNER@", platform.runner)
         .replace("@PLATFORM@", platform.name)
         .replace("@HOST@", platform.host);
-    if !shared_entry(source, platform, kind) {
+    if source != plan::candidate::REPOSITORY || kind != Kind::Standard {
         return Ok(legacy);
     }
     let shared = render_split(source, platform, kind, true)?;
@@ -148,12 +158,6 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         "{name}\n{header}\n{}\n{jobs}",
         lines.collect::<Vec<_>>().join("\n")
     ))
-}
-
-pub(super) fn shared_entry(source: &str, platform: &Platform, kind: Kind) -> bool {
-    source == plan::candidate::REPOSITORY
-        && kind == Kind::Standard
-        && !platform.name.starts_with("macos-")
 }
 
 pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
@@ -293,15 +297,9 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
     } else {
         String::new()
     };
-    // macOS 手动验证在同一作业内编译测试程序、冷构建 Host 并执行冒烟。
-    let timeout = if !production && platform.name.starts_with("macos-") {
-        "180"
-    } else {
-        "100"
-    };
     Ok(
         (linux::jobs(&format!("{before}{build}{after}"), platform, true) + &delivery)
-            .replace("@TIMEOUT_MINUTES@", timeout)
+            .replace("@TIMEOUT_MINUTES@", build_timeout(platform))
             .replace("@GATE@", &check)
             .replace("@SPLIT_SCRIPT@", &split)
             .replace("@GROUP_UPLOADS@", &uploads)
@@ -712,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn only_macos_test_jobs_get_the_longer_timeout() {
+    fn macos_builds_get_the_longer_timeout_and_all_standard_targets_share() {
         use crate::ci::plan::candidate::REPOSITORY;
         fn timeout(yaml: &str) -> &str {
             yaml.lines()
@@ -728,8 +726,15 @@ mod tests {
                 };
                 assert_eq!(timeout(&test), expected);
                 let production = render(REPOSITORY, platform, kind).unwrap();
-                assert_eq!(timeout(&production), "100");
-                assert!(!production.contains("timeout-minutes: 180"));
+                assert_eq!(timeout(&production), expected);
+                assert!(!production.contains("@TIMEOUT_MINUTES@"));
+                let shared = production.split_once("\n  verify:\n");
+                assert_eq!(shared.is_some(), kind == Kind::Standard);
+                if let Some((_, jobs)) = shared {
+                    assert_eq!(timeout(jobs), expected);
+                    let (_, delivery) = jobs.split_once("\n  delivery:\n").unwrap();
+                    assert_eq!(timeout(delivery), "20");
+                }
             }
         }
     }

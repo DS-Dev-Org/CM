@@ -29,7 +29,8 @@ jobs:
        ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
     continue-on-error: ${{ inputs.kind == 'mbx' && !inputs.strict }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 115
+    # 最多五段等待，每段共享编译 42 分钟，独立构建 50 分钟。留出派发和汇总时间。
+    timeout-minutes: 270
     env:
       CM_CI_MBX_VERSION: ${{ inputs.version }}
       CM_CI_TRIGGER: ${{ inputs.trigger }}
@@ -68,25 +69,59 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
         run: cargo xtask ci wait
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - name: 更新应用令牌，继续等待同一批次
+        id: wait2
         if: steps.wait.outputs.pending == 'true'
-        id: wait-token
+        uses: ./.github/actions/cm-wait
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          shared: ${{ steps.repositories.outputs.shared }}
+      - name: 更新应用令牌，继续等待同一批次
+        id: wait3
+        if: steps.wait2.outputs.pending == 'true'
+        uses: ./.github/actions/cm-wait
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          shared: ${{ steps.repositories.outputs.shared }}
+      - name: 更新应用令牌，继续等待同一批次
+        id: wait4
+        if: steps.wait3.outputs.pending == 'true'
+        uses: ./.github/actions/cm-wait
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          shared: ${{ steps.repositories.outputs.shared }}
+      - name: 更新应用令牌，继续等待同一批次
+        id: wait5
+        if: steps.wait4.outputs.pending == 'true'
+        uses: ./.github/actions/cm-wait
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: ${{ steps.repositories.outputs.names }}
+          shared: ${{ steps.repositories.outputs.shared }}
+      - name: 检查等待上限
+        if: steps.wait5.outputs.pending == 'true'
+        run: exit 1
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        if: "!cancelled() && steps.dispatch-token.outcome == 'success'"
+        id: report-token
         with:
           client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
           private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.repositories.outputs.names }}
-          permission-actions: ${{ steps.repositories.outputs.shared == 'true' && 'write' || 'read' }}
+          permission-actions: read
           permission-contents: read
-      - name: 继续等待
-        if: steps.wait.outputs.pending == 'true'
-        env:
-          GH_TOKEN: ${{ steps.wait-token.outputs.token }}
-        run: cargo xtask ci wait
       - name: 汇总结果
-        if: "!cancelled() && steps.dispatch-token.outcome == 'success'"
+        if: "!cancelled() && steps.report-token.outcome == 'success'"
         env:
-          GH_TOKEN: ${{ steps.wait-token.outputs.token || steps.dispatch-token.outputs.token }}
+          GH_TOKEN: ${{ steps.report-token.outputs.token }}
         run: cargo xtask ci report
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.dispatch-token.outcome == 'success' }}

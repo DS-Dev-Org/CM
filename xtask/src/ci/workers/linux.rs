@@ -62,7 +62,7 @@ mod tests {
                     } else {
                         (workflow.as_str(), None)
                     };
-                    if super::super::shared_entry(REPOSITORY, p, kind) && !test {
+                    if kind == Kind::Standard && !test {
                         let (verify, rest) = shared
                             .expect("缺少普通推送验收")
                             .split_once("\n  verify-native:\n")

@@ -4,7 +4,7 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 普通推送的共享部分。调度计划和交付结果均绑定本次默认分支运行。
-use super::{Dispatch, Kind, Platform, Result, command, manage, render_test, shared_entry};
+use super::{Dispatch, Kind, Platform, Result, command, manage, render_test};
 use crate::ci::{
     fingerprint,
     plan::candidate::{self, Purpose, REPOSITORY, Request, Reuse, Source},
@@ -69,7 +69,6 @@ pub(super) fn prepare(
     };
     let names = plans
         .iter()
-        .filter(|(p, _)| shared_entry(REPOSITORY, p, kind))
         .map(|(p, _)| p.name.to_owned())
         .collect::<Vec<_>>();
     let heads = manage::production_heads(root, &names)?;
