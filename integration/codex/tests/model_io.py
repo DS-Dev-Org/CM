@@ -240,7 +240,7 @@ def check_translation(binary, fixtures):
         print("CM 快捷键、提交改写、中文显示、Ctrl+T 双向切换与英文历史通过", flush=True)
 
 
-def check_budget(binary, fixtures):
+def check_budget(binary, fixtures, *, startup_timeout=35):
     with session(binary, fixtures, ["project", "supplement", "budget", "toolkit"], True) as (
             root, _, env, requests, _, _):
         def terminal(master, pump, display, buf):
@@ -252,7 +252,7 @@ def check_budget(binary, fixtures):
             submit(master, pump, "New turn")
             pump(15, "Nextreply")
 
-        check_tui(binary, root, env, scenario=terminal)
+        check_tui(binary, root, env, scenario=terminal, startup_timeout=startup_timeout)
         assert len(requests) == 2
         assert "Use greet" in messages(requests[0]["input"], "user")
         assert "New turn" in messages(requests[1]["input"], "user")

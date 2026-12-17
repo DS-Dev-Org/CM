@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 entry = Path(__file__).with_name("smoke.py")
 # 不运行 Host，检验隔离模式且输出被重定向时的真实错误文本。
@@ -27,6 +27,14 @@ cases = expand(["extensions", "model-io"], True)
 assert len(cases) == 5
 assert expand(["model-io"], False) == ["resume", "tools"]
 assert expand(["translation"], True) == ["translation"]
+for target in ("x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"):
+    model = Mock()
+    with patch.dict(sys.modules, {"model_io": model}):
+        driver["run_case"]("budget", "cm", target, "fixtures")
+        driver["run_case"]("tools", "cm", target, "fixtures")
+    changes = {"startup_timeout": 120} if target == "x86_64-apple-darwin" else {}
+    model.check_budget.assert_called_once_with("cm", "fixtures", **changes)
+    model.check_tools.assert_called_once_with("cm", "fixtures")
 for names, posix in ((["translation"], False), (["artifact-probe"], True), (["other"], True)):
     try:
         expand(names, posix)

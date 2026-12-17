@@ -241,6 +241,10 @@ def run_case(case, cm, target, fixtures):
         verify_extensions(cm, fixtures)
         return
     import model_io
+    if case == "budget" and target == "x86_64-apple-darwin":
+        # 局部验收可能由 budget 首次启动 Rosetta Host。只延长首屏等待。
+        model_io.check_budget(cm, fixtures, startup_timeout=120)
+        return
     if case == "translation" or (case == "resume" and os.name != "posix"):
         model_io.check_transcript_redraw()
     getattr(model_io, "check_" + case)(cm, fixtures)

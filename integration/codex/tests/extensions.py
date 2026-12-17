@@ -93,7 +93,7 @@ def check_turn(requests):
 
 
 def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, managed=False,
-              resize_scenario=None):
+              resize_scenario=None, *, startup_timeout=35):
     import fcntl
     import pty
     import select
@@ -150,7 +150,7 @@ def check_tui(binary, cwd, env, banner=False, scenario=None, safe_mode=False, ma
         pump(0.25)
 
     try:
-        pump(35, "OpenAICodex")
+        pump(startup_timeout, "OpenAICodex")
         pump(1)
         if resize_scenario:
             import signal
