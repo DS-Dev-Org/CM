@@ -387,7 +387,8 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     batch,
                     flow,
                     "conclude",
-                    [dict(consumer=key, request=current["plan"]["request"], proofs=current["proofs"])],
+                    [dict(consumer=key, request=current["plan"]["request"], proofs=current["proofs"],
+                          transfer=current.get("transfer"))],
                 )
     done = len(flow["results"]) == len(bases) and all("verified" in r for r in flow["results"])
     if done:

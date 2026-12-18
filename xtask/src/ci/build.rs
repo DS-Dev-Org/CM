@@ -27,6 +27,10 @@ const OUTPUT: &str = "target/ci-output";
 pub(super) const REPORT: &str = "target/cache-report.json";
 const TEST_MODS: &str = "target/cm-test-mods";
 
+pub(super) fn verify_storage_inputs(root: &Path) -> Result {
+    programs::load(root).map(|_| ())
+}
+
 pub(super) fn prepare(root: &Path, platform: &Platform) -> Result {
     let version = capture(command(root, "rustc").arg("-vV"))?;
     let version = std::str::from_utf8(&version.stdout)?;
@@ -334,6 +338,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "trigger": dispatch.as_ref().and_then(|p| p["trigger"].as_str().or(p["purpose"].as_str())),
             "line": dispatch.as_ref().and_then(|p| p["line"].as_str()),
             "cache_write": dispatch.as_ref().is_some_and(|p| p["cache"]["write"] == true),
+            "storage_policy": dispatch.as_ref().and_then(|p| p.get("storage")).map(|g| &g["policy"]),
             "tests": "skipped",
             "steps": {}
         })

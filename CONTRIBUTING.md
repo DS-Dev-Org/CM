@@ -234,7 +234,7 @@ cargo xtask ci workers check
 
 ### 正式构建与缓存维护
 
-主仓库的 main、`release/*` 和 `v*` tag 触发六个标准库，main 同时运行 mbx。每次派发前核对构建库模板，构建库读取同一份派发计划。main 与配置的最新维护分支允许写缓存。标准构建产物保留 14 天，缓存报告保留 90 天。
+主仓库的 main、`release/*` 和 `v*` tag 触发六个标准库，main 同时运行 mbx。每次派发前核对构建库模板，构建库读取同一份派发计划。main 与配置的最新维护分支仍需逐库授权、预留和编译核验才可写缓存。标准构建产物保留 14 天，缓存报告保留 90 天。
 
 在 Actions 里从 main 手动运行 **CM 六平台构建** 即可预热，也可以执行 `gh workflow run cm-build.yml --ref main`。预热只准备环境和编译。工作流每周一和周四 UTC 03:13 自动预热。
 
@@ -249,7 +249,7 @@ cargo xtask ci cache prune --platform linux-x64 --generation g1
 cargo xtask ci cache compare --last 10
 ```
 
-`prune` 默认列出匹配项和总大小，追加 `--yes` 才会删除。常规构建自动修剪前一份 sccache 快照，mbx 缓存按 GitHub 的规则淘汰。对照命令只统计 main push，预热不会计入热构建中位数。
+`prune` 默认只读。手动删除还需对应库的开关、可信维护作业、有效的 `--preview` 编号与 `--yes`。构建库仅报告旧快照，主仓按引用与预算重新核对。mbx 保留读取，关闭无法复核的后置保存。详见[存储维护](docs/ci-storage.md)。对照命令只统计 main push，预热不会计入热构建中位数。
 
 升级 sccache 时更新 xtask 平台表中的版本和各归档的 SHA-256。升级 mbx 时改同一平台表读取的 `xtask/src/ci/mbx-version.txt`。构建库模板从派发计划读取这些版本。
 

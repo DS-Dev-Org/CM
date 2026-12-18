@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::workers::{Kind, owner, release_version};
-use super::{PLATFORMS, Platform, Result, command};
+use super::{Platform, Result, command};
 
 pub(super) const BUDGET: u64 = 9_000_000_000;
 
@@ -71,13 +71,14 @@ fn rest(root: &Path, method: &str, path: &str) -> Result<Value> {
     let (body, status) = stdout.rsplit_once('\n').ok_or("GitHub API 缺少状态码")?;
     match (method, status) {
         ("GET", "200") => Ok(serde_json::from_str(body)?),
-        ("DELETE", "204" | "404") => Ok(Value::Null),
         _ => Err(format!("{method} {path} 返回 HTTP {status}：{}", body.trim()).into()),
     }
 }
 
 pub(super) fn entries(root: &Path, repo: &str) -> Result<Vec<Entry>> {
     let mut all = Vec::new();
+    let mut total = None;
+    let mut seen = std::collections::HashSet::new();
     for page in 1.. {
         let mut reply = rest(
             root,
@@ -85,24 +86,21 @@ pub(super) fn entries(root: &Path, repo: &str) -> Result<Vec<Entry>> {
             &format!("repos/{repo}/actions/caches?per_page=100&page={page}"),
         )?;
         let page: Vec<Entry> = serde_json::from_value(reply["actions_caches"].take())?;
-        let last = page.len() < 100;
+        let count = reply["total_count"].as_u64().ok_or("缓存清单缺少数量")?;
+        if *total.get_or_insert(count) != count
+            || page.len() as u64 != 100.min(count.saturating_sub(all.len() as u64))
+            || !page
+                .iter()
+                .all(|entry| entry.id != 0 && seen.insert(entry.id))
+        {
+            return Err("缓存清单缺页、计数变化或 ID 重复".into());
+        }
         all.extend(page);
-        if last {
+        if all.len() as u64 == count {
             break;
         }
     }
     Ok(all)
-}
-
-fn remove(root: &Path, repo: &str, entries: &[&Entry]) -> Result {
-    for entry in entries {
-        rest(
-            root,
-            "DELETE",
-            &format!("repos/{repo}/actions/caches/{}", entry.id),
-        )?;
-    }
-    Ok(())
 }
 
 fn key_parts<'a>(key: &'a str, platform: &str) -> Option<(&'a str, Option<&'a str>)> {
@@ -187,8 +185,10 @@ fn prune_run(root: &Path) -> Result {
                 report["previous_snapshots"] = serde_json::to_value(&older)?;
                 super::build::save_report(root, &report)?;
             }
-            remove(root, &repo, &older)?;
-            println!("本次快照已保存，修剪了 {} 项缓存", older.len());
+            println!(
+                "本次快照已保存，{} 项旧缓存交由受信任维护入口核验",
+                older.len()
+            );
             return Ok(());
         }
         if attempt < 5 {
@@ -233,6 +233,9 @@ pub(super) fn record_worker(root: &Path, plan: Option<&Value>, report: &mut Valu
     owner(&repo)?;
     let reference = env::var("GITHUB_REF")?;
     let write = plan["cache"]["write"] == true;
+    if plan["schema"] == 1 && plan["pipeline"] == "mbx" {
+        report["storage_mbx"] = json!("disabled-unbounded-post-save");
+    }
     // 测试步骤不持有查询令牌。恢复键来自只读 action，完整作业时间由调度器在结束后取得。
     let isolated = matches!(plan["schema"].as_u64(), Some(2 | 3));
     let cache = if isolated {
@@ -305,25 +308,51 @@ pub(super) fn record_worker(root: &Path, plan: Option<&Value>, report: &mut Valu
     Ok(())
 }
 
-fn select<'a>(
-    cache: &'a [Entry],
-    platform: &str,
-    generation: Option<&str>,
-    line: Option<&str>,
-) -> Vec<&'a Entry> {
-    cache
-        .iter()
-        .filter(|entry| {
-            key_parts(&entry.key, platform).is_some_and(|(entry_gen, entry_line)| {
-                generation.is_none_or(|target| entry_gen == target)
-                    && line.is_none_or(|target| entry_line == Some(target))
-            })
-        })
-        .collect()
+fn admission(root: &Path) -> Result {
+    let plan: Value = serde_json::from_str(&env::var("CM_PLAN")?)?;
+    let path = root.join(super::build::REPORT);
+    let mut report: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    if plan["schema"] != 1 || report["steps"]["compile"]["status"] != "passed" {
+        return Err("没有已完成的正式编译".into());
+    }
+    super::build::verify_storage_inputs(root)?;
+    let items = if plan["storage"].is_object() {
+        entries(root, &env::var("GITHUB_REPOSITORY")?)?
+    } else {
+        Vec::new()
+    };
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let mut child = command(root, python)
+        .args(["-I", "-B", "-X", "utf8", "xtask/src/ci/storage_worker.py"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let input = json!({"plan":plan, "report":report, "entries":items});
+    serde_json::to_writer(child.stdin.take().ok_or("缺少标准输入")?, &input)?;
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err("存储核验失败，禁止保存".into());
+    }
+    let decision: Value = serde_json::from_slice(&output.stdout)?;
+    report["storage"] = decision.clone();
+    super::build::save_report(root, &report)?;
+    if decision["save"] == true {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(env::var("GITHUB_OUTPUT")?)?;
+        for part in ["deps", "sccache"] {
+            if decision["entries"][part].is_object() {
+                writeln!(file, "{part}=true")?;
+            }
+        }
+    }
+    println!("CM storage {decision}");
+    Ok(())
 }
 
 pub(super) fn run(root: &Path, args: &[String]) -> Result {
     match args {
+        [action] if action == "admit" => return admission(root),
         [command, flag, count] if command == "compare" && flag == "--last" => {
             return super::reports::compare(root, count.parse()?);
         }
@@ -338,69 +367,18 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result {
     if command == "prune" && options == ["--this-run"] {
         return prune_run(root);
     }
-    let mut platform = None;
-    let mut generation = None;
-    let mut line = None;
-    let mut yes = false;
-    let mut options = options.iter();
-    while let Some(option) = options.next() {
-        match option.as_str() {
-            "--platform" => {
-                platform = Some(Platform::find(options.next().ok_or("--platform 缺少值")?)?)
-            }
-            "--generation" if command == "prune" => {
-                generation = Some(options.next().ok_or("--generation 缺少值")?.as_str())
-            }
-            "--line" if command == "prune" => {
-                line = Some(options.next().ok_or("--line 缺少值")?.replace('/', "-"))
-            }
-            "--yes" if command == "prune" => yes = true,
-            _ => return Err(format!("无效的缓存选项 {option}").into()),
-        }
-    }
-    if !["list", "usage", "prune"].contains(&command.as_str()) {
+    if !matches!(command.as_str(), "list" | "usage" | "prune") {
         return Err(format!("未知缓存命令 {command}").into());
     }
-    if yes && platform.is_none() && generation.is_none() && line.is_none() {
-        return Err("清理需指定 --platform、--line 或 --generation".into());
+    if args
+        .iter()
+        .any(|s| s == "--ledger" || s.starts_with("--ledger="))
+    {
+        return Err("cache 只允许缓存账目".into());
     }
-    let source = env::var("GITHUB_REPOSITORY")?;
-    let org = owner(&source)?;
-    for platform in platform.map_or(PLATFORMS, std::slice::from_ref) {
-        for kind in [Kind::Standard, Kind::Mbx] {
-            let repo = kind.worker(org, platform);
-            match command.as_str() {
-                "list" => println!(
-                    "{}",
-                    json!({"repository": repo, "entries": entries(root, &repo)?})
-                ),
-                "usage" => {
-                    let usage = rest(root, "GET", &format!("repos/{repo}/actions/cache/usage"))?;
-                    let bytes = usage["active_caches_size_in_bytes"]
-                        .as_u64()
-                        .ok_or("GitHub 未返回缓存用量")?;
-                    println!(
-                        "{}",
-                        json!({"repository": repo, "bytes": bytes, "over_budget": bytes > BUDGET})
-                    );
-                }
-                "prune" if kind == Kind::Standard => {
-                    let cache = entries(root, &repo)?;
-                    let entries = select(&cache, platform.name, generation, line.as_deref());
-                    let bytes: u64 = entries.iter().map(|entry| entry.size_in_bytes).sum();
-                    println!(
-                        "{}",
-                        json!({"repository": repo, "entries": entries, "bytes": bytes, "delete": yes})
-                    );
-                    if yes {
-                        remove(root, &repo, &entries)?;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(())
+    let mut options = args.to_vec();
+    options.extend(["--ledger".into(), "cache".into()]);
+    super::storage(root, &options)
 }
 
 #[cfg(test)]
@@ -451,14 +429,6 @@ mod tests {
         assert_eq!(
             ids(older_snapshot(&cache, &current, "linux-x64").unwrap()),
             [11985633399, 5]
-        );
-        assert_eq!(
-            ids(select(&cache, "linux-x64", Some("g1"), Some("main"))),
-            [11985633399]
-        );
-        assert_eq!(
-            ids(select(&cache, "linux-x64", Some("g2"), None)),
-            [2, 3, 4, 11986069982]
         );
     }
 

@@ -48,7 +48,7 @@ jobs:
 @BUILD@      - uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         name: 保存依赖
         id: save-deps
-        if: ${{ !cancelled() && fromJSON(inputs.plan).cache.write && steps.compile.outcome == 'success' && steps.restore-deps.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.admit.outcome == 'success' && steps.admit.outputs.deps == 'true' }}
         continue-on-error: true
         with:
           path: ${{ fromJSON(inputs.plan).cache.deps.paths }}

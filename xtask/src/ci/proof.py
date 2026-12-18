@@ -119,6 +119,7 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
     report = with_container_audit(api, plan, jobs[0], report)
     require(all(v["status"] == "not_allowed" for v in report["save"].values()),"测试写入了正式缓存")
     records, downloads, proofs, checks = [], {}, {}, {}
+    transfer = None
     if producing:
         outputs = {}
         for key in plan["units"]:
@@ -167,13 +168,15 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
                             and now < catalog.expiry(target,catalog.storage(key)), "工件身份已变")
                     downloads[ref["id"]] = target["size_in_bytes"]
         if plan["platform"].startswith("linux-") and "smoke" in plan["stages"]:
-            require(report["native_smoke"]["artifact_id"] == artifact(rows,run,"native",now)["id"],
+            native = artifact(rows, run, "native", now)
+            require(report["native_smoke"]["artifact_id"] == native["id"],
                     "原生作业输入与运行不符")
+            transfer = catalog.location(plan, run, native, "transfer", "native")
     references = {}
     if not producing and batch.get("selected"):
         references = lineage.annotate(plan, batch["selected"], checks, proofs, choice["hits"])
     return dict(report=report,artifact_id=item["id"],digest=item["digest"],productions=records,proofs=proofs,
-                program_references=references,
+                program_references=references, transfer=transfer,
                 usage=consumption(report,rows,downloads), environment_checks=checks)
 
 

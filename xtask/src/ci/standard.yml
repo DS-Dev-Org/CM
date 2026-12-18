@@ -12,10 +12,11 @@
           GH_TOKEN: ${{ github.token }}
           SCCACHE_CACHE_SIZE: ${{ fromJSON(inputs.plan).cache.sccache.size }}
         run: bash xtask/src/ci/setup.sh @HOST@ cargo xtask ci @PLATFORM@ --stage setup,compile --cache sccache
+@ADMISSION@
       - uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         name: 保存 sccache 快照
         id: save-sccache
-        if: ${{ !cancelled() && fromJSON(inputs.plan).cache.write && steps.restore-sccache.outputs.cache-hit != 'true' && (steps.compile.outcome == 'success' || steps.restore-sccache.outputs.cache-matched-key != '') }}
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.admit.outcome == 'success' && steps.admit.outputs.sccache == 'true' }}
         continue-on-error: true
         with:
           path: ${{ fromJSON(inputs.plan).cache.sccache.dir }}
