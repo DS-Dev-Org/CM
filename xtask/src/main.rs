@@ -12,6 +12,9 @@ mod lint;
 mod upstream;
 
 fn main() -> ExitCode {
+    if std::env::var_os("CM_GENERATED_PROJECT_TRACE").is_some() {
+        return ci::measure_generated();
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask 在 workspace 根目录下");

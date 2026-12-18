@@ -1,0 +1,148 @@
+"""只计 xtask 及子进程。原始进程表、命令行、路径和环境不进入报告。"""
+from collections import defaultdict
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+
+def process_table():
+    if sys.platform == "linux":
+        ticks = os.sysconf("SC_CLK_TCK")
+        page = os.sysconf("SC_PAGE_SIZE")
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                data = stat.read_text(errors="replace")
+                fields = data[data.rindex(")") + 2:].split()
+                yield (int(stat.parent.name), int(fields[1]), data[data.index("(")+1:data.rindex(")")],
+                       int(fields[21])*page, (int(fields[11]) + int(fields[12]))/ticks)
+            except (OSError, IndexError, ValueError):
+                continue  # 枚举与读取之间进程可能已退出
+    elif sys.platform == "win32":
+        cmd = ("$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Property "
+               "ProcessId,ParentProcessId,Name,WorkingSetSize,UserModeTime,KernelModeTime | "
+               "ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.ProcessId,$_.ParentProcessId,"
+               "$_.WorkingSetSize,($_.UserModeTime+$_.KernelModeTime),$_.Name }")
+        raw = subprocess.check_output(["powershell.exe","-NoProfile","-NonInteractive","-Command",cmd],
+                                      stderr=subprocess.DEVNULL, timeout=10)
+        for line in raw.decode(errors="replace").splitlines():
+            pid, parent, rss, cpu, name = line.split(maxsplit=4)
+            yield int(pid), int(parent), name, int(rss), int(cpu)/10_000_000
+    elif sys.platform == "darwin":
+        raw = subprocess.check_output(["ps","-axo","pid=,ppid=,rss=,time=,comm="],
+                                      stderr=subprocess.DEVNULL, timeout=5)
+        for line in raw.decode(errors="replace").splitlines():
+            pid, parent, rss, clock, name = line.split(maxsplit=4)
+            days, _, value = clock.rpartition("-")
+            cpu = sum(float(v) * 60**i for i,v in enumerate(reversed(value.split(":"))))
+            yield int(pid), int(parent), name, int(rss)*1024, cpu + int(days or 0)*86400
+    else:
+        raise OSError("unsupported")
+
+
+def category(name):
+    name = os.path.basename(name).lower().removesuffix(".exe")
+    if name in {"rustc","cargo","cargo-nextest","cargo-cm","xtask","cm","sccache","mbx"}:
+        return name
+    if name in {"ld","lld","ld.lld","rust-lld","link","lld-link","ld64","collect2"}:
+        return "linker"
+    return "other"
+
+
+def tree(rows, root, excluded):
+    children = defaultdict(list)
+    by_pid = {}
+    for pid, parent, name, rss, cpu in rows:
+        children[parent].append(pid)
+        by_pid[pid] = (category(name),rss,cpu)
+    pending = [root]
+    selected = {}
+    while pending:
+        pid = pending.pop()
+        if pid in selected or pid == excluded or pid not in by_pid:
+            continue
+        selected[pid] = by_pid[pid]
+        pending.extend(children[pid])
+    return selected
+
+
+class Sampler:
+    def __init__(self):
+        self.count = 0
+        self.start = time.monotonic()
+        self.previous = {}
+        self.when = None
+        self.cpu = 0
+        self.peak = {}
+        self.by_type = {}
+        self.errors = set()
+
+    def observe(self, current, now, used):
+        if used is not None:
+            self.peak["disk_used_bytes"] = max(self.peak.get("disk_used_bytes", 0), used)
+            self.peak.setdefault("disk_initial_bytes", used)
+        if not current:
+            self.errors.add("process-table-unavailable")
+            return
+        self.count += 1
+        rss = sum(v[1] for v in current.values())
+        self.peak["tree_rss_bytes"] = max(rss, self.peak.get("tree_rss_bytes", 0))
+        cpu = 0
+        grouped = defaultdict(int)
+        for pid, (kind, memory, seconds) in current.items():
+            prior = self.previous.get(pid)
+            delta = max(0, seconds - prior[2]) if prior and prior[0] == kind else 0
+            cpu += delta
+            grouped[kind] += 1
+            stats = self.by_type.setdefault(kind, dict(processes_peak=0, rss_bytes_peak=0, cpu_seconds=0))
+            stats["processes_peak"] = max(stats["processes_peak"], grouped[kind])
+            stats["rss_bytes_peak"] = max(stats["rss_bytes_peak"], memory)
+            stats["cpu_seconds"] += delta
+        if self.when is not None and now > self.when:
+            self.cpu += cpu
+            self.peak["cpu_cores"] = max(self.peak.get("cpu_cores", 0), cpu / (now - self.when))
+        self.previous = current
+        self.when = now
+
+    def result(self):
+        if self.count < 2:
+            self.errors.add("insufficient-cpu-samples")
+            for stats in self.by_type.values():
+                stats["cpu_seconds"] = None
+        return dict(samples=self.count, seconds=time.monotonic()-self.start,
+                    cpu_seconds=self.cpu if self.count >= 2 else None,
+                    peak=self.peak, processes=self.by_type, gaps=sorted(self.errors))
+
+
+def watch(root):
+    done = threading.Event()
+
+    def stop():
+        try:
+            os.read(0, 1)
+        finally:
+            done.set()
+
+    threading.Thread(target=stop,daemon=True).start()
+    data = Sampler()
+    while True:
+        try:
+            used = shutil.disk_usage(".").used
+        except OSError:
+            data.errors.add("disk-unavailable")
+            used = None
+        try:
+            current = tree(process_table(), root, os.getpid())
+        except (ValueError, OSError, subprocess.SubprocessError):
+            current = {}
+        data.observe(current, time.monotonic(), used)
+        if done.wait(3 if sys.platform == "win32" else 1):
+            return data.result()
+
+
+if __name__ == "__main__":
+    print(json.dumps(watch(int(sys.argv[1])), allow_nan=False))

@@ -231,6 +231,8 @@ mod tests {
         let python = if cfg!(windows) { "python" } else { "python3" };
         for script in [
             "test_monitor.py",
+            "test_cost.py",
+            "test_performance.py",
             "test_environment.py",
             "test_catalog.py",
             "test_coordination.py",

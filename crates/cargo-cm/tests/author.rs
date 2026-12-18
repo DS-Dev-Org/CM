@@ -37,8 +37,57 @@ fn command(dir: &Path) -> Command {
     cmd
 }
 
+fn measured(action: &str, cmd: &mut Command) -> std::process::Output {
+    let Some(traces) = env::var_os("CM_TEST_TRACES") else {
+        return cmd.output().unwrap();
+    };
+    use std::io::Write;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    let case = match std::thread::current().name() {
+        Some("template_without_nextest") => "cargo",
+        Some("new_test_pack_update_and_rejections") => "nextest",
+        _ => "portable",
+    };
+    let label = match action {
+        "new" | "test" | "pack" | "check" => action,
+        _ => "other",
+    };
+    let file = PathBuf::from(traces).join(format!("author-{case}-{}.csv", std::process::id()));
+    if let Some(tool) = env::var_os("CM_TEST_METER") {
+        cmd.env("CM_GENERATED_PROJECT_TRACE", &file)
+            .env(
+                "CM_GENERATED_CARGO",
+                env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+            )
+            .env("CARGO", &tool)
+            .env("RUSTC_WRAPPER", &tool);
+        if let Some(previous) = env::var_os("RUSTC_WRAPPER").filter(|s| !s.is_empty()) {
+            cmd.env("CM_PREVIOUS_WRAPPER", previous);
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
+    let start = Instant::now();
+    let out = cmd.output().unwrap();
+    let line = format!(
+        "{label},{stamp},{},{}\n",
+        start.elapsed().as_micros(),
+        u8::from(out.status.success())
+    );
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+    out
+}
+
 fn cm(dir: &Path, args: &[&str], ok: bool) -> String {
-    let out = command(dir).args(args).output().unwrap();
+    let out = measured(args[0], command(dir).args(args));
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -194,11 +243,7 @@ fn mock_tests(dir: &Path, nextest: Option<PathBuf>) {
             code.replace("hello, cm", "unexpected")
         };
         fs::write(&src, contents).unwrap();
-        let output = command(dir)
-            .arg("test")
-            .env("PATH", &path)
-            .output()
-            .unwrap();
+        let output = measured("test", command(dir).arg("test").env("PATH", &path));
         assert_eq!(output.status.success(), ok, "{output:?}");
         let marker = dir.join("mock-ran");
         assert_eq!(

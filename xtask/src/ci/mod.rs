@@ -17,6 +17,8 @@ mod cache;
 mod environment;
 mod fingerprint;
 mod manual;
+mod metrics;
+pub(crate) use metrics::measure_generated;
 mod plan;
 mod render;
 mod reports;
@@ -218,12 +220,18 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             let here=PLATFORMS.iter().find(|p|p.host.starts_with(std::env::consts::ARCH) && p.name.starts_with(std::env::consts::OS)).ok_or("未知原生平台")?;
             rust_tests::quick(root,here,true)
         },
-        [action,platform] if action=="rust-tests"=>rust_tests::quick(root,Platform::find(platform)?,false),
+        [action,platform] if action=="rust-tests"=> {
+            let target = Platform::find(platform)?;
+            metrics::quick(root, target.name, "rust-tests", || rust_tests::quick(root, target, false))
+        }
         [action, base, merge] if action=="host-plan" => {
             println!("{}",serde_json::to_string(&route::diff(root,base,merge)?)?);
             Ok(())
         }
-        [action, platform] if action == "test-mods" => build::quick_mods(root, Platform::find(platform)?),
+        [action, platform] if action == "test-mods" => {
+            let target = Platform::find(platform)?;
+            metrics::quick(root, target.name, "test-mods", || build::quick_mods(root, target))
+        }
         [action, platform] if action == "prepare" => {
             build::prepare(root, Platform::find(platform)?)
         }

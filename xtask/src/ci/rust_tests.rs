@@ -61,6 +61,7 @@ fn scope(
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env("CM_TEST_MODS_TARGET_DIR", root.join("target/cm-test-mods"))
         .env("CM_TEST_NEXTEST", runner.get_program())
+        .env("CM_TEST_METER", env::current_exe()?)
         .env_remove("CM_AUTHOR_BIN")
         .env_remove("CM_HOST_FIXTURES_DIR")
         .env_remove("NEXTEST_RETRIES")

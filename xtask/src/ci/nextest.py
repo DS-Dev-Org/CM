@@ -10,11 +10,14 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from environment import execution_inputs
+from measurements import traces
+from timeline import intervals
 
 
 def digest(value):
@@ -108,7 +111,7 @@ def parse(raw, expected, windows):
     tree = ET.fromstring(raw)
     if tree.tag != "testsuites" or not tree.get("uuid"):
         raise ValueError("missing run identity")
-    cases, executed, failures = {}, [], []
+    cases, executed, failures, spans = {}, [], [], []
     events = collections.defaultdict(list)
     counts = dict.fromkeys(("passed", "failed", "timeout", "abort", "ignored", "filtered", "unrun"), 0)
     for suite in tree.findall("testsuite"):
@@ -135,6 +138,9 @@ def parse(raw, expected, windows):
                 if node.find("rerunFailure") is not None or node.find("flakyFailure") is not None:
                     raise ValueError("unexpected retry")
                 executed.append([target, name, duration])
+                if node.get("timestamp"):
+                    begin = round(datetime.datetime.fromisoformat(node.attrib["timestamp"]).timestamp()*1000)
+                    spans.append([target, name, begin, round(duration*1000)])
                 # 时间戳和持续时间分别精确到毫秒。只统计可证实重叠的完整毫秒。
                 if duration >= 0.002:
                     start = datetime.datetime.fromisoformat(node.attrib["timestamp"]).timestamp()
@@ -148,6 +154,8 @@ def parse(raw, expected, windows):
         raise ValueError("inconsistent JUnit counts")
     counts["unrun"] += len(expected.keys() - cases.keys())
     return dict(uuid=tree.attrib["uuid"], seconds=float(tree.attrib["time"]), counts=counts,
+                cases_ms=spans, missing_timestamps=len(executed)-len(spans),
+                overlap_ms=intervals((start, start+length) for _,_,start,length in spans)["overlap"],
                 failures=failures, slowest=sorted(executed, key=lambda c: (-c[2], c[0], c[1]))[:10],
                 peaks={name: peak(timeline) for name, timeline in events.items()},
                 sha256=hashlib.sha256(raw).hexdigest())
@@ -190,6 +198,7 @@ def run(tool, scope, platform, dest, args):
         junit.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
         result["config_sha256"] = hashlib.sha256(config.read_bytes()).hexdigest()
+        result["list_started_ms"] = time.time_ns() // 1_000_000
         start = time.monotonic()
         listed = subprocess.run([*base, "list", "--message-format", "json", *common],
                                 stdout=subprocess.PIPE, check=False)
@@ -204,11 +213,15 @@ def run(tool, scope, platform, dest, args):
         result["inputs"] = execution(tool, scope, platform, result["config_sha256"], args, data, result["selection"])
         result["fingerprint"] = digest(result["inputs"])
         result["effective"] = digest(execution_inputs(result["inputs"], "rust"))
+        result["run_started_ms"] = time.time_ns() // 1_000_000
         start = time.monotonic()
-        with subprocess.Popen([*base, "run", "--retries", "0", "--no-fail-fast", *common]) as proc:
-            result["starts"] = 1
-            (dest / "result.json").write_text(json.dumps(result), encoding="utf-8")
-            result["exit"] = proc.wait()
+        with tempfile.TemporaryDirectory(prefix="cm-timing-") as trace:
+            with subprocess.Popen([*base, "run", "--retries", "0", "--no-fail-fast", *common],
+                                  env=dict(os.environ, CM_TEST_TRACES=trace)) as proc:
+                result["starts"] = 1
+                (dest / "result.json").write_text(json.dumps(result), encoding="utf-8")
+                result["exit"] = proc.wait()
+            result["trace"] = traces(trace)
         result["retries"] = 0
         result["wall_seconds"] = time.monotonic() - start
         raw = junit.read_bytes()

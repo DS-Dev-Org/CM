@@ -1,0 +1,74 @@
+"""采集测试内部的固定事件。只保留枚举值和数值，不接受命令或诊断文本。"""
+from collections import defaultdict
+from pathlib import Path
+import re
+
+from timeline import intervals
+
+AUTHOR = {"new","test","check","pack","other","cargo","probe","compile","dependency"}
+FIXTURE = {"prepare","generate","copy","archive","load"}
+
+
+def traces(folder):
+    rows, windows, cases = defaultdict(list), defaultdict(list), defaultdict(list)
+    pattern = re.compile(r"(?:author-(cargo|nextest|portable)|fixture)-[0-9]+\.csv")
+    for file in sorted(Path(folder).glob("*.csv")):
+        match = pattern.fullmatch(file.name)
+        if not match or file.is_symlink() or not file.is_file() or file.stat().st_size > 2**20:
+            raise ValueError("invalid trace source")
+        name = match[1]
+        for line in file.read_text(encoding="ascii").splitlines():
+            event, stamp, duration, ok = line.split(",")
+            if event not in (AUTHOR if name else FIXTURE) or ok not in ("0","1"):
+                raise ValueError("invalid trace event")
+            start, length = int(stamp), int(duration)
+            if not (0 < start < 2**53 and 0 <= length < 86400*10**6):
+                raise ValueError("invalid trace interval")
+            end = start + length
+            category = "author" if name else "fixture"
+            rows[category,event].append((start,end))
+            if name and event in {"new","test","check","pack"}:
+                windows[name].append((start,end))
+                cases[name].append(dict(action=event,start_us=start,seconds=length/1e6,success=ok=="1"))
+    result = {"author": {}, "fixture": {}, "commands":dict(cases)}
+    for (category,event), samples in rows.items():
+        merged = intervals(samples)
+        result[category][event] = dict(count=len(samples), seconds=merged["seconds"]/1e6,
+                                       overlap=merged["overlap"]/1e6)
+    pair = [row for name in ("cargo","nextest") for row in windows[name]]
+    result["command_overlap"] = intervals(pair)["overlap"]/1e6 if pair else None
+    return result
+
+
+def compile_cost(report):
+    counts = report.get("compile_counts", {})
+    runs = report.get("compiler_runs")
+    workspace = [] if not runs else [r for r in runs if "host" not in r["units"]]
+    host = [] if not runs else [r for r in runs if "host" in r["units"]]
+    restored = sum(p.get("action") == "restored" for p in report.get("programs",{}).values())
+    generated = [row["trace"]["author"] for row in report.get("rust_tests", []) if row.get("trace")]
+    def count(event):
+        return sum(r.get(event,{}).get("count",0) for r in generated) if generated else None
+    def seconds(group):
+        return sum(r["seconds"] for r in group) if all("seconds" in r for r in group) else None
+    return dict(workspace=dict(starts=len(workspace) if runs is not None or counts else None,
+                               programs=sum(n for k,n in counts.items() if k != "host") if counts else None,
+                               seconds=seconds(workspace) if runs is not None or counts else None),
+                host=dict(starts=counts.get("host"), seconds=seconds(host) if runs is not None or counts else None),
+                restored=restored, generated=dict(cargo=count("cargo"), compiles=count("compile"),
+                                                   dependencies=count("dependency"), probes=count("probe")))
+
+
+def cache_cost(report):
+    restore = report.get("restore", {})
+    hits = sum(v.get("status") in ("exact", "prefix") for v in restore.values())
+    requests = sum(v.get("status") in ("exact","prefix","miss") for v in restore.values())
+    stats = report.get("sccache",{}).get("stats",{})
+    def count(key):
+        values = stats.get(key,{}).get("counts")
+        return sum(values.values()) if isinstance(values,dict) else None
+    scc_hits, misses = count("cache_hits"), count("cache_misses")
+    denominator = scc_hits + misses if None not in (scc_hits, misses) else None
+    return dict(archive=dict(hits=hits, requests=requests, rate=hits/requests if requests else None),
+                sccache=dict(hits=scc_hits, requests=denominator, rate=scc_hits/denominator if denominator else None),
+                mbx=report.get("mbx",{}).get("cache_hit"))

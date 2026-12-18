@@ -359,6 +359,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         for stage in stages {
             let phase_start = std::time::Instant::now();
             begin_stage(root, &mut report, stage)?;
+            let measure = super::metrics::Measure::begin(root);
             if stage == Stage::Compile || (native && stage == Stage::Smoke) {
                 let pipeline = if mode == Cache::Mbx {
                     "mbx"
@@ -454,7 +455,13 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 "seconds": phase_start.elapsed().as_secs_f64(),
                 "error": result.as_ref().err().map(ToString::to_string)
             });
+            report["measurements"][stage.name()] = measure.finish(stage.name());
             save_report(root, &report)?;
+            if stage == Stage::Report {
+                report["performance"] =
+                    super::metrics::report(root, "worker", platform.name, &root.join(REPORT))?;
+                save_report(root, &report)?;
+            }
             result?;
         }
         Ok(())
