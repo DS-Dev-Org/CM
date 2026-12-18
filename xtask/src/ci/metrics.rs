@@ -125,6 +125,7 @@ pub(super) fn workspace(cmd: &mut std::process::Command) -> Result<tempfile::Nam
 pub(super) fn requests(file: &Path) -> Result<Value> {
     let mut counts = json!({"probe":0,"dependency":0,"compile":0,"link":0});
     let mut observed = std::collections::BTreeSet::new();
+    let mut macros = std::collections::BTreeSet::new();
     let mut jobserver = false;
     for line in fs::read_to_string(file)?.lines() {
         let (action, values) = line.split_once(',').ok_or("缺少编译计量")?;
@@ -134,11 +135,16 @@ pub(super) fn requests(file: &Path) -> Result<Value> {
             jobserver |= flags == "0,1";
             continue;
         }
+        if action == "proc-macro" {
+            macros.insert(values.to_owned());
+            continue;
+        }
         let n = counts[action].as_u64().ok_or("未知编译计量")?;
         counts[action] = json!(n + 1);
     }
     let unknown = observed.remove(&0);
     counts["parallelism"] = json!({"observed":observed,"unknown":unknown,"makeflags":jobserver});
+    counts["proc_macros"] = json!(macros);
     Ok(counts)
 }
 
@@ -181,6 +187,13 @@ pub(crate) fn measure_command() -> std::process::ExitCode {
         (true, true, false) => "dependency",
     };
     let generated = env::var_os("CM_GENERATED_PROJECT_TRACE");
+    let proc_macro = generated.is_none()
+        && compiler
+        && emits
+        && (args
+            .windows(2)
+            .any(|p| p[0] == "--crate-type" && p[1] == "proc-macro")
+            || args.iter().any(|a| a == "--crate-type=proc-macro"));
     let path = generated
         .clone()
         .or_else(|| env::var_os("CM_WORKSPACE_TRACE"))
@@ -230,6 +243,16 @@ pub(crate) fn measure_command() -> std::process::ExitCode {
         "{action},{stamp},{elapsed},{}\n",
         u8::from(status.success())
     );
+    if proc_macro
+        && let Ok(name) = env::var("CARGO_PKG_NAME")
+        && !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        line.push_str(&format!("proc-macro,{name}\n"));
+    }
     if link {
         line.push_str(&format!(
             "link,{stamp},{elapsed},{}\n",

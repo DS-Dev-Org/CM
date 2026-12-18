@@ -20,6 +20,14 @@ def pair(i, seconds, **values):
 
 
 class Performance(unittest.TestCase):
+    def test_linker_observation_excludes_gaps_and_counts_overlap_once(self):
+        times = [(0, {2}), (.05, {2,3}), (.1, {2,3}), (.15, {4}), (.2, set()), (.25, {4})]
+        result = resources.link_intervals(times, 50)
+        self.assertEqual(result["observed_wall_ms"], 100)
+        self.assertEqual(result["processes"], 3)
+        self.assertIsNone(resources.link_intervals(times[3:], 50)["observed_wall_ms"])
+        self.assertIsNone(resources.link_intervals([], 50)["observed_wall_ms"])
+
     def test_cgroup_events_are_optional_and_separate_from_exit_codes(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "memory.events"

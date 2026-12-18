@@ -57,7 +57,7 @@ def category(name):
     name = os.path.basename(name).lower().removesuffix(".exe")
     if name in {"rustc","cargo","cargo-nextest","cargo-cm","xtask","cm","sccache","mbx"}:
         return name
-    if name in {"ld","lld","ld.lld","rust-lld","link","lld-link","ld64","collect2"}:
+    if name in {"ld","ld.bfd","ld.gold","lld","ld.lld","rust-lld","link","lld-link","ld64","collect2"}:
         return "linker"
     return "other"
 
@@ -135,7 +135,7 @@ class Sampler:
                     peak=self.peak, processes=self.by_type, gaps=sorted(self.errors))
 
 
-def watch(root):
+def stop_signal():
     done = threading.Event()
 
     def stop():
@@ -145,6 +145,40 @@ def watch(root):
             done.set()
 
     threading.Thread(target=stop,daemon=True).start()
+    return done
+
+
+def link_intervals(samples, period):
+    """仅计两次采样中相同链接进程连续存在的时段。多个链接重叠时只算一次。"""
+    previous, observed = set(), set()
+    elapsed, count, last = 0, 0, None
+    for now, links in samples:
+        count += 1
+        if links & previous:
+            elapsed += max(0, now - last)
+        observed.update(links)
+        previous, last = links, now
+    return dict(samples=count, period_ms=period, processes=len(observed),
+                observed_wall_ms=round(1000*elapsed, 2) if elapsed > 0 else None)
+
+
+def watch_links(root, period):
+    done = stop_signal()
+    def sample():
+        while True:
+            # 只采本次编译的后代。collect2 是驱动，和实际链接器不能重复计入。
+            rows = list(process_table())
+            selected = tree(rows, root, os.getpid())
+            links = {p for p,_,name,_,_ in rows
+                     if p in selected and selected[p][0] == "linker" and name != "collect2"}
+            yield time.monotonic(), links
+            if done.wait(period/1000):
+                return
+    return link_intervals(sample(), period)
+
+
+def watch(root):
+    done = stop_signal()
     data = Sampler()
     start = memory_events() if sys.platform == "linux" else {}
     while True:
@@ -167,4 +201,6 @@ def watch(root):
 
 
 if __name__ == "__main__":
-    print(json.dumps(watch(int(sys.argv[1])), allow_nan=False))
+    root = int(sys.argv[1])
+    result = watch_links(root, int(sys.argv[3])) if sys.argv[2:3] == ["link"] else watch(root)
+    print(json.dumps(result, allow_nan=False))

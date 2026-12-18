@@ -7,7 +7,7 @@
 use super::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,7 +54,7 @@ impl Capture {
         Some(Self { directory, before })
     }
 
-    pub(super) fn finish(self, root: &Path, index: usize) -> Result<Value> {
+    pub(super) fn finish(self, root: &Path, index: usize, requests: &Value) -> Result<Value> {
         let after = reports(&self.directory)?;
         let mut files = after.difference(&self.before);
         let file = files.next().ok_or("未取得本次 Cargo 时间线")?;
@@ -69,9 +69,59 @@ impl Capture {
         fs::write(target.join(&name), &output)?;
         Ok(
             json!({"file":name, "bytes":output.len(), "units":summary.len(),
+                  "profile":profile(&summary, &requests["proc_macros"]),
                   "sha256":crate::ci::fingerprint::sha(&output)}),
         )
     }
+}
+
+// 报告保留有限的聚合值。依赖编号、调用顺序及起止时间只在短期时间线中。
+fn profile(units: &[Value], macros: &Value) -> Value {
+    let mut versions = BTreeMap::<&str, BTreeSet<&str>>::new();
+    let mut totals = BTreeMap::<(&str, &str, &str, Vec<&str>), u64>::new();
+    for row in units {
+        let name = row["name"].as_str().unwrap();
+        let version = row["version"].as_str().unwrap();
+        versions.entry(name).or_default().insert(version);
+        let features = row["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let key = (name, version, row["kind"].as_str().unwrap(), features);
+        *totals.entry(key).or_default() += row["duration_ms"].as_u64().unwrap();
+    }
+    let mut variants = BTreeMap::<_, usize>::new();
+    for (name, version, kind, _) in totals.keys() {
+        *variants.entry((*name, *version, *kind)).or_default() += 1;
+    }
+    let mut groups = totals.into_iter().collect::<Vec<_>>();
+    groups.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+    let mut selected = Vec::new();
+    let mut bytes = 0;
+    let mut omitted = 0;
+    for (i, ((name, version, kind, features), duration)) in groups.into_iter().enumerate() {
+        let duplicate = versions[name].len() > 1;
+        let is_macro = kind == "other"
+            && macros
+                .as_array()
+                .is_some_and(|a| a.iter().any(|n| n == name));
+        if i >= 8 && !is_macro && !duplicate && variants[&(name, version, kind)] == 1 {
+            continue;
+        }
+        let row = json!({"name":name,"version":version,"kind":kind,"features":features,
+                         "unit_ms":duration,"duplicate":duplicate,"proc_macro_request":is_macro});
+        let size = row.to_string().len();
+        if bytes + size <= 16384 {
+            selected.push(row);
+            bytes += size;
+        } else {
+            omitted += 1;
+        }
+    }
+    json!({"groups":selected, "over_budget":omitted,
+           "positive_units":units.iter().filter(|r| r["duration_ms"] != 0).count()})
 }
 
 fn extract(html: &str) -> Result<Vec<Value>> {
@@ -153,14 +203,16 @@ mod tests {
             directory: target.clone(),
             before: reports(&target).unwrap(),
         };
-        assert!(probe().finish(root.path(), 0).is_err());
+        assert!(probe().finish(root.path(), 0, &Value::Null).is_err());
         let capture = probe();
         let unit = json!({"i":1,"name":"syn","version":"2.0.119","start":0.2,"duration":2.125,
             "target":"secret-path","features":["full"],"unblocked_units":[2],"unblocked_rmeta_units":[]});
         let html = format!("<script>const UNIT_DATA = [{unit}];throw 1;</script>");
         fs::write(target.join("cargo-timing-current.html"), &html).unwrap();
-        let result = capture.finish(root.path(), 0).unwrap();
+        let result = capture.finish(root.path(), 0, &Value::Null).unwrap();
         assert_eq!(result["units"], 1);
+        assert_eq!(result["profile"]["groups"][0]["unit_ms"], 2125);
+        assert_eq!(result["profile"]["positive_units"], 1);
         let file =
             fs::read_to_string(root.path().join("target/ci-timings/compile-1.json")).unwrap();
         assert!(!file.contains("secret-path"));
@@ -169,5 +221,28 @@ mod tests {
             2125
         );
         assert!(extract(&html.replace("full", "../token")).is_err());
+    }
+
+    #[test]
+    fn profiles_separate_features_versions_and_macro_requests() {
+        let unit = |name, version, feature, ms| {
+            json!({"name":name, "version":version,
+            "kind":"other","duration_ms":ms, "features":[feature],"start_ms":456})
+        };
+        let rows = [
+            unit("a", "1", "x", 23),
+            unit("a", "1", "y", 34),
+            unit("a", "2", "x", 0),
+            unit("a", "1", "x", 20),
+            unit("macro", "1", "x", 10),
+        ];
+        let table = profile(&rows, &json!(["macro"]));
+        let groups = table["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 4);
+        assert_eq!(groups[0]["unit_ms"], 43);
+        assert_eq!(groups.iter().filter(|g| g["duplicate"] == true).count(), 3);
+        assert_eq!(groups[2]["proc_macro_request"], true);
+        assert_eq!(table["positive_units"], 4);
+        assert!(!table.to_string().contains("start_ms"));
     }
 }

@@ -116,7 +116,8 @@ def document(report, entry, steps=None):
     compilation = compile_cost(report)
     if "compiler_runs" in report and (not report["compiler_runs"] or
                                       any("timing" in r for r in report["compiler_runs"])):
-        compilation["timelines"] = [dict(invocation=r["id"], **r.get("timing",{"status":"unavailable"}))
+        compilation["timelines"] = [dict(invocation=r["id"], link=r.get("link_observation"),
+                                        **r.get("timing",{"status":"unavailable"}))
                                     for r in report["compiler_runs"]]
     return dict(version=1, origin=origin, entry=entry, platform=platform,
                 pipeline=report.get("pipeline"), mode=report.get("reuse"), goal=target(entry,platform),
