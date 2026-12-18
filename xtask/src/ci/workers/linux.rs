@@ -43,6 +43,50 @@ mod tests {
     use crate::ci::workers::{Kind, render, render_test};
 
     #[test]
+    fn limits_performance_material_without_extending_existing_evidence() {
+        for p in PLATFORMS {
+            for backend in [Kind::Standard, Kind::Mbx] {
+                let test = render_test(REPOSITORY, p, backend).unwrap();
+                let main = render(REPOSITORY, p, backend).unwrap();
+                for (rendered, expected) in [
+                    (&test, 1),
+                    (&main, if backend == Kind::Standard { 2 } else { 1 }),
+                ] {
+                    assert!(!rendered.contains("hashFiles("));
+                    let mut charts = 0;
+                    for step in rendered
+                        .split("      - uses: actions/upload-artifact@")
+                        .skip(1)
+                    {
+                        let step = step.split("\n      - ").next().unwrap();
+                        for (prefix, days) in [
+                            ("cm-diagnostic-worker-", 7),
+                            ("cm-timings-worker-", 14),
+                            ("cm-performance-worker-", 90),
+                            ("cache-report", 90),
+                            ("cm-test-report-", 30),
+                        ] {
+                            if step.contains(&format!("name: {prefix}")) {
+                                assert!(step.contains(&format!("retention-days: {days}\n")));
+                                if days < 30 {
+                                    assert!(step.contains("vars.CM_PERF_DETAIL == format("));
+                                    assert!(step.contains("continue-on-error: true"));
+                                }
+                                if days == 14 {
+                                    charts += 1;
+                                }
+                            }
+                        }
+                    }
+                    assert_eq!(charts, expected);
+                }
+                assert!(test.contains("name: cm-performance-worker-"));
+                assert!(test.contains("name: cm-diagnostic-worker-"));
+            }
+        }
+    }
+
+    #[test]
     fn only_linux_hands_smoke_to_the_same_architecture() {
         for p in PLATFORMS {
             for kind in [Kind::Standard, Kind::Mbx] {

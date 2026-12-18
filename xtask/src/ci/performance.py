@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from comparison import target, compare
 from measurements import compile_cost, cache_cost
+import retention
 from timeline import intervals, timestamp
 
 
@@ -226,6 +227,7 @@ def main(argv):
     else:
         report = json.loads(path.read_bytes())
     row = document(report, entry)
+    retention.keep(report, row)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             emit([row], f)
