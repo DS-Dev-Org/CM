@@ -67,6 +67,12 @@ fn scope(
         .env_remove("NEXTEST_RETRIES")
         .env_remove("NEXTEST_FAIL_FAST")
         .env_remove("RUST_TEST_THREADS");
+    cmd.env_remove("CM_AUTHOR_COMPILE_SLOTS");
+    if let Some(n) = super::cpu::current().count()
+        && env::var("CM_CI_AUTHOR_JOBS").as_deref() != Ok("serial")
+    {
+        cmd.env("CM_AUTHOR_COMPILE_SLOTS", n.to_string());
+    }
     if name.starts_with("worker") {
         cmd.env("CM_HOST_FIXTURES_DIR", root.join("target/host-fixtures"));
         if let Some(path) = helper {

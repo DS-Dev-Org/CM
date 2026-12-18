@@ -25,7 +25,19 @@ fn begin(
     }
     let runs = runs.as_array_mut().expect("compile runs");
     let index = runs.len();
-    runs.push(json!({"id":index+1,"started_ms":timestamp,"units":keys,"status":"running"}));
+    let jobs = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "CARGO_BUILD_JOBS")
+        .and_then(|(_, v)| v?.to_str()?.parse::<usize>().ok());
+    let driver = if cmd.get_program() == "mbx" {
+        "mbx"
+    } else {
+        "cargo"
+    };
+    runs.push(
+        json!({"id":index+1,"started_ms":timestamp,"units":keys,"status":"running",
+        "driver":driver,"cargo_build_jobs":jobs}),
+    );
     for key in keys {
         let n = report["compile_counts"][key].as_u64().unwrap_or_default() + 1;
         report["compile_counts"][key] = json!(n);

@@ -61,6 +61,18 @@ class Performance(unittest.TestCase):
         self.assertIsNone(s.result()["cpu_seconds"])
         self.assertIn("process-table-unavailable",s.result()["gaps"])
 
+    def test_nested_parallelism_does_not_count_wait_as_execution(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            for i,case in enumerate(("cargo","nextest")):
+                (root / f"author-{case}-1.csv").write_text(
+                    f"jobs,4,4,{i}\nwait,100,90,1\nslot,{200+i},40,1\nslot,210,10,1\n")
+            actual = measurements.traces(root)
+            self.assertEqual(actual["jobs"],dict(observed=[4],slots=[4],unknown=False,makeflags=True,peak=4))
+            self.assertEqual(actual["author"]["wait"]["count"],2)
+            (root / "author-cargo-1.csv").write_text("jobs,0,0,0\nexclusive,300,100,1\n")
+            self.assertTrue(measurements.traces(root)["jobs"]["unknown"])
+
     def test_nested_builds_and_scope(self):
         with tempfile.TemporaryDirectory() as t:
             p = Path(t)

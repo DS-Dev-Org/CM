@@ -6,12 +6,14 @@ import subprocess
 
 from timeline import intervals
 
-AUTHOR = {"new","test","check","pack","other","cargo","probe","compile","dependency","link"}
+AUTHOR = {"new","test","check","pack","other","cargo","probe","compile","dependency","link",
+          "slot","exclusive","wait"}
 FIXTURE = {"prepare","generate","copy","archive","load"}
 
 
 def traces(folder):
     rows, windows, cases = defaultdict(list), defaultdict(list), defaultdict(list)
+    jobs = set()
     pattern = re.compile(r"(?:author-(cargo|nextest|portable)|fixture)-[0-9]+\.csv")
     for file in sorted(Path(folder).glob("*.csv")):
         match = pattern.fullmatch(file.name)
@@ -20,6 +22,12 @@ def traces(folder):
         name = match[1]
         for line in file.read_text(encoding="ascii").splitlines():
             event, stamp, duration, ok = line.split(",")
+            if name and event == "jobs" and ok in ("0","1"):
+                pair = int(stamp), int(duration), int(ok)
+                if min(pair) < 0 or max(pair) >= 2**32:
+                    raise ValueError("invalid job count")
+                jobs.add(pair)
+                continue
             if event not in (AUTHOR if name else FIXTURE) or ok not in ("0","1"):
                 raise ValueError("invalid trace event")
             start, length = int(stamp), int(duration)
@@ -38,6 +46,17 @@ def traces(folder):
                                        overlap=merged["overlap"]/1e6)
     pair = [row for name in ("cargo","nextest") for row in windows[name]]
     result["command_overlap"] = intervals(pair)["overlap"]/1e6 if pair else None
+    if jobs:
+        active = peak = 0
+        for kind in ("slot", "exclusive"):
+            for _, diff in sorted((t, change) for a,b in rows["author",kind] if a<b
+                                  for t,change in ((a,1),(b,-1))):
+                active += diff
+                peak = max(active, peak)
+        result["jobs"] = dict(observed=sorted({n for n,_,_ in jobs if n}),
+                              slots=sorted({n for _,n,_ in jobs if n}),
+                              unknown=any(not n for n,_,_ in jobs),
+                              makeflags=any(flag for _,_,flag in jobs), peak=peak)
     return result
 
 

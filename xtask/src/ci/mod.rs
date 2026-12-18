@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 mod approval;
+mod author_jobs;
 mod authority;
 mod batch;
 mod benchmark;

@@ -15,6 +15,10 @@ pub(super) fn current() -> &'static Capacity {
 }
 
 impl Capacity {
+    pub(super) fn count(&self) -> Option<NonZeroUsize> {
+        self.0.as_ref().ok().copied()
+    }
+
     pub(super) fn configure(&self, command: &mut Command) {
         match &self.0 {
             Ok(n) => {
@@ -27,7 +31,7 @@ impl Capacity {
     }
 
     pub(super) fn record(&self, row: &mut Value) {
-        let count = self.0.as_ref().ok().map(|n| n.get());
+        let count = self.count().map(|n| n.get());
         row["cpu_source"] = json!("std::thread::available_parallelism");
         row["logical_cpu"] = json!(count);
         row["cargo_build_jobs"] = json!(count);

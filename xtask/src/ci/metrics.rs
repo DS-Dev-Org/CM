@@ -124,11 +124,21 @@ pub(super) fn workspace(cmd: &mut std::process::Command) -> Result<tempfile::Nam
 
 pub(super) fn requests(file: &Path) -> Result<Value> {
     let mut counts = json!({"probe":0,"dependency":0,"compile":0,"link":0});
+    let mut observed = std::collections::BTreeSet::new();
+    let mut jobserver = false;
     for line in fs::read_to_string(file)?.lines() {
-        let (action, _) = line.split_once(',').ok_or("缺少编译计量")?;
+        let (action, values) = line.split_once(',').ok_or("缺少编译计量")?;
+        if action == "jobs" {
+            let (n, flags) = values.split_once(',').ok_or("缺少并行额度")?;
+            observed.insert(n.parse::<usize>()?);
+            jobserver |= flags == "0,1";
+            continue;
+        }
         let n = counts[action].as_u64().ok_or("未知编译计量")?;
         counts[action] = json!(n + 1);
     }
+    let unknown = observed.remove(&0);
+    counts["parallelism"] = json!({"observed":observed,"unknown":unknown,"makeflags":jobserver});
     Ok(counts)
 }
 
@@ -170,6 +180,39 @@ pub(crate) fn measure_command() -> std::process::ExitCode {
         (true, true, true) => "compile",
         (true, true, false) => "dependency",
     };
+    let generated = env::var_os("CM_GENERATED_PROJECT_TRACE");
+    let path = generated
+        .clone()
+        .or_else(|| env::var_os("CM_WORKSPACE_TRACE"))
+        .expect("计量文件");
+    let jobs = env::var("CARGO_BUILD_JOBS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok());
+    let permits = env::var("CM_AUTHOR_COMPILE_SLOTS")
+        .ok()
+        .and_then(|s| s.parse::<std::num::NonZeroUsize>().ok());
+    let builds = if compiler {
+        emits
+    } else {
+        !args.iter().any(|a| {
+            matches!(
+                a.to_str(),
+                Some("metadata" | "--version" | "locate-project")
+            )
+        })
+    };
+    let permit = if generated.is_some() {
+        let root = Path::new(&path).parent().expect("作者用例临时目录");
+        match super::author_jobs::acquire(root, permits, compiler, builds) {
+            Ok(permit) => permit,
+            Err(error) => {
+                eprintln!("取得作者编译额度失败 {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -193,9 +236,22 @@ pub(crate) fn measure_command() -> std::process::ExitCode {
             u8::from(status.success())
         ));
     }
-    let path = env::var_os("CM_GENERATED_PROJECT_TRACE")
-        .or_else(|| env::var_os("CM_WORKSPACE_TRACE"))
-        .expect("计量文件");
+    if let Some(p) = permit {
+        let wait = p.wait.as_micros();
+        line.push_str(&format!(
+            "{},{stamp},{elapsed},1\nwait,{},{wait},1\n",
+            p.kind,
+            stamp.saturating_sub(wait)
+        ));
+    }
+    if builds {
+        line.push_str(&format!(
+            "jobs,{},{},{}\n",
+            jobs.unwrap_or_default(),
+            permits.map(|v| v.get()).unwrap_or_default(),
+            u8::from(env::var_os("CARGO_MAKEFLAGS").is_some())
+        ));
+    }
     if fs::OpenOptions::new()
         .create(true)
         .append(true)
