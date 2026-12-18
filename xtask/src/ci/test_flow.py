@@ -524,6 +524,111 @@ class Flow(unittest.TestCase):
                                       worker=dict(default["worker"],repository=CM+"-build-"+platform)))
         return data, platforms
 
+    def test_verified_workspace_and_host_overlap_across_controller_restart(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from readiness import CAPABILITY, workspace, waiting
+
+        item = batch(1)
+        item["manifest"]["execution"] = {CAPABILITY: digest("version")}
+        stages = []
+        overlap = Barrier(2, timeout=10)
+
+        def collect(api, entry, actor, context):
+            plan = entry["plan"]
+            if plan["role"] == "produce" and "host" in plan["units"]:
+                return
+            if plan["role"] == "produce":
+                stages.append("verified-tests")
+            else:
+                self.assertTrue(workspace(plan))
+                self.assertTrue(context["workspace_only"])
+                self.assertEqual(set(context["selected"]), item["manifest"]["units"].keys() - {"host"})
+                self.assertEqual(stages, ["verified-tests"])
+                stages.append("nextest")
+                overlap.wait()
+            self.collect(api, entry, actor, context)
+
+        with patch.object(flow, "exchange", side_effect=self.exchange), ThreadPoolExecutor(1) as pool:
+            work = flow.reserve(None, item)
+            steps = work["tasks"][0]["steps"]
+            tests = steps["produce-tests"]
+            restore = steps["restore-tests"]
+            self.assertFalse(waiting(tests, tests["needs"], [steps["produce-host"]]))
+            self.assertEqual(waiting(restore, restore["needs"], [tests]),
+                             ["busy:target/ci-workspace", "busy:target/cm-test-mods"])
+            self.assertEqual(waiting(steps["nextest"], ["environment"]), ["restore-tests"])
+            self.assertEqual(waiting(steps["native-smoke"], ["native-environment", "fixtures"]),
+                             ["restore-host"])
+            self.assertEqual(waiting(steps["package"], ["restore-host", "nextest"]), ["native-smoke"])
+            self.assertFalse(flow.advance(None, item, work, 7, self.enqueue, lambda *_: None))
+            self.assertEqual(len(self.jobs), 2)
+            linking = pool.submit(overlap.wait)
+            self.assertFalse(flow.advance(None, item, work, 7, self.enqueue, collect))
+            linking.result()
+            self.assertFalse(work["results"])
+            self.assertTrue(work["previous_accepts"][0]["verified"])
+            work = json.loads(json.dumps(work))
+            self.assertFalse(flow.advance(None, item, work, 7, self.enqueue, collect))
+            self.assertTrue(flow.advance(None, item, work, 7, self.enqueue, self.collect))
+            self.assertEqual(len(self.jobs), 4)
+            self.assertEqual(self.jobs[-1]["suites"], ["cli"])
+            self.assertIn("host", self.jobs[-1]["units"])
+            self.assertEqual(self.jobs[-1]["carry"]["report"], 999)
+            result, = work["results"]
+            self.assertEqual(result["choice"]["hits"]["rust"]["origin"]["run"], 3)
+            self.assertEqual(result["choice"]["missing"], ["cli"])
+
+    def test_writer_claims_wait_for_the_same_target_and_verified_inputs(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event
+        from readiness import steps, waiting
+        table = steps(batch(1)["manifest"]["units"])
+        compile_job = table["produce-tests"]
+        restore = table["restore-tests"]
+        check = table["nextest"]
+        active = []
+        claimed = Barrier(2, timeout=10)
+        release = Event()
+
+        def writer():
+            active.append(compile_job)
+            claimed.wait()
+            self.assertTrue(release.wait(10))
+            active.remove(compile_job)
+
+        with ThreadPoolExecutor(1) as pool:
+            writing = pool.submit(writer)
+            claimed.wait()
+            try:
+                self.assertTrue(waiting(restore, restore["needs"], active))
+                self.assertTrue(waiting(check, check["needs"], active))
+                self.assertFalse(waiting(table["produce-host"], compile_job["needs"], active))
+            finally:
+                release.set()
+            writing.result()
+        self.assertFalse(waiting(restore, restore["needs"], active))
+        self.assertTrue(waiting(check, check["needs"], [restore]))
+        self.assertTrue(waiting(check, ["environment"]))
+        self.assertTrue(waiting(check, ["restore-tests"]))
+        self.assertFalse(waiting(check, check["needs"]))
+
+    def test_partial_workspace_and_legacy_sources_cannot_start(self):
+        from readiness import CAPABILITY, ready
+        item = batch(1)
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            work = flow.reserve(None, item)
+        task, = work["tasks"]
+        complete = task["units"].keys() - {"host"}
+        manifest = item["manifest"]
+        self.assertFalse(ready(task, complete, {}, manifest))
+        manifest["execution"] = {CAPABILITY: digest("version")}
+        self.assertTrue(ready(task, complete, {}, manifest))
+        for k in complete:
+            self.assertFalse(ready(task, complete - {k}, {}, manifest))
+        self.assertFalse(ready(task, complete, {"workspace":"already"}, manifest))
+        self.assertFalse(ready(dict(task,policy=dict(task["policy"],inherit=False)), complete, {}, manifest))
+
     def test_four_independent_submissions_before_delayed_receipt(self):
         data, platforms = self.four_targets()
         events = []

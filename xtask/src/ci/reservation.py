@@ -284,12 +284,25 @@ def operation(db, msg, now):
             request = update["request"]
             if command == "select":
                 if "choice" not in sub:
+                    task = update["task"]
+                    if update.get("workspace_only"):
+                        programs = update["programs"]
+                        require(consumer(task["plan"]) == update["consumer"]
+                                and task["policy"]["inherit"] and not sub.get("workspace")
+                                and "host" in task["units"]
+                                and programs.keys() == task["units"].keys() - {"host"}
+                                and all(row["compilation"] == task["units"][k] and row["scope"] == sub["scope"]
+                                        for k, row in programs.items()), "工作区生产输入不完整")
+                        task = dict(task, scripts={"rust": task["scripts"]["rust"]})
+                        sub["workspace"] = request
                     choice = execution.decision(
-                        update["task"],
+                        task,
                         update["programs"],
                         db.data.get("executions", {}),
                         datetime.fromtimestamp(now, timezone.utc),
                     )
+                    if update.get("workspace_only") and choice["hits"]:
+                        continue
                     execution.begin(db.data, request, {k: choice["keys"][k] for k in choice["missing"]}, now)
                     sub.update(choice=choice, execution=request)
                 require(sub["execution"] == request, "验收请求已更新")
@@ -299,6 +312,13 @@ def operation(db, msg, now):
                     "回传与选中范围不符",
                 )
                 execution.finish(db.data, request, update["proofs"])
+                if update.get("workspace_only"):
+                    require(command == "conclude" and sub.get("workspace")
+                            and update["proofs"].keys() == {"rust"} and not update.get("transfer"),
+                            "不能以工作区结论替代整体验收")
+                    sub.pop("choice")
+                    sub.pop("execution")
+                    continue
                 if command == "conclude" and update.get("transfer"):
                     from storage_refs import remember_transfer
                     remember_transfer(db.data, update)

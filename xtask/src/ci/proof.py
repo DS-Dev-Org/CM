@@ -102,6 +102,7 @@ def with_container_audit(api, plan, job, report):
 
 def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
     import bundles
+    import readiness
     from contract import contract
     from review import digest
     contract(plan)
@@ -114,6 +115,11 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
     producing = plan["role"] == "produce"
     if producing:
         inputs = dict(inputs,units={k:inputs["units"][k] for k in plan["units"]})
+    elif readiness.workspace(plan):
+        require(readiness.CAPABILITY in inputs["execution"] and "host" in inputs["units"]
+                and batch.get("workspace_only") and batch["choice"]["missing"] == ["rust"]
+                and not batch["choice"]["hits"] and policy["inherit"], "工作区验收未授权")
+        inputs = dict(inputs, units={k:v for k,v in inputs["units"].items() if k != "host"})
     require(plan["units"].keys() == inputs["units"].keys(), "计划目标与源码不符")
     witness.verify(plan,run,jobs,report,inputs)
     report = with_container_audit(api, plan, jobs[0], report)
@@ -142,7 +148,8 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
             else:
                 require(not compatibility.trusted(plan["dispatch"]["sha"])[1]["enabled"],
                         "缺少验收作业的实测快照")
-        require((plan["stages"],plan["suites"])==execution.stages(base,choice),"验收范围不符")
+        selected = dict(base, stages=readiness.TEST) if readiness.workspace(plan) else base
+        require((plan["stages"],plan["suites"])==execution.stages(selected,choice),"验收范围不符")
         origin=catalog.location(plan,run,item,"report","test-report")
         fixture=None
         if "rust" in choice["missing"] and any(a["name"]==f"cm-fixtures-{run['id']}-{run['run_attempt']}" for a in rows):

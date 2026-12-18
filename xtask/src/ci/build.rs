@@ -27,6 +27,18 @@ const OUTPUT: &str = "target/ci-output";
 pub(super) const REPORT: &str = "target/cache-report.json";
 const TEST_MODS: &str = "target/cm-test-mods";
 
+pub(super) fn workspace_only(plan: &Value) -> bool {
+    plan["schema"] == 3
+        && plan["role"] == "accept"
+        && plan["reuse"] == "auto"
+        && plan["carry"].is_null()
+        && plan["suites"] == json!([])
+        && plan["stages"] == json!(["setup", "compile", "test", "report"])
+        && plan["units"].as_object().is_some_and(|units| {
+            !units.contains_key("host") && units.keys().any(|k| k.starts_with("test-"))
+        })
+}
+
 pub(super) fn verify_storage_inputs(root: &Path) -> Result {
     programs::load(root).map(|_| ())
 }
@@ -526,7 +538,7 @@ pub(super) fn save_report(root: &Path, report: &Value) -> Result {
 fn finish_sccache(root: &Path, platform: &Platform, report: &mut Value) -> Result {
     // 全量恢复不会启动 sccache，也没有本次编译统计。不能把服务器缺失当作测试失败。
     if report["compile_counts"].as_object().is_some_and(|counts| {
-        counts.contains_key("host")
+        (counts.contains_key("host") || (report["workspace_only"] == true && !counts.is_empty()))
             && counts
                 .iter()
                 .all(|(key, count)| count == 0 && report["programs"][key]["action"] == "restored")
@@ -935,6 +947,38 @@ mod tests {
         assert!(glibc_symbols("DF *UND* (GLIBC_2.34) pthread_create").is_err());
         assert!(glibc_symbols("DF *UND* (GLIBC_PRIVATE) symbol").is_err());
         assert!(glibc_symbols("no version").is_err());
+    }
+
+    #[test]
+    fn early_workspace_cannot_authorize_smoke_or_package() {
+        let mut packet = json!({"schema":3, "role":"accept", "reuse":"auto", "carry":null,
+            "suites":[], "units":{"test-a":"fp"}, "stages":["setup","compile","test","report"]});
+        assert!(super::workspace_only(&packet));
+        for (key, value) in [
+            ("schema", json!(2)),
+            ("reuse", json!("retest")),
+            ("role", json!("produce")),
+            ("carry", json!({"report":7})),
+            ("suites", json!(["cli"])),
+            ("units", json!({"host":"fp"})),
+            (
+                "stages",
+                json!(["setup", "compile", "test", "smoke", "report"]),
+            ),
+            (
+                "stages",
+                json!(["setup", "compile", "test", "smoke", "package", "report"]),
+            ),
+        ] {
+            let old = std::mem::replace(&mut packet[key], value);
+            assert!(!super::workspace_only(&packet), "{key}");
+            packet[key] = old;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut report = json!({"workspace_only":true,"compile_counts":{"test-a":0},
+            "programs":{"test-a":{"action":"restored"}}});
+        super::finish_sccache(root.path(), &PLATFORMS[0], &mut report).unwrap();
+        assert_eq!(report["sccache"]["status"], "not_used");
     }
 
     #[test]

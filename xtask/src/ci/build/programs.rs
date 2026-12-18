@@ -153,6 +153,10 @@ pub(super) fn prepare(
         report["role"] = plan["role"].clone();
         if plan["role"] == "produce" {
             units.retain(|fp| selected.contains_key(&fp.unit.key()));
+        } else if super::workspace_only(&plan) {
+            // 只放宽 Host 的就绪顺序。测试、动态库及作者辅助程序仍需逐项齐备。
+            units.retain(|fp| !matches!(fp.unit, Unit::Host));
+            report["workspace_only"] = json!(true);
         } else if plan["role"] != "accept" {
             return Err("未登记的构建角色".into());
         }
@@ -350,13 +354,17 @@ pub(super) fn assemble(
 }
 
 pub(super) fn load(root: &Path) -> Result<Programs> {
+    load_for(root, false)
+}
+
+fn load_for(root: &Path, workspace: bool) -> Result<Programs> {
     let raw = fs::read(root.join(MANIFEST))?;
     let report: Value = serde_json::from_slice(&fs::read(root.join(super::REPORT))?)?;
     if report["manifest_sha256"] != fingerprint::sha(&raw) {
         return Err("程序清单与编译记录不一致".into());
     }
     let items: Programs = serde_json::from_slice(&raw)?;
-    if !items.contains_key("host")
+    if !(items.contains_key("host") || workspace && report["workspace_only"] == true)
         || !items
             .values()
             .any(|x| matches!(x.fingerprint.unit, Unit::Test { .. }))
@@ -373,7 +381,7 @@ pub(super) fn load(root: &Path) -> Result<Programs> {
 }
 
 pub(super) fn run(root: &Path, platform: &Platform, report: &mut Value) -> Result {
-    let programs = load(root)?;
+    let programs = load_for(root, true)?;
     nextest::verify(root, report)?;
     let helper = nextest::author_helper(root, platform, &programs)?;
     let args = [

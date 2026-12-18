@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 
+import readiness
+
 
 def require(value, message):
     if not value:
@@ -106,7 +108,9 @@ def validate_report(plan, run, report):
     require(report["pipeline"] == ("sccache" if plan["pipeline"] == "standard" else "mbx"), "流水线")
     require(sha256(report["manifest_sha256"]), "程序清单")
     programs = report["programs"]
-    require(("host" in programs or plan.get("role") == "produce") and all(sha256(v["sha256"]) and sha256(v["fingerprint"])
+    workspace = (readiness.workspace(plan) and report.get("workspace_only") is True
+                 and plan["units"].keys() == programs.keys())
+    require(("host" in programs or plan.get("role") == "produce" or workspace) and all(sha256(v["sha256"]) and sha256(v["fingerprint"])
             for v in programs.values()), "编译输入或二进制摘要")
     counts = report["compile_counts"]
     require(counts.keys() == programs.keys(), "实际编译清单")
