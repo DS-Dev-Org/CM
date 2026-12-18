@@ -20,6 +20,15 @@ def pair(i, seconds, **values):
 
 
 class Performance(unittest.TestCase):
+    def test_cgroup_events_are_optional_and_separate_from_exit_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "memory.events"
+            self.assertEqual(resources.memory_events(p), {})
+            p.write_text("max 31\noom 2\noom_kill 1\n", encoding="ascii")
+            self.assertEqual(resources.memory_events(p), {"oom":2, "oom_kill":1})
+            p.write_text("oom invalid\n", encoding="ascii")
+            self.assertEqual(resources.memory_events(p), {})
+
     def test_partial_table(self):
         damaged = b"23 44    process exited\n"
         self.assertEqual(list(resources.parse_table(damaged+b"28 44 4000 10000000 ld.exe\n",True)),

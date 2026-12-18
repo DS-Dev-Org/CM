@@ -65,11 +65,26 @@ def cancel_target(run, repository, actor, number, control, attempt, include_olde
     return pair == (control, attempt) or (include_older and pair < (control, attempt))
 
 
+def resource_failure(message, *, unassigned=False):
+    if unassigned:
+        return "no-runner"
+    lower = message.lower()
+    for label, signs in (
+        ("disk-full", ("no space left on device", "enospc", "disk full", "not enough space on the disk")),
+        ("memory-error", ("out of memory", "oom-kill", "oom_kill", "cannot allocate memory")),
+        ("sigkill", ("sigkill", "signal: 9", "signal 9")),
+        ("exit-137", ("exit code 137", "exit status 137")),
+    ):
+        if any(s in lower for s in signs):
+            return label
+    return None
+
+
 def infrastructure(conclusion, message):
     if conclusion != "failure":
         return None
     lower = message.lower()
-    if any(s in lower for s in ("assertion", "test result: failed", "test timeout", "could not compile",
+    if resource_failure(message) or any(s in lower for s in ("assertion", "test result: failed", "test timeout", "could not compile",
             "error[e", "out of memory", "oom", "sigkill", "exit code 137", "cancelled")):
         return None
     for name, signals in (

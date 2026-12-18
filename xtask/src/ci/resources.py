@@ -79,6 +79,14 @@ def tree(rows, root, excluded):
     return selected
 
 
+def memory_events(path=Path("/sys/fs/cgroup/memory.events")):
+    try:
+        rows = dict(s.split() for s in path.read_text(encoding="ascii").splitlines())
+        return {k:int(rows[k]) for k in ("oom", "oom_kill") if k in rows}
+    except (OSError, ValueError):
+        return {}
+
+
 class Sampler:
     def __init__(self):
         self.count = 0
@@ -138,9 +146,12 @@ def watch(root):
 
     threading.Thread(target=stop,daemon=True).start()
     data = Sampler()
+    start = memory_events() if sys.platform == "linux" else {}
     while True:
         try:
-            used = shutil.disk_usage(".").used
+            disk = shutil.disk_usage(".")
+            data.peak["disk_free_min_bytes"] = min(data.peak.get("disk_free_min_bytes", disk.free), disk.free)
+            used = disk.used
         except OSError:
             data.errors.add("disk-unavailable")
             used = None
@@ -150,7 +161,9 @@ def watch(root):
             current = {}
         data.observe(current, time.monotonic(), used)
         if done.wait(3 if sys.platform == "win32" else 1):
-            return data.result()
+            end = memory_events() if start else {}
+            events = {k:end[k]-v for k,v in start.items() if k in end and end[k]>=v}
+            return dict(data.result(), cgroup_events=events or None)
 
 
 if __name__ == "__main__":

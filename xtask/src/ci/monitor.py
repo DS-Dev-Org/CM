@@ -17,7 +17,7 @@ from timeline import job_times
 import performance
 import measurements
 from contract import contract
-from review import binding, cancel_target, decision, infrastructure, matches, require, retry_allowed
+from review import binding, cancel_target, decision, infrastructure, matches, require, resource_failure, retry_allowed
 
 CM = "DS-Dev-Org/CM"
 CONTROL = ".github/workflows/cm-acceptance.yml"
@@ -203,7 +203,11 @@ def collect(api, entry, actor, batch=None):
         except subprocess.CalledProcessError:
             annotations = []
         messages = [r["message"] for r in annotations if r.get("annotation_level") == "failure"]
-        attempt["infrastructure"] = infrastructure(run["conclusion"], "\n".join(messages))
+        message = "\n".join(messages)
+        resource = resource_failure(message, unassigned="unassigned" in times["jobs"][-1]["gaps"])
+        if resource:
+            attempt["resource_failure"] = resource
+        attempt["infrastructure"] = None if resource else infrastructure(run["conclusion"], message)
         if (plan.get("role") == "accept" and run["conclusion"] == "failure"
                 and "unassigned" not in times["jobs"][-1]["gaps"]
                 and not attempt["infrastructure"] and batch and batch.get("selected")):
@@ -381,6 +385,8 @@ def final_summary(state, result):
             for item in entry["attempts"]:
                 print(f"* [{item['id']}/{item['attempt']}]({item.get('job', item['url'])}) "
                       f"{item.get('conclusion', 'pending')} · {item.get('infrastructure') or ''}", file=output)
+                if item.get("resource_failure"):
+                    print(f"  * 资源诊断 {item['resource_failure']}", file=output)
                 if "seconds" in item:
                     if item.get("build_job"):
                         print(f"  * [manylinux 编译和工作区测试]({item['build_job']}) · "

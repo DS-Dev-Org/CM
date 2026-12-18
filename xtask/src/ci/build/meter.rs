@@ -62,6 +62,11 @@ pub(super) fn launch(
         run["requests"] = crate::ci::metrics::requests(trace.path())?;
     }
     run["exit"] = json!(output.status.code());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        run["signal"] = json!(output.status.signal());
+    }
     run["status"] = json!(if output.status.success() {
         "passed"
     } else {

@@ -112,3 +112,9 @@ Linux 的 Clippy 仍单独检查整个工作区及所有目标。工作区与文
 引导阶段分别在 Linux、macOS、Windows 读取 `nproc`、`hw.logicalcpu`、`Environment.ProcessorCount`。两个快检和全新作者容器从本次检出读取脚本，构建库在工作流生成时嵌入同一份脚本，旧候选无需提供新文件。主机启动 Docker 时不传入本机的 jobs，容器重新测量。原生 Ubuntu 冒烟另测一次。Rosetta 和交叉目标都读取实际运行编译的进程所在机器。
 
 对照日志中的 `CM bootstrap`、阶段的 `bootstrap_jobs`、`logical_cpu` 和 `cargo_build_jobs`。若前后数值不同，区分引导时的环境与当前进程的可用值。xtask 启动的编译以后者为准。保留原生工具的 jobserver 和原有测试组。这个改动不修改 Host 配方、链接器或 Docker 内存设置。
+
+### 进程、容量与磁盘
+
+先检查作业是否取得 runner。未分配且没有任何步骤时，`no-runner` 只计排队。已执行后收到信号 9 记作 `sigkill`，只看到退出码 137 则记作 `exit-137`。两者都不能单独证明内存耗尽。Unix 编译记录另存实际退出信号。检查进程树 RSS、Linux 可读取的 cgroup 在该阶段的 `oom` 与 `oom_kill` 事件增量，以及明确的内存错误。cgroup 事件可能来自同一组的其他进程，文件缺失或计数器重置保持缺测。
+
+`disk-full` 用于明确的空间不足信息，结合 `disk_free_min_bytes` 检查所在卷的最低可用字节数。缺少依据的失败继续保留原运行和诊断，不按网络故障重试。
