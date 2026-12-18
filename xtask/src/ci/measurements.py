@@ -5,7 +5,7 @@ import re
 
 from timeline import intervals
 
-AUTHOR = {"new","test","check","pack","other","cargo","probe","compile","dependency"}
+AUTHOR = {"new","test","check","pack","other","cargo","probe","compile","dependency","link"}
 FIXTURE = {"prepare","generate","copy","archive","load"}
 
 
@@ -30,7 +30,7 @@ def traces(folder):
             if name and event in {"new","test","check","pack"}:
                 windows[name].append((start,end))
                 cases[name].append(dict(action=event,start_us=start,seconds=length/1e6,success=ok=="1"))
-    result = {"author": {}, "fixture": {}, "commands":dict(cases)}
+    result = {"format":2, "author": {}, "fixture": {}, "commands":dict(cases)}
     for (category,event), samples in rows.items():
         merged = intervals(samples)
         result[category][event] = dict(count=len(samples), seconds=merged["seconds"]/1e6,
@@ -46,17 +46,23 @@ def compile_cost(report):
     workspace = [] if not runs else [r for r in runs if "host" not in r["units"]]
     host = [] if not runs else [r for r in runs if "host" in r["units"]]
     restored = sum(p.get("action") == "restored" for p in report.get("programs",{}).values())
-    generated = [row["trace"]["author"] for row in report.get("rust_tests", []) if row.get("trace")]
+    generated = [row["trace"] for row in report.get("rust_tests", []) if row.get("trace")]
     def count(event):
-        return sum(r.get(event,{}).get("count",0) for r in generated) if generated else None
+        if event == "link" and any(r.get("format", 1) < 2 for r in generated):
+            return None
+        return sum(r["author"].get(event,{}).get("count",0) for r in generated) if generated else None
+    requests = {k:sum(r["requests"][k] for r in workspace) for k in ("probe","compile","dependency","link")
+                if (workspace or restored) and all("requests" in r for r in workspace)}
     def seconds(group):
         return sum(r["seconds"] for r in group) if all("seconds" in r for r in group) else None
     return dict(workspace=dict(starts=len(workspace) if runs is not None or counts else None,
+                               requests=requests,
                                programs=sum(n for k,n in counts.items() if k != "host") if counts else None,
                                seconds=seconds(workspace) if runs is not None or counts else None),
                 host=dict(starts=counts.get("host"), seconds=seconds(host) if runs is not None or counts else None),
                 restored=restored, generated=dict(cargo=count("cargo"), compiles=count("compile"),
-                                                   dependencies=count("dependency"), probes=count("probe")))
+                                                   dependencies=count("dependency"), probes=count("probe"),
+                                                   link_requests=count("link")))
 
 
 def cache_cost(report):

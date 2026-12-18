@@ -50,7 +50,7 @@ impl Measure {
     }
 
     pub(super) fn finish(self, name: &str) -> Value {
-        let seconds = self.start.elapsed().as_secs_f64();
+        let duration = self.start.elapsed();
         let overhead = Instant::now();
         let usage = self
             .sampler
@@ -59,7 +59,8 @@ impl Measure {
             .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
             .unwrap_or_else(|| json!({"gaps":["sampler-unavailable"]}));
         let cpu = std::thread::available_parallelism().map(|n| n.get()).ok();
-        let row = json!({"started_ms":self.stamp,"seconds":seconds,"resources":usage,
+        let row = json!({"started_ms":self.stamp,"seconds":duration.as_secs_f64(),
+                         "duration_us":duration.as_micros(),"resources":usage,
                          "collection_seconds":overhead.elapsed().as_secs_f64(),"logical_cpu":cpu,
                          "cpu_source":"std::thread::available_parallelism"});
         println!("CM resource {name} {row}");
@@ -86,23 +87,49 @@ pub(super) fn quick(
     if name == "rust-tests" {
         let path = dir.join("performance.json");
         let metrics = report(root, "quick", platform, &path)?;
-        fs::write(path, serde_json::to_vec(&metrics)?)?;
+        fs::write(path, metrics)?;
     }
     status
 }
 
-pub(super) fn report(root: &Path, entry: &str, platform: &str, input: &Path) -> Result<Value> {
+pub(super) fn report(root: &Path, entry: &str, platform: &str, input: &Path) -> Result<Vec<u8>> {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let output = super::capture(
         command(root, python)
             .args(["-I", "-B", "xtask/src/ci/performance.py", entry, platform])
             .arg(input),
     )?;
-    Ok(serde_json::from_slice(&output.stdout)?)
+    Ok(output.stdout)
 }
 
-/// 只在作者集成用例的临时项目中充当 Cargo 和 rustc 的观察入口。
-pub(crate) fn measure_generated() -> std::process::ExitCode {
+/// 工作区只观察测试程序的 rustc 请求。已有编译包装器仍负责实际执行。
+pub(super) fn workspace(cmd: &mut std::process::Command) -> Result<tempfile::NamedTempFile> {
+    let trace = tempfile::NamedTempFile::new()?;
+    let wrapper = cmd
+        .get_envs()
+        .find(|(key, _)| *key == "RUSTC_WRAPPER")
+        .map(|(_, value)| value.map(|v| v.to_owned()))
+        .unwrap_or_else(|| env::var_os("RUSTC_WRAPPER"));
+    if let Some(previous) = wrapper.filter(|s| !s.is_empty()) {
+        cmd.env("CM_PREVIOUS_WRAPPER", previous);
+    }
+    cmd.env("RUSTC_WRAPPER", env::current_exe()?)
+        .env("CM_WORKSPACE_TRACE", trace.path());
+    Ok(trace)
+}
+
+pub(super) fn requests(file: &Path) -> Result<Value> {
+    let mut counts = json!({"probe":0,"dependency":0,"compile":0,"link":0});
+    for line in fs::read_to_string(file)?.lines() {
+        let (action, _) = line.split_once(',').ok_or("缺少编译计量")?;
+        let n = counts[action].as_u64().ok_or("未知编译计量")?;
+        counts[action] = json!(n + 1);
+    }
+    Ok(counts)
+}
+
+/// 作者项目另计 Cargo 启动，两个入口均不落盘命令行。
+pub(crate) fn measure_command() -> std::process::ExitCode {
     use std::io::Write;
     use std::process::{Command, ExitCode};
     let mut args = env::args_os().skip(1).peekable();
@@ -127,6 +154,12 @@ pub(crate) fn measure_generated() -> std::process::ExitCode {
         .iter()
         .any(|s| s.to_string_lossy().starts_with("--emit"));
     let primary = env::var_os("CARGO_PRIMARY_PACKAGE").is_some();
+    let link = compiler
+        && args.iter().any(|a| {
+            a.to_string_lossy()
+                .strip_prefix("--emit=")
+                .is_some_and(|values| values.split(',').any(|v| v == "link"))
+        });
     let action = match (compiler, emits, primary) {
         (false, _, _) => "cargo",
         (true, false, _) => "probe",
@@ -146,11 +179,19 @@ pub(crate) fn measure_generated() -> std::process::ExitCode {
         }
     };
     let elapsed = start.elapsed().as_micros();
-    let line = format!(
+    let mut line = format!(
         "{action},{stamp},{elapsed},{}\n",
         u8::from(status.success())
     );
-    let path = env::var_os("CM_GENERATED_PROJECT_TRACE").expect("作者计量文件");
+    if link {
+        line.push_str(&format!(
+            "link,{stamp},{elapsed},{}\n",
+            u8::from(status.success())
+        ));
+    }
+    let path = env::var_os("CM_GENERATED_PROJECT_TRACE")
+        .or_else(|| env::var_os("CM_WORKSPACE_TRACE"))
+        .expect("计量文件");
     if fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -158,7 +199,7 @@ pub(crate) fn measure_generated() -> std::process::ExitCode {
         .and_then(|mut file| file.write_all(line.as_bytes()))
         .is_err()
     {
-        eprintln!("生成项目计量写入失败");
+        eprintln!("编译计量写入失败");
         return ExitCode::FAILURE;
     }
     ExitCode::from(

@@ -170,6 +170,19 @@ def retry():
     assert [x["id"] for x in entry["attempts"]] == [71,72]
     assert not entry["verified"] and entry["attempts"][0]["url"] == "first"
 
+    def not_assigned(path, body=None):
+        if path.endswith("/annotations"):
+            return [dict(annotation_level="failure", message="The job was not acquired by Runner")]
+        data = api(path,body)
+        if path.endswith("/jobs"):
+            data["jobs"][0].update(runner_id=0,conclusion="cancelled")
+        return data
+
+    item = dict(plan=dict(plan,role="accept"),attempts=[dict(id=71,attempt=1,url="first")])
+    collect(not_assigned,item,actor,dict(selected={"host":True}))
+    assert not item["verified"] and len(item["attempts"]) == 1
+    assert item["attempts"][0]["seconds"]["job"] is None
+
 
 def native_jobs():
     result = run(80, 103, status="completed", conclusion="success")

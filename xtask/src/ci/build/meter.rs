@@ -45,10 +45,22 @@ pub(super) fn launch(
     keys: Vec<String>,
     cmd: &mut Command,
 ) -> Result<Output> {
+    let trace = if !keys.iter().any(|k| k == "host")
+        && std::env::var("CM_CI_METRICS").as_deref() != Ok("off")
+    {
+        Some(crate::ci::metrics::workspace(cmd)?)
+    } else {
+        None
+    };
     let (child, start, index) = begin(root, report, &keys, cmd)?;
     let output = child.wait_with_output()?;
     let run = &mut report["compiler_runs"][index];
-    run["seconds"] = json!(start.elapsed().as_secs_f64());
+    let duration = start.elapsed();
+    run["seconds"] = json!(duration.as_secs_f64());
+    run["duration_us"] = json!(duration.as_micros());
+    if let Some(trace) = trace {
+        run["requests"] = crate::ci::metrics::requests(trace.path())?;
+    }
     run["exit"] = json!(output.status.code());
     run["status"] = json!(if output.status.success() {
         "passed"

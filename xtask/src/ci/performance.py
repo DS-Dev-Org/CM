@@ -1,5 +1,8 @@
 """平台摘要和主仓读取同一组数值。未取得的服务端字段保留缺测，不能作为零耗时。"""
+import hashlib
+import io
 import json
+import zipfile
 import os
 from pathlib import Path
 import sys
@@ -40,26 +43,36 @@ def service_times(steps):
 
 def rust_intervals(measures, compiler, service):
     work, excluded = [], []
+    def micros(row):
+        return row["duration_us"] if "duration_us" in row else round(row["seconds"]*1_000_000)
+
+    def merge(events):
+        result = intervals(events)
+        return dict(duration_us=result["seconds"],
+                    seconds=result["seconds"]/1e6 if events else None,
+                    overlap=result["overlap"]/1e6 if events else None,
+                    intervals_us=result["intervals"])
+
     for key in ("prepare","restore","rust"):
-        work.extend(service.get(key,[]))
+        work.extend((round(a*1e6), round(b*1e6)) for a,b in service.get(key,[]))
     for key, row in measures.items():
         if key not in ("test-mods","rust-tests","setup","compile","test"):
             continue
-        start = row["started_ms"]/1000
-        end = start + row["seconds"]
+        start = row["started_ms"]*1000
+        end = start + micros(row)
         if key == "compile":
             for call in compiler:
                 if "host" not in call["units"] or "seconds" not in call:
                     continue
-                a = call["started_ms"]/1000
-                b = a + call["seconds"]
-                if not start <= a <= b <= end + 0.002:
+                a = call["started_ms"]*1000
+                b = a + micros(call)
+                if not start <= a <= b <= end + 2000:
                     raise ValueError("Host 编译时钟不在阶段内")
                 work.append((start,a))
                 excluded.append((a,b))
                 start = min(end,b)
         work.append((start,end))
-    return dict(rust=intervals(work), host=intervals(excluded))
+    return dict(rust=merge(work), host=merge(excluded))
 
 
 def document(report, entry, steps=None):
@@ -100,6 +113,38 @@ def document(report, entry, steps=None):
                 gaps=errors, performance="unpaired", cost="unpaired")
 
 
+def quick_report(data, artifact, run, batch, job, platform):
+    """PR 提供的是计量数据，不能作为调度或验收依据。只接收固定名称的少量 JSON。"""
+    from proof import exact
+    from review import require
+    origin = artifact["workflow_run"]
+    source = batch["candidate"]["source"]
+    require(artifact["name"] == "rust-tests-"+platform and not artifact["expired"] and
+            origin["id"] == job["run_id"] == run["id"] == batch["quick"]["id"] and
+            run["run_attempt"] == job["run_attempt"] == batch["quick"]["attempt"] and
+            origin["head_sha"] == run["head_sha"] == source["head_sha"] and
+            len(data) == artifact["size_in_bytes"] <= 8 << 20 and
+            artifact["digest"] == "sha256:"+hashlib.sha256(data).hexdigest(), "快检工件来源")
+    scopes = ("examples","workspace") if platform == "linux-x64" else ("abi","examples","runtime","sdk")
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        def read(name):
+            require(z.namelist().count(name)==1 and z.getinfo(name).file_size<=1<<20, "快检字段不完整")
+            return json.loads(z.read(name),object_pairs_hook=exact)
+        raw = read("performance.json")
+        require(raw["entry"]=="quick" and raw["platform"]==platform and raw["pipeline"]=="quick"
+                and raw["origin"]["run_id"]==str(run["id"])
+                and raw["origin"]["attempt"]==str(run["run_attempt"])
+                and raw["origin"]["sha"]==source["sha"], "快检计量批次")
+        report = dict(**raw["origin"],platform=platform,pipeline="quick",
+                      measurements={k:read(f"resource-{k}.json") for k in ("test-mods","rust-tests")},
+                      rust_tests=[read(k+"/result.json") for k in scopes])
+        local = document(report,"quick")
+        require(raw == local, "快检计量自检")
+        remote = document(report,"quick",job["steps"])
+        remote.update(artifact=artifact["id"],digest=artifact["digest"],job=job["id"])
+        return remote
+
+
 def render(row):
     def seconds(n):
         return "缺测" if n is None else f"{float(n):.3f} s"
@@ -119,9 +164,32 @@ def render(row):
     ))
 
 
+def paired(pairs, confirmed=False):
+    result = compare(pairs, confirmed=confirmed)
+    cohort = result["cohort"]
+    rate = result.get("median_reduction")
+    percent = "缺测" if rate is None else f"{rate:.3f}%"
+    growth = result.get("runner_growth")
+    change = "缺测" if growth is None else f"{growth:+.3f}%"
+    result["summary"] = (
+        f"{cohort['entry']} · {cohort['platform']} · {cohort['pipeline']} · {cohort['scenario']} · "
+        f"有效配对 {result['count']}/{len(pairs)}，功能异常 {result['functional_failures']}，"
+        f"降幅中位数 {percent}，目标 {result['target']}%，性能 {result['performance']}，"
+        f"退化 {result['regression']}，累计运行器用时变化 {change}，成本 {result['cost']}。")
+    return result
+
+
+def emit(rows, stream):
+    for row in rows:
+        print(row["summary"] if "pairs" in row else render(row), file=stream)
+
+
 def main(argv):
     if argv[0] == "compare":
-        result = compare(json.loads(Path(argv[1]).read_bytes()))
+        result = paired(json.loads(Path(argv[1]).read_bytes()), confirmed=argv[2:] == ["--confirmed"])
+        if os.getenv("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                emit([result], f)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         return
     entry, platform, filename = argv
@@ -139,7 +207,7 @@ def main(argv):
     row = document(report, entry)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-            print(render(row), file=f)
+            emit([row], f)
     print(json.dumps(row, allow_nan=False))
 
 

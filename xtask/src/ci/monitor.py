@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from proof import verify_results, failed_environment
@@ -203,6 +204,7 @@ def collect(api, entry, actor, batch=None):
         messages = [r["message"] for r in annotations if r.get("annotation_level") == "failure"]
         attempt["infrastructure"] = infrastructure(run["conclusion"], "\n".join(messages))
         if (plan.get("role") == "accept" and run["conclusion"] == "failure"
+                and "unassigned" not in times["jobs"][-1]["gaps"]
                 and not attempt["infrastructure"] and batch and batch.get("selected")):
             entry["environment_conflict"] = failed_environment(api, plan, run, batch["selected"])
         if plan.get("schema")!=3 and run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
@@ -297,6 +299,22 @@ def verify_quick_jobs(api, run, state=None):
             rows.append(dict(plan=dict(worker=worker, platform=platform, pipeline="quick", role="quick"),
                              attempts=[item]))
         state["controller_jobs"] = rows
+        if "created_at" in run and "batch" in state and run.get("conclusion") == "success":
+            for row in rows:
+                platform = row["plan"]["platform"]
+                job_id = row["attempts"][0]["seconds"]["jobs"][0]["id"]
+                try:
+                    job, = [j for j in jobs if j["id"] == job_id]
+                    base = f"repos/{CM}/actions/"
+                    items = api(base + f"runs/{run['id']}/artifacts?per_page=100")
+                    require(len(items["artifacts"]) == items["total_count"], "快检工件清单不完整")
+                    item, = [a for a in items["artifacts"] if a["name"] == "rust-tests-" + platform]
+                    require(type(item["id"]) is int and 0 < item["size_in_bytes"] <= 8 << 20, "快检报告大小")
+                    data = api(base + f"artifacts/{item['id']}/zip",binary=True)
+                    row["performance"] = performance.quick_report(data, item, run, state["batch"], job, platform)
+                except (KeyError, ValueError, TypeError, OSError, zipfile.BadZipFile,
+                        subprocess.SubprocessError, OverflowError, RuntimeError, RecursionError):
+                    row["missing_metrics"] = "unavailable-or-incompatible"
     return required <= {j["name"] for j in jobs if j["conclusion"] == "success"}
 
 
@@ -308,6 +326,11 @@ def final_summary(state, result):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         print(f"## CM Acceptance · {result}", file=output)
         flow.environment_audit.emit(state.get("flow", {}), output)
+        for job in state.get("controller_jobs", []):
+            if job.get("performance"):
+                performance.emit([job["performance"]],output)
+            elif job.get("missing_metrics"):
+                print(f"快检 {job['plan']['platform']} 计量缺失或版本不兼容", file=output)
         if "cost" in state:
             total = state["cost"]["totals"]
             measured = state["cost"]
@@ -368,7 +391,7 @@ def final_summary(state, result):
             elif entry.get("verified"):
                 describe(dict(entry,plan=entry.get("wire",entry["plan"])), output)
                 if entry.get("performance"):
-                    print(performance.render(entry["performance"]), file=output)
+                    performance.emit([entry["performance"]], output)
         for task in state.get("flow",{}).get("productions",{}).values():
             p = task["plan"]
             for item in task["attempts"]:
@@ -493,6 +516,10 @@ def manual(data):
         flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
         raise
     flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
+    failed = any(not r.get("verified") for r in state["results"])
+    state.update(decision="failure" if failed else "success", concluded_at=time.time(), clock="controller-observation")
+    state["cost"] = summarize([state])
+    persist(state)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as output:
         flow.environment_audit.emit(work, output)
         for entry in state["results"]:
@@ -501,7 +528,9 @@ def manual(data):
                 print(f"* [{row['id']}]({row['url']})",file=output)
             if entry["verified"]:
                 describe(entry,output)
-    return int(any(not r.get("verified") for r in state["results"]))
+                if entry.get("performance"):
+                    performance.emit([entry["performance"]], output)
+    return int(failed)
 
 
 def main(data):

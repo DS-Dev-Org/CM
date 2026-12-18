@@ -458,8 +458,9 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             report["measurements"][stage.name()] = measure.finish(stage.name());
             save_report(root, &report)?;
             if stage == Stage::Report {
-                report["performance"] =
+                let metrics =
                     super::metrics::report(root, "worker", platform.name, &root.join(REPORT))?;
+                report["performance"] = serde_json::from_slice(&metrics)?;
                 save_report(root, &report)?;
             }
             result?;

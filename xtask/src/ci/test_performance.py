@@ -61,7 +61,9 @@ class Performance(unittest.TestCase):
         self.assertEqual(platform["observations"]["rust"]["overlap"],10)
         self.assertEqual(platform["compilation"]["workspace"]["starts"],0)
         self.assertEqual(platform["compilation"]["restored"],26)
-        self.assertEqual(platform["compilation"]["generated"],dict(cargo=2,compiles=2,dependencies=2,probes=2))
+        self.assertEqual(platform["compilation"]["generated"],dict(cargo=2,compiles=2,dependencies=2,probes=2,link_requests=0))
+        trace.pop("format")
+        self.assertIsNone(measurements.compile_cost(report)["generated"]["link_requests"])
         self.assertEqual(platform["caches"]["archive"],dict(hits=1,requests=2,rate=.5))
         self.assertIsNone(platform["caches"]["sccache"]["requests"])
         timed = performance.document(report,"worker",[dict(name="恢复 sccache 快照",
@@ -104,6 +106,60 @@ class Performance(unittest.TestCase):
         self.assertEqual(comparison.compare(rows)["regression"],"repeat-pair")
         self.assertEqual(comparison.compare(rows[:1])["regression"],"insufficient")
         self.assertEqual(comparison.compare([pair(i,150,runner=450) for i in range(5)])["cost"],"record")
+
+    def test_raw_microseconds_decide(self):
+        rows = [pair(i,130) for i in range(5)]
+        for old,new in rows:
+            old["rust_us"],new["rust_us"] = 200000000,130000001
+        self.assertEqual(comparison.compare(rows)["performance"],"missed")
+        self.assertEqual(performance.rust_intervals(
+            {"test":dict(started_ms=1797612345678,duration_us=130000001)},[],{}
+        )["rust"]["duration_us"],130000001)
+
+    def test_platform_and_controller_summary(self):
+        import io
+        cases = [pair(i,n) for i,n in enumerate((110,120,130,140,150))]
+        for rows in (cases,cases[:4],cases+[pair(6,0,executed=False,scenario="reused")]):
+            stats = performance.paired(rows)
+            saved = json.loads(json.dumps(stats))
+            job, controller = io.StringIO(), io.StringIO()
+            performance.emit([stats], job)
+            performance.emit([saved], controller)
+            self.assertEqual(job.getvalue(), controller.getvalue())
+            self.assertEqual(saved["summary"]+"\n", controller.getvalue())
+            self.assertEqual(saved["performance"], "insufficient" if len(rows)<5 else "met")
+
+    def test_checked_quick_receipt(self):
+        import io
+        import hashlib
+        import zipfile
+        for platform in ("linux-x64","windows-x64"):
+            scopes = ("examples","workspace") if platform=="linux-x64" else ("abi","examples","runtime","sdk")
+            measures = {"test-mods":dict(started_ms=0,seconds=30), "rust-tests":dict(started_ms=20000,seconds=60)}
+            report = dict(platform=platform,pipeline="quick",measurements=measures,
+                          run_id="90",attempt="1",sha="b"*40,rust_tests=[dict(scope=k,starts=1) for k in scopes])
+            record = performance.document(report,"quick")
+            raw = io.BytesIO()
+            with zipfile.ZipFile(raw,"w") as z:
+                z.writestr("performance.json",json.dumps(record))
+                for key,value in measures.items():
+                    z.writestr(f"resource-{key}.json",json.dumps(value))
+                for r in report["rust_tests"]:
+                    z.writestr(r["scope"]+"/result.json",json.dumps(r))
+            data = raw.getvalue()
+            run = dict(id=90,head_sha="a"*40,run_attempt=1)
+            job = dict(id=91,run_id=90,run_attempt=1,steps=[])
+            batch = dict(candidate=dict(source=dict(head_sha=run["head_sha"],sha=report["sha"])),
+                         quick=dict(id=90,attempt=1))
+            item = dict(id=101,name="rust-tests-"+platform,expired=False,workflow_run=run,
+                        size_in_bytes=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest())
+            checked = performance.quick_report(data,item,run,batch,job,platform)
+            self.assertEqual(performance.render(checked),performance.render(dict(record,
+                gaps=[k for k in record["gaps"] if k!="pending-service-steps"])))
+            self.assertEqual(checked["observations"]["rust"]["duration_us"],80000000)
+            for bad in [dict(item,expired=True),dict(item,digest="sha256:"+"b"*64),dict(item,name="unexpected")]:
+                with self.assertRaises(ValueError):
+                    performance.quick_report(data,bad,run,batch,job,platform)
 
 
 if __name__ == "__main__":

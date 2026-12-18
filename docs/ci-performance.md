@@ -19,8 +19,8 @@
 - `measurements`（构建库）和快检的 `resource-*.json` 记录阶段的 UTC 起点、单调时长、可用逻辑 CPU 与采集收尾耗时。作业日志的 `CM resource` 与 JSON 同源。Linux 读 /proc，macOS 读 ps，Windows 读 Win32_Process。采样周期分别为 1、1、3 秒，排除采集器自身。只保留程序类别和数字，不保留命令行、工作目录、进程名原文和环境变量。
 - `tree_rss_bytes` 为进程树驻留集观测峰值，共享页可能重复计量。`cpu_cores` 为相邻采样间可跟踪的进程累计 CPU 秒增量除以时间增量。短进程可能漏采，不能作计费值。单次采样的 CPU 秒缺测。`disk_initial_bytes`、`disk_used_bytes` 是工作目录所在卷的起始与峰值用量，含其他进程。
 - `performance` 与快检的 `performance.json` 共用计算。`observations.rust` 合并准备、恢复、非 Host 编译及测试阶段，`host` 单列。快检测试阶段包含文档与示例包。待作业结束从服务端补恢复、上传和下载步骤，`pending-service-steps` 尚未补全时不能给正式配对结论。上传下载字节沿用控制端按实际 ZIP 计数的 `usage`。缓存命中率分别以已查询的归档及 sccache 命中加未命中为分母。未启动或分母未知时不显示百分比。
-- `rust_tests` 保留 nextest 枚举、运行区间和 JUnit 毫秒级用例时间。重叠量为各段时长之和减去区间并集。作者命令按临时项目记录，工具探测、Cargo 入口、依赖和主包编译分开。夹具记录准备、复制、生成、归档和加载。兼容性和通过结论仍取原始报告。
+- `rust_tests` 保留 nextest 枚举、运行区间和 JUnit 毫秒级用例时间。重叠量为各段时长之和减去区间并集。作者命令按临时项目记录，工具探测、Cargo 入口、依赖和主包编译分开。夹具记录准备、复制、生成、归档和加载。工作区的 `requests` 和作者侧的 `link_requests` 记录 rustc 请求，包括 `--emit=link`。一次链接请求的编译器总耗时含代码生成，链接器 CPU 与内存单列在资源采样的 `linker` 下。sccache 可能直接满足请求，实际命中与未命中取其统计。兼容性和通过结论仍取原始报告。
 
 ### 采集配对
 
-同一基线、候选输入、工具链、用例、断言、等价产物和结论下，分别采集 `auto`、`retest`、`rebuild`、`clean`、`cold`。按入口、平台、流水线、实测场景、测试选择、资源、缓存起点与优化项分组。同组输入为 JSON 数组，每项按基线、候选顺序保存两份记录。字段见 `comparison.KEYS` 和 `PROOFS`。另存唯一的 `origin`、`status`、`issues`、`executed` 及 `rust`、`wall`、`runner`、`queue` 秒数。用 `python -I -B xtask/src/ci/performance.py compare pairs.json` 重放。至少五对有效实跑才判定，逐对降幅取未舍入中位数，排除项保留原因。全复用仅分析调度和核验。真实回归不得自动重试。
+同一基线、候选输入、工具链、用例、断言、等价产物和结论下，分别采集 `auto`、`retest`、`rebuild`、`clean`、`cold`。按入口、平台、流水线、实测场景、测试选择、资源、缓存起点与优化项分组。同组输入为 JSON 数组，每项按基线、候选顺序保存两份记录。字段见 `comparison.KEYS` 和 `PROOFS`。另存唯一的 `origin`、`status`、`issues`、`executed` 及 `rust`、`wall`、`runner`、`queue` 秒数。用 `cargo xtask ci performance compare pairs.json` 重放。只有已核对独立复验记录时才加 `--confirmed`。两侧有 `rust_us` 时用其整数微秒值判定，禁止一侧使用浮点秒而另一侧使用整数微秒。至少五对有效实跑才判定，逐对降幅取未舍入中位数，排除项保留原因。全复用仅分析调度和核验。真实回归不得自动重试。

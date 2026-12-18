@@ -18,7 +18,7 @@ mod environment;
 mod fingerprint;
 mod manual;
 mod metrics;
-pub(crate) use metrics::measure_generated;
+pub(crate) use metrics::measure_command;
 mod plan;
 mod render;
 mod reports;
@@ -258,6 +258,13 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         [action, kind] if action == "worker-names" => workers::worker_names(kind.parse()?),
         [action] if action == "wait" => workers::wait(root),
         [action] if action == "report" => workers::report(root),
+        [action, mode, file, flags @ ..] if action=="performance" && mode=="compare" &&
+            (flags.is_empty() || flags==["--confirmed"]) => {
+                let python = if cfg!(windows) { "python" } else { "python3" };
+                run_command(command(root,python)
+                    .args(["-I","-B","-X","utf8","xtask/src/ci/performance.py","compare",file])
+                    .args(flags))
+            }
         [action, options @ ..] if action == "storage" => storage(root, options),
         [action, options @ ..] if action == "cache" => cache::run(root, options),
         [platform, options @ ..] if PLATFORMS.iter().any(|p| p.name == platform) => {
@@ -268,7 +275,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             "[--cache sccache|mbx|none]、ci prepare <平台>、ci fuzz、",
             "ci pr-plan <PR> <quick-run>、ci render-shell <组织/CM> <平台> <standard|mbx> [--test]、",
             "ci workers status|check|diff|sync、ci check-shells <组织/CM>、ci dispatch[-plan] <平台> <standard|mbx>、ci dispatch-plan <平台> <standard|mbx> --test <请求.json>、",
-            "ci cache <list|usage|prune|compare>、ci storage <status|list|usage|analyze|prune|reconcile|report>",
+            "ci cache <list|usage|prune|compare>、ci storage <status|list|usage|analyze|prune|reconcile|report>、",
+            "ci performance compare <配对.json> [--confirmed]",
         )
         .into()),
     }

@@ -12,8 +12,13 @@ mod lint;
 mod upstream;
 
 fn main() -> ExitCode {
-    if std::env::var_os("CM_GENERATED_PROJECT_TRACE").is_some() {
-        return ci::measure_generated();
+    if std::env::var_os("CM_GENERATED_PROJECT_TRACE").is_some()
+        || (std::env::var_os("CM_WORKSPACE_TRACE").is_some()
+            && std::env::args_os()
+                .nth(1)
+                .is_some_and(|a| Path::new(&a).file_stem().is_some_and(|s| s == "rustc")))
+    {
+        return ci::measure_command();
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
