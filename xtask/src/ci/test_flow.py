@@ -507,6 +507,75 @@ class Flow(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.exchange(None, a["dispatch"], "attach", updates=[info])
 
+    def four_targets(self):
+        data = batch(1)
+        platforms = ["linux-x64","linux-arm64","windows-x64","windows-arm64"]
+        default = data["plans"][0]
+        data["plans"] = []
+        for platform in platforms:
+            if platform.startswith("windows"):
+                environment = snapshot(arch="aarch64" if platform.endswith("arm64") else "x86_64")["identity"]
+            else:
+                environment = default["environment"]
+                if platform.endswith("arm64"):
+                    environment = dict(environment,runner="ubuntu-26.04-arm",host="aarch64-unknown-linux-gnu",
+                                       target="aarch64-unknown-linux-gnu")
+            data["plans"].append(dict(default,platform=platform,environment=environment,
+                                      worker=dict(default["worker"],repository=CM+"-build-"+platform)))
+        return data, platforms
+
+    def test_four_independent_submissions_before_delayed_receipt(self):
+        data, platforms = self.four_targets()
+        events = []
+        def submit(api, plan):
+            row = self.enqueue(api, plan)
+            events.append(("submit", plan["platform"], plan["role"]))
+            if row["id"] == 1:
+                raise TimeoutError("响应丢失")
+            return row
+        def delayed(api, plan, actor):
+            self.assertEqual(set(platforms),{p["platform"] for p in self.jobs})
+            self.assertEqual(self.jobs[0], plan)
+            events.append(("lookup",plan["platform"],plan["role"]))
+            return None if sum(a=="lookup" for a,_,_ in events)==1 else dict(id=1,attempt=1,url="link")
+        def observe(api, job, actor, context):
+            self.assertEqual(set(platforms),{p["platform"] for p in self.jobs})
+            events.append(("read",job["plan"]["platform"],job["attempts"][0]["id"]))
+        with patch.object(flow, "exchange", side_effect=self.exchange),patch.object(flow,"lookup",side_effect=delayed):
+            work=flow.reserve(None,data)
+            for _ in range(3):
+                self.assertFalse(flow.advance(None,data,work,7,submit,observe))
+        self.assertEqual(len(self.jobs),8)
+        self.assertEqual(len({j["request"] for j in self.jobs}),8)
+        self.assertEqual([x[0] for x in events[:9]], ["submit"]*8+["lookup"])
+        self.assertEqual(sum(x[0]=="lookup" for x in events),2)
+        self.assertEqual(sum(x[0]=="read" and x[2]==1 for x in events),2)
+
+    def test_accepts_are_all_submitted_before_first_lookup(self):
+        data, _ = self.four_targets()
+        def submit(api, plan):
+            row = self.enqueue(api, plan)
+            if row["id"] == 9:
+                raise TimeoutError()
+            return row
+        reads = []
+        def observe(api, job, actor, context):
+            if job["plan"]["role"] == "accept":
+                self.assertEqual(len(self.jobs),12)
+                reads.append(job["attempts"][0]["id"])
+            else:
+                self.collect(api,job,actor,context)
+        def find(api,plan,actor):
+            self.assertEqual(len(self.jobs),12)
+            self.assertEqual(self.jobs[8],plan)
+            return None if not reads else dict(id=9,attempt=1,url="link")
+        with patch.object(flow,"exchange",side_effect=self.exchange),patch.object(flow,"lookup",side_effect=find):
+            work = flow.reserve(None,data)
+            for _ in range(2):
+                self.assertFalse(flow.advance(None,data,work,7,submit,observe))
+        self.assertEqual(reads,[10,11,12,9,10,11,12])
+        self.assertEqual(len(self.jobs),12)
+
     def test_latest_uses_write_time_across_pages_and_isolates_forked_history(self):
         base = self.now
         rows = [

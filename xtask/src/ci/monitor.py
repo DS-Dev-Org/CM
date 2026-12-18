@@ -436,7 +436,7 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
         if "flow" in state:
             flow.withdraw(api,actor,control,control)
         for entry in state["results"]:
-            if "verified" not in entry:
+            if "verified" not in entry and entry["attempts"] and "unconfirmed" not in entry:
                 repo = entry["plan"]["worker"]["repository"]
                 cancel(api, repo, entry["attempts"][-1]["id"], actor, *key)
 

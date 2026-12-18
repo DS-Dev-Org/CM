@@ -112,8 +112,8 @@ def start(api, plan, actor, enqueue, owner):
         try:
             return enqueue(api, plan)
         except (subprocess.SubprocessError, TimeoutError, KeyError):
-            # 已保存派发意图，依据固定入口的请求编号找回，绝不因响应失联重发。
-            pass
+            # 先让所有就绪请求提交。观察阶段只按原计划找回，不再 POST。
+            return None
     return lookup(api, plan, actor)
 
 
@@ -332,11 +332,25 @@ def advance(api, batch, flow, actor, enqueue, collect):
             )
             require(not lineage.evaluate(api, flow, {k: v.get("references", []) for k, v in hits.items()},
                                          "restore"), "恢复前执行资格已撤销")
-            initial = start(api, wire, actor, enqueue, True)
-            require(initial, "验收派发未确认")
-            result = dict(plan=plan, wire=wire, attempts=[initial], choice=choice, programs=records)
+            result = dict(plan=plan, wire=wire, attempts=[], choice=choice, programs=records)
             flow["results"].append(result)
+            submit_accept(api, result, actor, enqueue)
+
+    # 任何一项运行首次不可见时，同一轮的其他验收已提交。
+    for task in flow["tasks"]:
+        plan = task["plan"]
+        key = consumer(plan)
+        result = next((r for r in flow["results"] if r["plan"] == plan), None)
+        if result is None:
+            continue
         if "verified" not in result:
+            if "unconfirmed" in result:
+                found = lookup(api, result["wire"], actor)
+                if not found:
+                    require(time.time()-result["unconfirmed"] < 300, "验收派发未确认，禁止重复提交")
+                    continue
+                result["attempts"].append(found)
+                result.pop("unconfirmed")
             current = dict(result, plan=result["wire"])
             collect(api, current, actor, dict(batch, choice=result["choice"], selected=result["programs"],
                                              consumed=task["consumed"]))
@@ -360,12 +374,10 @@ def advance(api, batch, flow, actor, enqueue, collect):
                             recorded["execution"] == digest([prior, "retry", failed["id"]]), "重试身份不同"
                         )
                         wire = dict(result["wire"], request=recorded["execution"], generation=2)
-                        next_run = start(api, wire, actor, enqueue, True)
-                        require(next_run, "验收重试未确认")
-                        result["attempts"].append(next_run)
                         result["wire"] = wire
                         result.pop("verified")
                         result.pop("error", None)
+                        submit_accept(api, result, actor, enqueue)
             if current.get("verified"):
                 if lineage.evaluate(api, flow, {"accept": lineage.summary(result)}, "conclude"):
                     result.update(verified=False, error="核验时规则已撤销")
@@ -395,6 +407,14 @@ def advance(api, batch, flow, actor, enqueue, collect):
         lineage.finalize(api, flow)
         flow["environment_report"] = environment_audit.document(flow)
     return done
+
+
+def submit_accept(api, result, actor, enqueue):
+    result["unconfirmed"] = time.time()
+    initial = start(api, result["wire"], actor, enqueue, True)
+    if initial:
+        result["attempts"].append(initial)
+        result.pop("unconfirmed")
 
 
 def withdraw(api, actor, caller, control, *, finish=False, pause=time.sleep):
