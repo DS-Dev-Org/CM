@@ -64,12 +64,18 @@ pub(super) fn launch(
     } else {
         None
     };
+    let timing = super::timings::Capture::start(cmd);
     let (child, start, index) = begin(root, report, &keys, cmd)?;
     let output = child.wait_with_output()?;
     let run = &mut report["compiler_runs"][index];
     let duration = start.elapsed();
     run["seconds"] = json!(duration.as_secs_f64());
     run["duration_us"] = json!(duration.as_micros());
+    if let Some(chart) = timing {
+        run["timing"] = chart
+            .finish(root, index)
+            .unwrap_or_else(|_| json!({"status":"unavailable"}));
+    }
     if let Some(trace) = trace {
         run["requests"] = crate::ci::metrics::requests(trace.path())?;
     }

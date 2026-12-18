@@ -113,10 +113,15 @@ def document(report, entry, steps=None):
     platform = report["platform"]
     measured = windows["rust"]["seconds"] if ran else None
     origin = {key:report.get(key) for key in ("run_id","attempt","sha","request")}
+    compilation = compile_cost(report)
+    if "compiler_runs" in report and (not report["compiler_runs"] or
+                                      any("timing" in r for r in report["compiler_runs"])):
+        compilation["timelines"] = [dict(invocation=r["id"], **r.get("timing",{"status":"unavailable"}))
+                                    for r in report["compiler_runs"]]
     return dict(version=1, origin=origin, entry=entry, platform=platform,
                 pipeline=report.get("pipeline"), mode=report.get("reuse"), goal=target(entry,platform),
                 observations=windows, rust_seconds=measured, executed=ran, tests=tests,
-                compilation=compile_cost(report), caches=cache_cost(report), resources=resources,
+                compilation=compilation, caches=cache_cost(report), resources=resources,
                 service={k:intervals(rows)["seconds"] for k,rows in service.items()},
                 gaps=errors, performance="unpaired", cost="unpaired")
 
@@ -163,9 +168,13 @@ def render(row):
         return "缺测" if n is None else str(int(n))
     parallel = ", ".join(f"{k} {value(r.get('logical_cpu'))}/{value(r.get('cargo_build_jobs'))}"
                          for k, r in row["resources"].items())
+    charts = compilation.get("timelines")
+    timing = ("缺测" if charts is None else "本次未生成" if not charts else
+              f"已取得 {sum('sha256' in c for c in charts)}/{len(charts)} 份")
     return "\n".join((
         f"#### Rust · {row['entry']} · {row['platform']} · {row['pipeline']}",
         f"逻辑 CPU / Cargo jobs · {parallel or '缺测'}",
+        f"编译时间线 · {timing}",
         f"实跑阶段观测 {seconds(row['rust_seconds'])}，独立 Host 编译 {seconds(compilation['host']['seconds'])}。"
         f"目标 {row['goal']}%，性能 {row['performance']}，成本 {row['cost']}。",
         f"工作区启动 {value(compilation['workspace']['starts'])}，恢复程序 {compilation['restored']}。"

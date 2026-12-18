@@ -9,6 +9,7 @@ mod meter;
 mod nextest;
 mod programs;
 mod recipe;
+mod timings;
 pub(super) use matrix::{verify_matrix, verify_move};
 use recipe::Cache;
 

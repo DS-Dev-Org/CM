@@ -125,6 +125,10 @@ class Performance(unittest.TestCase):
         self.assertEqual(times["host"]["seconds"],110)
         result = performance.document(dict(platform="linux-x64",rust_tests=[],measurements={}),"worker")
         self.assertIsNone(result["rust_seconds"])
+        restored = performance.document(dict(platform="linux-x64", compiler_runs=[], measurements={},
+                                             compile_counts={"host":0}), "worker")
+        self.assertEqual(restored["compilation"]["timelines"], [])
+        self.assertIn("本次未生成", performance.render(restored))
 
     def test_five_pairs_and_boundary(self):
         rows = [pair(i,v) for i,v in enumerate((110,120,130,140,150))]
