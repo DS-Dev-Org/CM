@@ -102,6 +102,8 @@ def document(report, entry, steps=None):
                               peak=data.get("peak",{}), gaps=data.get("gaps",[]))
         if "cargo_build_jobs" in m:
             resources[key].update({k:m.get(k) for k in ("cpu_source","logical_cpu","cargo_build_jobs","cpu_error")})
+            if "bootstrap_jobs" in m:
+                resources[key]["bootstrap_jobs"] = m["bootstrap_jobs"]
             n = m.get("logical_cpu")
             if (type(n) is not int or n <= 0 or type(m["cargo_build_jobs"]) is not int
                     or n != m["cargo_build_jobs"] or m.get("cpu_error")):

@@ -62,6 +62,11 @@ impl Measure {
                          "duration_us":duration.as_micros(),"resources":usage,
                          "collection_seconds":overhead.elapsed().as_secs_f64()});
         super::cpu::current().record(&mut row);
+        row["bootstrap_jobs"] = json!(
+            env::var("CARGO_BUILD_JOBS")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+        );
         println!("CM resource {name} {row}");
         row
     }

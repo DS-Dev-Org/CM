@@ -106,3 +106,9 @@ Linux 的 Clippy 仍单独检查整个工作区及所有目标。工作区与文
 ## 编译并行度
 
 同一 xtask 进程仅在本机探测一次可用逻辑 CPU。每个受管子命令用该读数设置 `CARGO_BUILD_JOBS`，保留父进程的 jobserver 参数。阶段记录中 `logical_cpu` 是实测值，`cpu_source` 是探测来源，`cargo_build_jobs` 是下发值。探测失败时读数与下发值均为空，`cpu_error` 记录错误类别，清除旧值并使用工具默认行为。显示缺测或读数不匹配的样本不能用于并行度验收。另需从嵌套编译进程核对实际继承情况。
+
+### 引导编译与容器
+
+引导阶段分别在 Linux、macOS、Windows 读取 `nproc`、`hw.logicalcpu`、`Environment.ProcessorCount`。两个快检和全新作者容器从本次检出读取脚本，构建库在工作流生成时嵌入同一份脚本，旧候选无需提供新文件。主机启动 Docker 时不传入本机的 jobs，容器重新测量。原生 Ubuntu 冒烟另测一次。Rosetta 和交叉目标都读取实际运行编译的进程所在机器。
+
+对照日志中的 `CM bootstrap`、阶段的 `bootstrap_jobs`、`logical_cpu` 和 `cargo_build_jobs`。若前后数值不同，区分引导时的环境与当前进程的可用值。xtask 启动的编译以后者为准。保留原生工具的 jobserver 和原有测试组。这个改动不修改 Host 配方、链接器或 Docker 内存设置。

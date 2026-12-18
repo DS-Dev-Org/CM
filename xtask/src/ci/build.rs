@@ -251,6 +251,9 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         && !native
         && env::var("AUDITWHEEL_POLICY").as_deref() != Ok("manylinux_2_28")
     {
+        let mut native_cpu = json!({});
+        super::cpu::current().record(&mut native_cpu);
+        println!("CM native before container {native_cpu}");
         let mount = format!("{}:/cm", root.display());
         let uid = local_id(root, "-u")?;
         let gid = local_id(root, "-g")?;
@@ -269,8 +272,6 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "--env",
             "GH_TOKEN",
             "--env",
-            "CARGO_BUILD_JOBS",
-            "--env",
             "CARGO_HOME=/cm/target/ci-home/cargo",
             "--env",
             "RUSTUP_HOME=/cm/target/ci-home/rustup",
@@ -281,6 +282,9 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "--workdir",
             "/cm",
             image,
+            "sh",
+            "xtask/src/ci/jobs.sh",
+            "--",
             "bash",
             "xtask/src/ci/setup.sh",
             platform.host,

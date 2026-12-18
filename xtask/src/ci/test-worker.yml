@@ -27,7 +27,6 @@ jobs:
       CM_PLAN: ${{ inputs.plan }}
 @LINUX_PHASE@
       CM_TEST_COLD: ${{ fromJSON(inputs.plan).reuse == 'cold' }}
-      CARGO_BUILD_JOBS: "4"
       CM_CI_DOCKER_MEMORY: 16g
     steps:
       - name: 核对计划和固定入口
@@ -62,6 +61,7 @@ jobs:
         run: |
           git config --global --add safe.directory "$(pwd -P)"
           [[ "$(git rev-parse HEAD)" == "$CM_EXPECTED_SHA" ]]
+@PROBE_JOBS@
 @CONTAINER_SETUP@      - uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7
         id: restore-deps
         if: steps.checkout.outcome == 'success' && steps.guard.outputs.deps == 'true'
