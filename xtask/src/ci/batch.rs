@@ -135,7 +135,7 @@ pub(super) fn prepare(
     };
     Ok(
         json!({"manifest":manifest,"candidate":identity, "route":route, "quick":{"id":quick,"attempt":run["run_attempt"],
-        "status":run["status"], "conclusion":run["conclusion"]}, "targets":selected,
+        "status":run["status"], "conclusion":run["conclusion"], "merge_sha":source.sha}, "targets":selected,
         "worker_heads":heads, "dispatch":dispatch, "plans":plans}),
     )
 }

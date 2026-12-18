@@ -207,7 +207,12 @@ def collect(api, entry, actor, batch=None):
         if (plan.get("role") == "accept" and run["conclusion"] == "failure"
                 and "unassigned" not in times["jobs"][-1]["gaps"]
                 and not attempt["infrastructure"] and batch and batch.get("selected")):
-            entry["environment_conflict"] = failed_environment(api, plan, run, batch["selected"])
+            try:
+                entry["environment_conflict"] = failed_environment(api, plan, run, batch["selected"], attempt)
+            except (KeyError, ValueError, TypeError, OverflowError, RecursionError, OSError,
+                    zipfile.BadZipFile, subprocess.SubprocessError):
+                # 本平台仍失败，不得据此补编、重试或取消其他平台。
+                entry["error"] = "失败报告或来源核验失败"
         if plan.get("schema")!=3 and run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
             entry["attempts"].append(enqueue(api, plan))
             return

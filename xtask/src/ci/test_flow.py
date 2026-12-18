@@ -629,6 +629,79 @@ class Flow(unittest.TestCase):
         self.assertFalse(ready(task, complete, {"workspace":"already"}, manifest))
         self.assertFalse(ready(dict(task,policy=dict(task["policy"],inherit=False)), complete, {}, manifest))
 
+    def test_stale_quick_and_cancelled_subscriber_leave_peer_and_grace_intact(self):
+        from coordination import Ledger, GRACE
+        from review import decision
+        a, b = batch(1), batch(2)
+        source = a["candidate"]["source"]
+        a.update(quick=dict(id=81, attempt=1, merge_sha=source["sha"]),
+                 route=dict(targets=[dict(platform="linux-x64", suites=["cli"], blocked_by=None)]))
+        quick = dict(id=81, run_attempt=1, status="completed", conclusion="success",
+                     referenced_workflows=[dict(sha=source["sha"], ref="refs/pull/1/merge",
+                         path=CM + "/.github/workflows/cm-quick.yml@" + source["sha"])])
+        newer = deepcopy(a)
+        newer["candidate"]["source"].update(sha="7"*40, base_sha="9"*40)
+        newer["quick"]["merge_sha"] = "7"*40
+        result = [dict(plan=newer["plans"][0], verified=True)]
+        self.assertEqual(decision(newer, newer["candidate"], quick, result), "stale")
+        self.assertEqual(decision(a, a["candidate"], quick, result), "stale")
+        self.assertEqual(decision(a, a["candidate"], quick, [dict(plan=a["plans"][0], verified=True)]),
+                         "success")
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            first = flow.reserve(None, a)
+            self.assertFalse(flow.advance(None, a, first, 7, self.enqueue, lambda *_: None))
+            flow.reserve(None, b)
+            flow.withdraw(None, 7, a["dispatch"], a["dispatch"])
+            db = Ledger(self.ledger)
+            self.assertEqual(len(db.producers), 2)
+            peer = flow.consumer(b["plans"][0])
+            now = self.now.timestamp() + GRACE
+            for token, p in db.producers.items():
+                self.assertEqual(set(p["subscribers"]), {peer})
+                self.assertIsNone(db.cancel(token, 1, now, dict(id=p["run"],attempt=1,status="in_progress")))
+            db.unsubscribe(peer, now)
+            for token, p in db.producers.items():
+                running = dict(id=p["run"], attempt=1, status="in_progress")
+                self.assertIsNone(db.cancel(token, 1, now + GRACE - 1, running))
+                self.assertEqual(db.cancel(token, 1, now + GRACE, running), p["run"])
+            self.assertFalse(db.active)
+
+    def test_failed_windows_assertion_keeps_linux_and_waits_for_delayed_peer(self):
+        from review import decision
+        data, platforms = self.four_targets()
+        data.update(quick=dict(id=92,attempt=1),
+                    route=dict(targets=[dict(platform=p, suites=["cli"], blocked_by=None) for p in platforms]))
+        quick = dict(id=92, run_attempt=1, status="completed", conclusion="success")
+        starts = []
+
+        def inject(api, entry, actor, context):
+            plan = entry["plan"]
+            if plan["role"] == "accept":
+                platform = plan["platform"]
+                if platform == "linux-arm64" and platform not in starts:
+                    starts.append(platform)
+                    return
+                if platform == "windows-arm64":
+                    entry["attempts"][0].update(conclusion="failure", infrastructure=None)
+                    entry.update(verified=False, error="assertion: test-example-lib-example")
+                    return
+            self.collect(api, entry, actor, context)
+
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            work = flow.reserve(None, data)
+            self.assertFalse(flow.advance(None, data, work, 7, self.enqueue, inject))
+            saved = deepcopy(work["results"][0])
+            self.assertTrue(saved["verified"])
+            self.assertTrue(flow.advance(None, data, work, 7, self.enqueue, inject))
+            self.assertEqual(dict(saved, references=[]), work["results"][0])
+            self.assertEqual([e["verified"] for e in work["results"]], [True, True, True, False])
+            failed = work["results"][-1]
+            self.assertIn("test-example-lib-example", failed["error"])
+            self.assertEqual(self.jobs[failed["attempts"][0]["id"] - 1], failed["wire"])
+            self.assertFalse(self.ledger["retries"])
+            self.assertEqual([j["platform"] for j in self.jobs if j["role"] == "accept"], platforms)
+            self.assertEqual(decision(data, data["candidate"], quick, work["results"]), "failure")
+
     def test_four_independent_submissions_before_delayed_receipt(self):
         data, platforms = self.four_targets()
         events = []

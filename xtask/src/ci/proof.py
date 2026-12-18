@@ -7,7 +7,7 @@ import re
 import subprocess
 import zipfile
 
-from review import matches, require, validate_report
+from review import matches, require, sha256, validate_report
 import execution
 from cost import consumption
 import catalog
@@ -187,17 +187,30 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
                 usage=consumption(report,rows,downloads), environment_checks=checks)
 
 
-def failed_environment(api, plan, run, selected):
+def failed_environment(api, plan, run, selected, evidence):
     """只接受已认证、未启动编译和测试的恢复阶段工具差异。普通失败维持原结论。"""
     data, basis = compatibility.trusted(plan["dispatch"]["sha"])
     if not basis["enabled"]:
         return None
     repo = plan["worker"]["repository"]
-    received, report, _, _ = checked(api, repo, run)
+    received, report, item, _ = checked(api, repo, run)
     require(received == plan and report["run_id"] == run["id"] and report["attempt"] == run["run_attempt"]
             and report["source"] == plan["source"] and report["worker"] == plan["worker"]
             and report["dispatch"] == plan["dispatch"] and report["request"] == plan["request"],
             "验收冲突来源不符")
+    # 失败报告只用作诊断，不生成通过凭据。原文留在绑定到该次运行的工件内。
+    evidence.update(artifact_id=item["id"], digest=item["digest"])
+    failures = []
+    for row in report.get("rust_tests", []):
+        require(isinstance(row, dict), "失败报告格式")
+        for target, case, reason in row.get("failures", []):
+            if (reason in ("failed", "timeout", "abort") and isinstance(target, str)
+                    and isinstance(case, str) and sha256(row["inputs"]["binaries"][target])):
+                failures.append(dict(target=target, case=case, status=reason,
+                                     sha256=row["inputs"]["binaries"][target]))
+    if failures:
+        evidence["failed_cases"] = failures
+        return None
     if (not report.get("missing_units") or report.get("compiler_runs") or report.get("rust_tests")
             or report.get("suites") or report.get("test_misses")):
         return None

@@ -163,6 +163,16 @@ def decision(batch, current, quick, results):
         return "stale"
     if quick["id"] != batch["quick"]["id"] or quick["run_attempt"] != batch["quick"]["attempt"]:
         return "stale"
+    if "merge_sha" in batch["quick"]:
+        # pull_requests 会反映更新后的基线，实际执行的可复用工作流仍绑定原合并提交。
+        source = candidate["source"]
+        merge = batch["quick"]["merge_sha"]
+        path = f"{source['repository']}/.github/workflows/cm-quick.yml@{merge}"
+        reference = f"refs/pull/{source['pr']}/merge"
+        if (source["sha"] != merge or not any(
+                row.get("sha") == merge and row.get("ref") == reference and row.get("path") == path
+                for row in (quick.get("referenced_workflows") or []))):
+            return "stale"
     if quick["status"] != "completed":
         return "pending"
     if quick["conclusion"] != "success":
