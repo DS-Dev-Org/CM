@@ -235,6 +235,7 @@ pub(super) fn assemble(
         index.environment = report["environments"]["worker"].clone();
     }
     let mut sorted = needed;
+    let mut batches = super::batches::plan(&test_targets, all_tests);
     sorted.sort_by_key(|u| matches!(u.unit, Unit::Host));
     record(root, &programs)?;
     for fp in sorted {
@@ -269,13 +270,14 @@ pub(super) fn assemble(
                 .join("target/ci-workspace")
                 .join(nextest::author_binary()),
             Unit::Test { .. } => {
-                if test_files.is_empty() {
-                    let inputs = if test_targets.len() == all_tests {
-                        test_targets.as_slice()
-                    } else {
-                        std::slice::from_ref(&fp)
-                    };
-                    test_files = nextest::compile(root, platform, mode, &cargo, inputs, report)?;
+                if let Some(inputs) = batches.remove(&key) {
+                    for (unit, file) in
+                        nextest::compile(root, platform, mode, &cargo, &inputs, report)?
+                    {
+                        if test_files.insert(unit, file).is_some() {
+                            return Err("重复生成测试程序".into());
+                        }
+                    }
                 }
                 test_files
                     .remove(&key)
@@ -316,6 +318,7 @@ pub(super) fn assemble(
     );
     report["manifest_sha256"] = json!(hash_file(&root.join(MANIFEST))?);
     if programs.len() != units.len()
+        || !batches.is_empty()
         || !test_files.is_empty()
         || units.iter().any(|fp| {
             programs

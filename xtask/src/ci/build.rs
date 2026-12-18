@@ -4,6 +4,7 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 mod artifacts;
+mod batches;
 mod matrix;
 mod meter;
 mod nextest;
