@@ -28,11 +28,18 @@ assert len(cases) == 5
 assert expand(["model-io"], False) == ["resume", "tools"]
 assert expand(["translation"], True) == ["translation"]
 for target in ("x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"):
-    model = Mock()
-    with patch.dict(sys.modules, {"model_io": model}):
+    model, translation = Mock(), Mock()
+    with patch.dict(sys.modules, {"model_io": model, "macos.translation": translation}):
+        driver["run_case"]("translation", "cm", target, "fixtures")
         driver["run_case"]("budget", "cm", target, "fixtures")
         driver["run_case"]("tools", "cm", target, "fixtures")
     changes = {"startup_timeout": 120} if target == "x86_64-apple-darwin" else {}
+    model.check_transcript_redraw.assert_called_once_with()
+    model.check_translation.assert_called_once_with("cm", "fixtures", **changes)
+    if target.endswith("-apple-darwin"):
+        translation.author_translation.assert_called_once_with(driver["ROOT"], "cm", target, "fixtures")
+    else:
+        translation.author_translation.assert_not_called()
     model.check_budget.assert_called_once_with("cm", "fixtures", **changes)
     model.check_tools.assert_called_once_with("cm", "fixtures")
 for names, posix in ((["translation"], False), (["artifact-probe"], True), (["other"], True)):
@@ -85,8 +92,8 @@ def exercise(tests):
         path.write_text(source.replace(old, new, 1), encoding="utf-8")
 
     body = (tests / "model_io.py").read_bytes()
-    edit("model_io.py", "def check_translation(binary, fixtures):",
-         'def check_translation(binary, fixtures):\n    print(os.environ["ImageVersion"])')
+    signature = next(line for line in body.decode().splitlines() if line.startswith("def check_translation("))
+    edit("model_io.py", signature, signature + '\n    print(os.environ["ImageVersion"])')
     for case in ("translation", "budget", "cli"):
         reads = set()
         driver["scripts"](case, tests, True, reads)
@@ -108,8 +115,7 @@ def exercise(tests):
     now = time.time()
     origin = dict(run=10, attempt=2, id=27, sha="a" * 40)
     report = dict(suites=first, created=now - 30, expires=now + 3600, origin=origin)
-    edit("model_io.py", "def check_translation(binary, fixtures):",
-         "def check_translation(binary, fixtures):\n    assert binary is not None")
+    edit("model_io.py", signature, signature + "\n    assert binary is not None")
     assert changed(before) == {"translation"}
     ran.clear()
     second = driver["execute"](cases, current, [report], set(), ran.append)

@@ -226,9 +226,9 @@ def translation(master, pump, display, buf):
     pump(0.8)
 
 
-def check_translation(binary, fixtures):
+def check_translation(binary, fixtures, *, startup_timeout=35):
     with session(binary, fixtures, ["translator"]) as (root, home, env, requests, _, _):
-        check_tui(binary, root, env, scenario=translation)
+        check_tui(binary, root, env, scenario=translation, startup_timeout=startup_timeout)
         assert len(requests) == 2
         assert messages(requests[0]["input"], "user").count("Hello world") == 1
         assert "English answer" in messages(requests[1]["input"], "assistant")
