@@ -10,6 +10,21 @@ import threading
 import time
 
 
+def parse_table(raw, windows):
+    """进程退出后部分计数器可能为空，逐行处理，不能丢掉同批其他进程。"""
+    for line in raw.decode(errors="replace").splitlines():
+        try:
+            pid, parent, rss, clock, name = line.split(maxsplit=4)
+            if windows:
+                yield int(pid), int(parent), name, int(rss), int(clock)/10_000_000
+            else:
+                days, _, value = clock.rpartition("-")
+                cpu = sum(float(v) * 60**i for i,v in enumerate(reversed(value.split(":"))))
+                yield int(pid), int(parent), name, int(rss)*1024, cpu + int(days or 0)*86400
+        except (ValueError, OverflowError):
+            continue
+
+
 def process_table():
     if sys.platform == "linux":
         ticks = os.sysconf("SC_CLK_TCK")
@@ -29,17 +44,11 @@ def process_table():
                "$_.WorkingSetSize,($_.UserModeTime+$_.KernelModeTime),$_.Name }")
         raw = subprocess.check_output(["powershell.exe","-NoProfile","-NonInteractive","-Command",cmd],
                                       stderr=subprocess.DEVNULL, timeout=10)
-        for line in raw.decode(errors="replace").splitlines():
-            pid, parent, rss, cpu, name = line.split(maxsplit=4)
-            yield int(pid), int(parent), name, int(rss), int(cpu)/10_000_000
+        yield from parse_table(raw, True)
     elif sys.platform == "darwin":
         raw = subprocess.check_output(["ps","-axo","pid=,ppid=,rss=,time=,comm="],
                                       stderr=subprocess.DEVNULL, timeout=5)
-        for line in raw.decode(errors="replace").splitlines():
-            pid, parent, rss, clock, name = line.split(maxsplit=4)
-            days, _, value = clock.rpartition("-")
-            cpu = sum(float(v) * 60**i for i,v in enumerate(reversed(value.split(":"))))
-            yield int(pid), int(parent), name, int(rss)*1024, cpu + int(days or 0)*86400
+        yield from parse_table(raw, False)
     else:
         raise OSError("unsupported")
 

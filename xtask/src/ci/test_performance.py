@@ -20,6 +20,13 @@ def pair(i, seconds, **values):
 
 
 class Performance(unittest.TestCase):
+    def test_partial_table(self):
+        damaged = b"23 44    process exited\n"
+        self.assertEqual(list(resources.parse_table(damaged+b"28 44 4000 10000000 ld.exe\n",True)),
+                         [(28,44,"ld.exe",4000,1)])
+        self.assertEqual(list(resources.parse_table(damaged+b"32 10 12 1:02.50 /usr/bin/ld\n",False)),
+                         [(32,10,"/usr/bin/ld",12288,62.5)])
+
     def test_archive_transfer_needs_both_receipts(self):
         sample = (b"time Received 123 of 123 (100.0%), 91.7 MBs/sec\n"
                   b"time Cache Size: ~1 MB (123 B)\ntime Cache restored successfully\n")
