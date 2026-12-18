@@ -4,6 +4,9 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! CM 的 Host 身份、包验证、运行计划和托管状态。
+#[cfg(all(windows, target_arch = "aarch64"))]
+compile_error!("CM_STORAGE_WINDOWS_ARM64_EXPECTED_COMPILE_FAILURE");
+
 #[cfg(not(all(
     any(
         all(target_os = "linux", target_env = "gnu"),
