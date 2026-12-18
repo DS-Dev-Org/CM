@@ -162,6 +162,34 @@ mod tests {
     }
 
     #[test]
+    fn quick_dependency_caches_have_distinct_keys_and_success_only_writers() {
+        let quick = include_str!("../../../.github/workflows/cm-quick.yml");
+        let (linux, windows) = quick.split_once("\n  abi-layout-windows:").unwrap();
+        let gate = "save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}";
+        for (job, key) in [
+            (linux, "cm-workspace"),
+            (windows, "cm-windows-x64-workspace"),
+        ] {
+            let action = "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0";
+            assert_eq!(job.matches("uses: Swatinem/rust-cache@").count(), 1);
+            assert_eq!(job.matches("shared-key:").count(), 1);
+            let (before, after) = job.split_once(action).unwrap();
+            let (cache, commands) = after.split_once("\n      - ").unwrap();
+            assert!(before.contains("persist-credentials: false"));
+            assert!(
+                cache
+                    .lines()
+                    .any(|s| s.trim() == format!("shared-key: {key}"))
+            );
+            assert!(cache.contains("cache-on-failure: \"false\""));
+            assert!(cache.lines().any(|s| s.trim() == gate));
+            assert!(!cache.contains("cache-workspace-crates: true"));
+            assert!(commands.contains("cargo xtask ci test-mods"));
+            assert!(commands.contains("cargo xtask ci rust-tests"));
+        }
+    }
+
+    #[test]
     fn test_code_gets_no_app_maintenance_or_release_credentials() {
         let quick = include_str!("../../../.github/workflows/cm-quick.yml");
         let pr = include_str!("../../../.github/workflows/cm-pr.yml");
