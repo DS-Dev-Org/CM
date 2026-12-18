@@ -102,3 +102,7 @@ Linux x64 保留 `cm-workspace`，Windows x64 使用 `cm-windows-x64-workspace`�
 Linux 的 Clippy 仍单独检查整个工作区及所有目标。工作区与文档测试使用相同的目标目录，文档仍单独执行。Windows 依次验证 ABI 布局、SDK 与作者工具、启用故障注入的运行时。示例保留各自工作区和锁文件。若刚执行的作者测试清单提供了 `cargo-cm`，按路径和 SHA-256 再核验后供示例打包使用。仅执行示例而没有该程序时，按原配方准备工具。三个示例都运行 `cargo cm pack`。
 
 快检工件内的 `commands.json` 按范围保存原选择、元数据命令退出码、枚举退出码、程序数、执行与文档退出码。示例记录另外列出打包工具来源与各包退出码。通过作业步骤检查 Clippy 的命令及结论，和对应范围的 `result.json`、`junit.xml` 一起核对。
+
+## 编译并行度
+
+同一 xtask 进程仅在本机探测一次可用逻辑 CPU。每个受管子命令用该读数设置 `CARGO_BUILD_JOBS`，保留父进程的 jobserver 参数。阶段记录中 `logical_cpu` 是实测值，`cpu_source` 是探测来源，`cargo_build_jobs` 是下发值。探测失败时读数与下发值均为空，`cpu_error` 记录错误类别，清除旧值并使用工具默认行为。显示缺测或读数不匹配的样本不能用于并行度验收。另需从嵌套编译进程核对实际继承情况。

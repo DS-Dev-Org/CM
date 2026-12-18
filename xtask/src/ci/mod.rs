@@ -14,6 +14,7 @@ mod batch;
 mod benchmark;
 mod build;
 mod cache;
+mod cpu;
 mod environment;
 mod fingerprint;
 mod manual;
@@ -163,6 +164,7 @@ impl Platform {
 fn command(root: &Path, program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.current_dir(root);
+    cpu::current().configure(&mut command);
     command
 }
 

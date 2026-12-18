@@ -86,6 +86,16 @@ class Performance(unittest.TestCase):
         self.assertEqual(timed["service"]["restore"],2)
         self.assertEqual(timed["rust_seconds"],82)
 
+    def test_jobs_are_measured_not_filled_from_a_default(self):
+        for n, jobs in ((1,1), (4,4), (6,6), (12,12), (12,4), (None,None)):
+            row = dict(logical_cpu=n, cargo_build_jobs=jobs, cpu_source="std::thread::available_parallelism",
+                       cpu_error=None if n else "Unsupported", started_ms=0, seconds=1)
+            doc = performance.document(dict(platform="linux-x64", measurements=dict(compile=row)), "worker")
+            self.assertEqual("compile-jobs" in doc["gaps"], n is None or n != jobs)
+            self.assertEqual(doc["resources"]["compile"]["logical_cpu"], n)
+            self.assertEqual(doc["resources"]["compile"]["cargo_build_jobs"], jobs)
+            self.assertIn(f"{n}/{jobs}" if n else "缺测/缺测", performance.render(doc))
+
     def test_host_is_independent(self):
         rows = dict(compile=dict(started_ms=0,seconds=140),test=dict(started_ms=40_000,seconds=60))
         call = dict(units=["host"],started_ms=30000,seconds=110)

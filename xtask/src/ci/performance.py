@@ -100,6 +100,12 @@ def document(report, entry, steps=None):
         data = m.get("resources",{})
         resources[key] = dict(samples=data.get("samples"), cpu_seconds=data.get("cpu_seconds"),
                               peak=data.get("peak",{}), gaps=data.get("gaps",[]))
+        if "cargo_build_jobs" in m:
+            resources[key].update({k:m.get(k) for k in ("cpu_source","logical_cpu","cargo_build_jobs","cpu_error")})
+            n = m.get("logical_cpu")
+            if (type(n) is not int or n <= 0 or type(m["cargo_build_jobs"]) is not int
+                    or n != m["cargo_build_jobs"] or m.get("cpu_error")):
+                errors.append(key+"-jobs")
         if data.get("gaps"):
             errors.append(key+"-resources")
     platform = report["platform"]
@@ -153,8 +159,11 @@ def render(row):
     cache = row["caches"]["archive"]
     def value(n):
         return "缺测" if n is None else str(int(n))
+    parallel = ", ".join(f"{k} {value(r.get('logical_cpu'))}/{value(r.get('cargo_build_jobs'))}"
+                         for k, r in row["resources"].items())
     return "\n".join((
         f"#### Rust · {row['entry']} · {row['platform']} · {row['pipeline']}",
+        f"逻辑 CPU / Cargo jobs · {parallel or '缺测'}",
         f"实跑阶段观测 {seconds(row['rust_seconds'])}，独立 Host 编译 {seconds(compilation['host']['seconds'])}。"
         f"目标 {row['goal']}%，性能 {row['performance']}，成本 {row['cost']}。",
         f"工作区启动 {value(compilation['workspace']['starts'])}，恢复程序 {compilation['restored']}。"

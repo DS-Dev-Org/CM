@@ -58,11 +58,10 @@ impl Measure {
             .filter(|out| out.status.success())
             .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
             .unwrap_or_else(|| json!({"gaps":["sampler-unavailable"]}));
-        let cpu = std::thread::available_parallelism().map(|n| n.get()).ok();
-        let row = json!({"started_ms":self.stamp,"seconds":duration.as_secs_f64(),
+        let mut row = json!({"started_ms":self.stamp,"seconds":duration.as_secs_f64(),
                          "duration_us":duration.as_micros(),"resources":usage,
-                         "collection_seconds":overhead.elapsed().as_secs_f64(),"logical_cpu":cpu,
-                         "cpu_source":"std::thread::available_parallelism"});
+                         "collection_seconds":overhead.elapsed().as_secs_f64()});
+        super::cpu::current().record(&mut row);
         println!("CM resource {name} {row}");
         row
     }
