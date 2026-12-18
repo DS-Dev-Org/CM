@@ -36,6 +36,8 @@ def summary(row):
                 requests=numbers(workspace["requests"], ("probe","compile","dependency","link")),
                 host=numbers(compilation["host"], ("starts","seconds")),
                 generated=numbers(compilation["generated"], ("cargo","compiles","probes","dependencies","link_requests")),
+                author_preparation=numbers(compilation.get("author_preparation",{}),
+                    ("generated_seconds","compile_seconds","copy_verify_seconds","verify_seconds","copied_bytes")),
                 **numbers(compilation, ("restored",)),
                 caches={k:numbers(row["caches"][k], ("hits","requests","rate")) for k in ("archive","sccache")},
                 service=numbers(row.get("service", {}), ("restore","save","upload","download","prepare","rust")),
