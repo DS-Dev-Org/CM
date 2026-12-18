@@ -186,21 +186,64 @@ def emit(result, stream):
         print(f"- {seconds:.3f} s <code>{label(target)} · {label(name)}</code>", file=stream)
 
 
+def binary_manifest(data):
+    # 锁定版本的 list 在每个 suite 中同时给出 binaries-only 所需的全部字段。
+    fields = ("binary-id", "binary-name", "package-id", "kind", "binary-path", "build-platform")
+    return {"rust-build-meta":data["rust-build-meta"],
+            "rust-binaries":{k:{field:v[field] for field in fields}
+                             for k,v in data["rust-suites"].items()}}
+
+
+def quick_inputs(directory, args, result):
+    metadata = directory / "cargo.json"
+    cmd = ["cargo", "metadata", "--format-version", "1", "--locked"]
+    if "--features" in args:
+        cmd.extend(["--features", args[args.index("--features") + 1]])
+    with metadata.open("wb") as output:
+        status = subprocess.run(cmd, stdout=output, check=False)
+    result["metadata_exit"] = status.returncode
+    if status.returncode:
+        raise ValueError("cargo metadata failed")
+    return ["--cargo-metadata", str(metadata)]
+
+
+def listed_author(data):
+    target = data["rust-suites"].get("cargo-cm::author")
+    if not target:
+        return None
+    meta = data["rust-build-meta"]
+    helpers = meta["non-test-binaries"].get(target["package-id"], [])
+    binary = "debug/cargo-cm" + (".exe" if os.name == "nt" else "")
+    for row in helpers:
+        if (row["name"] == "cargo-cm" and row["kind"] == "bin-exe" and row["build-platform"] == "target"
+                and Path(row["path"]) == Path(binary)):
+            return checksum(Path(meta["target-directory"]) / binary)
+    return None
+
+
 def run(tool, scope, platform, dest, args):
+    with tempfile.TemporaryDirectory(prefix="cm-nextest-") as tmp:
+        return execute(tool, scope, platform, dest, args, Path(tmp))
+
+
+def execute(tool, scope, platform, dest, args, tmp):
     dest.mkdir(parents=True, exist_ok=True)
     junit = Path("target/nextest/ci/junit.xml")
     output = dest / "junit.xml"
     result = dict(scope=scope, platform=platform, exit=None, starts=0)
     config = Path(".config/nextest.toml")
     base = [tool, "nextest"]
-    common = ["--profile", "ci", "--config-file", str(config.resolve()), *args]
+    common = ["--profile", "ci", "--config-file", str(config.resolve())]
+    quick = scope in ("workspace", "abi", "sdk", "runtime", "examples") and "--locked" in args
     try:
         junit.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
         result["config_sha256"] = hashlib.sha256(config.read_bytes()).hexdigest()
         result["list_started_ms"] = time.time_ns() // 1_000_000
         start = time.monotonic()
-        listed = subprocess.run([*base, "list", "--message-format", "json", *common],
+        if quick:
+            common.extend(quick_inputs(tmp, args, result))
+        listed = subprocess.run([*base, "list", "--message-format", "json", *common, *args],
                                 stdout=subprocess.PIPE, check=False)
         result["list_exit"] = listed.returncode
         result["list_seconds"] = time.monotonic() - start
@@ -213,6 +256,14 @@ def run(tool, scope, platform, dest, args):
         result["inputs"] = execution(tool, scope, platform, result["config_sha256"], args, data, result["selection"])
         result["fingerprint"] = digest(result["inputs"])
         result["effective"] = digest(execution_inputs(result["inputs"], "rust"))
+        if quick:
+            manifest = tmp / "binaries.json"
+            manifest.write_text(json.dumps(binary_manifest(data)), encoding="utf-8")
+            result["pack_helper"] = listed_author(data)
+            result["listed_binaries"] = len(data["rust-suites"])
+            common.extend(["--binaries-metadata", str(manifest)])
+        else:
+            common.extend(args)
         result["run_started_ms"] = time.time_ns() // 1_000_000
         start = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="cm-timing-") as trace:

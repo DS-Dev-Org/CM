@@ -586,29 +586,56 @@ fn compile(
     result
 }
 
-pub(super) fn pack_examples(root: &Path) -> Result {
+fn verify_pack_helper(target: &Path, expected: &str) -> Result {
+    let helper = target.join(nextest::author_binary());
+    if !helper.symlink_metadata()?.is_file()
+        || !helper.canonicalize()?.starts_with(target.canonicalize()?)
+        || super::fingerprint::hash_file(&helper)? != expected
+    {
+        return Err("示例打包工具已变化".into());
+    }
+    Ok(())
+}
+
+pub(super) fn pack_examples(root: &Path, helper: Option<&str>, record: &mut Value) -> Result {
     let base = root.join("examples/mods");
     let cargo = env!("CARGO");
     let target = root.join("target");
-    run_command(
-        command(root, cargo)
-            .args(["build", "--locked", "-p", "cargo-cm", "--target-dir"])
-            .arg(&target),
-    )?;
+    if let Some(hash) = helper {
+        verify_pack_helper(&target, hash)?;
+        record["helper"] = json!({"source":"nextest","sha256":hash});
+    } else {
+        run_command(
+            command(root, cargo)
+                .args(["build", "--locked", "-p", "cargo-cm", "--target-dir"])
+                .arg(&target),
+        )?;
+        record["helper"] = json!({"source":"cargo"});
+    }
     let path = env::join_paths(
         std::iter::once(target.join("debug"))
             .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
     )?;
+    let mut passed = true;
+    record["pack"] = json!({});
     for item in fs::read_dir(&base)? {
         let dir = item?.path();
         if dir.join("Cargo.toml").is_file() {
-            run_command(
-                command(&dir, cargo)
-                    .args(["cm", "pack"])
-                    .env("PATH", &path)
-                    .env("CARGO_TARGET_DIR", &target),
-            )?;
+            let status = command(&dir, cargo)
+                .args(["cm", "pack"])
+                .env("PATH", &path)
+                .env("CARGO_TARGET_DIR", &target)
+                .status()?;
+            let name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("非法示例名")?;
+            record["pack"][name] = json!(status.code());
+            passed &= status.success();
         }
+    }
+    if !passed || record["pack"] == json!({}) {
+        return Err("缺少示例包或打包失败".into());
     }
     Ok(())
 }
@@ -947,6 +974,18 @@ mod tests {
         assert!(glibc_symbols("DF *UND* (GLIBC_2.34) pthread_create").is_err());
         assert!(glibc_symbols("DF *UND* (GLIBC_PRIVATE) symbol").is_err());
         assert!(glibc_symbols("no version").is_err());
+    }
+
+    #[test]
+    fn listed_pack_helper_is_bound_to_the_tested_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(super::nextest::author_binary());
+        std::fs::create_dir(temp.path().join("debug")).unwrap();
+        std::fs::write(&path, b"tested").unwrap();
+        let hash = crate::ci::fingerprint::hash_file(&path).unwrap();
+        super::verify_pack_helper(temp.path(), &hash).unwrap();
+        std::fs::write(path, b"changed").unwrap();
+        assert!(super::verify_pack_helper(temp.path(), &hash).is_err());
     }
 
     #[test]
