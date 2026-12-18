@@ -27,6 +27,15 @@ cases = expand(["extensions", "model-io"], True)
 assert len(cases) == 5
 assert expand(["model-io"], False) == ["resume", "tools"]
 assert expand(["translation"], True) == ["translation"]
+recheck = ["budget", "cli", "extensions", "resume", "tools"]
+rosetta = "x86_64-apple-darwin"
+assert expand(recheck, True, rosetta) == ["cli", "budget", "extensions", "resume", "tools"]
+assert expand(["budget"], True, rosetta) == ["budget"]
+assert expand(["translation", "cli"], True, rosetta) == ["cli", "translation"]
+assert expand(["extensions", "cli"], True, rosetta) == ["extensions", "cli"]
+assert expand(recheck, True, "aarch64-apple-darwin") == recheck
+assert expand(recheck, True, "x86_64-unknown-linux-gnu") == recheck
+assert expand(driver["FULL"], True, rosetta) == expand(driver["FULL"], True)
 for target in ("x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"):
     model, translation = Mock(), Mock()
     with patch.dict(sys.modules, {"model_io": model, "macos.translation": translation}):
