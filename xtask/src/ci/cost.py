@@ -153,7 +153,7 @@ def summarize(candidates):
             if row[k] is not None:
                 totals[k] += row[k]
     for row in usage.values():
-        for key in ("upload_bytes", "download_bytes", "host_starts", "tests"):
+        for key in ("upload_bytes", "download_bytes", "cache_download_bytes", "host_starts", "tests"):
             if row.get(key) is not None:
                 totals[key] += row[key]
     return dict(runs=len(available), jobs=len(jobs), unassigned=unassigned,

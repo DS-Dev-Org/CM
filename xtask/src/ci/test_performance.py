@@ -20,6 +20,14 @@ def pair(i, seconds, **values):
 
 
 class Performance(unittest.TestCase):
+    def test_archive_transfer_needs_both_receipts(self):
+        sample = (b"time Received 123 of 123 (100.0%), 91.7 MBs/sec\n"
+                  b"time Cache Size: ~1 MB (123 B)\ntime Cache restored successfully\n")
+        self.assertEqual(measurements.transfer(sample,1),123)
+        self.assertIsNone(measurements.transfer(sample,2))
+        self.assertIsNone(measurements.transfer(sample.replace(b"123 B",b"121 B"),1))
+        self.assertIsNone(measurements.transfer(sample*2,1))
+
     def test_private_resources(self):
         rows = [(1,0,"xtask",100,0),(2,1,"/temp/secret",120,2),(3,2,"rustc",80,3),
                 (4,1,"sampler",22,2),(5,4,"child",1000,60),(6,0,"unrelated",8000,500)]

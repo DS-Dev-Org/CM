@@ -2,6 +2,7 @@
 from collections import defaultdict
 from pathlib import Path
 import re
+import subprocess
 
 from timeline import intervals
 
@@ -78,3 +79,26 @@ def cache_cost(report):
     return dict(archive=dict(hits=hits, requests=requests, rate=hits/requests if requests else None),
                 sccache=dict(hits=scc_hits, requests=denominator, rate=scc_hits/denominator if denominator else None),
                 mbx=report.get("mbx",{}).get("cache_hit"))
+
+
+def transfer(log, expected):
+    """只取恢复动作完成时的压缩字节。截断、不一致或非标准日志不作猜测。"""
+    if expected == 0:
+        return 0
+    sizes = re.findall(rb"(?m)^\S+ Cache Size: ~[0-9]+ MB \(([0-9]{1,18}) B\)\r?\n"
+                       rb"(?:(?!\S+ Cache Size:)[^\n]*\n){0,8}\S+ Cache restored successfully\r?$",log)
+    received = re.findall(rb"(?m)^\S+ Received ([0-9]{1,18}) of \1 \(100\.0%\),",log)
+    if len(sizes) == expected and sizes == received:
+        return sum(map(int,sizes))
+    return None
+
+
+def downloads(api, plan, job, report):
+    from contextlib import suppress
+    expected = cache_cost(report)["archive"]["hits"]
+    if not expected:
+        return 0 if report.get("restore") else None
+    path = f"repos/{plan['worker']['repository']}/actions/jobs/{job['id']}/logs"
+    with suppress(subprocess.SubprocessError, OSError):
+        return transfer(api(path,binary=True), expected)
+    return None

@@ -15,6 +15,7 @@ from coordination import PROBES
 from cost import summarize
 from timeline import job_times
 import performance
+import measurements
 from contract import contract
 from review import binding, cancel_target, decision, infrastructure, matches, require, retry_allowed
 
@@ -213,13 +214,24 @@ def collect(api, entry, actor, batch=None):
         entry["verified"] = False
         return
     try:
-        entry.update(verify_results(api, plan, run, actor, executed, batch))
+        # 容器来源与缓存传输共用一次日志读取。正文仅在本次核验内存活。
+        logs = {}
+        def read(path, *args, **kwargs):
+            if path.endswith("/logs") and kwargs.get("binary"):
+                if path not in logs:
+                    logs[path] = api(path, *args, **kwargs)
+                return logs[path]
+            return api(path, *args, **kwargs)
+        entry.update(verify_results(read, plan, run, actor, executed, batch))
         attempt["usage"] = entry.pop("usage")
         report = entry.get("report", {})
         if report.get("measurements"):
             require(report["platform"] == plan["platform"], "计量目标不符")
             steps = [s for j in executed for s in j["steps"]]
             entry["performance"] = performance.document(report, "worker", steps)
+            attempt["usage"]["cache_download_bytes"] = measurements.downloads(read, plan, executed[0], report)
+            entry["performance"]["transfers"] = {
+                k:attempt["usage"].get(k) for k in ("upload_bytes","download_bytes","cache_download_bytes")}
         require(api(f"repos/{repo}/git/ref/heads/{plan['worker']['branch']}")["object"]["sha"] == run["head_sha"], "测试入口变化")
         entry["verified"] = True
     except (KeyError, ValueError, TypeError) as error:

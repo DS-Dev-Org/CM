@@ -24,3 +24,9 @@
 ### 采集配对
 
 同一基线、候选输入、工具链、用例、断言、等价产物和结论下，分别采集 `auto`、`retest`、`rebuild`、`clean`、`cold`。按入口、平台、流水线、实测场景、测试选择、资源、缓存起点与优化项分组。同组输入为 JSON 数组，每项按基线、候选顺序保存两份记录。字段见 `comparison.KEYS` 和 `PROOFS`。另存唯一的 `origin`、`status`、`issues`、`executed` 及 `rust`、`wall`、`runner`、`queue` 秒数。用 `cargo xtask ci performance compare pairs.json` 重放。只有已核对独立复验记录时才加 `--confirmed`。两侧有 `rust_us` 时用其整数微秒值判定，禁止一侧使用浮点秒而另一侧使用整数微秒。至少五对有效实跑才判定，逐对降幅取未舍入中位数，排除项保留原因。全复用仅分析调度和核验。真实回归不得自动重试。
+
+### 传输量和旧报告
+
+`upload_bytes` 汇总同次运行列出的上传 ZIP，`download_bytes` 是恢复时按 ID 去重的程序工件，`cache_download_bytes` 另计恢复动作下载的归档。控制端从原作业日志提取完整接收字节、缓存体积和恢复成功标记，与命中个数交叉检查，不保留日志正文。计数不齐或不一致时标记缺测。第三方内部传输另记，不能用展开后的文件长度代替。
+
+`compiler_runs[].requests` 只统计本轮工作区编译。旧计量没有链接字段时保持缺测。未启动的编译不会生成时间线。查看两端原始数据时应先以仓库、运行、尝试和作业 ID 校验来源，再比较时间和计数。新快检工件保留原始 JSON，判定阶段时长使用 `observations.rust.duration_us`。
