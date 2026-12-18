@@ -186,6 +186,10 @@ mod tests {
             assert!(!cache.contains("cache-workspace-crates: true"));
             assert!(commands.contains("cargo xtask ci test-mods"));
             assert!(commands.contains("cargo xtask ci rust-tests"));
+            assert!(commands.contains(
+                "CARGO_ALIAS_XTASK=run --quiet --locked --package xtask --' >> \"$GITHUB_ENV\""
+            ));
+            assert!(!commands.contains("--target-dir target-xtask"));
         }
     }
 
