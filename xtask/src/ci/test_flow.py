@@ -429,6 +429,46 @@ class Flow(unittest.TestCase):
                 [1, 2, 3],
             )
 
+    def test_auto_counts_and_exact_sources_for_assertion_and_host_changes(self):
+        def collect(api, entry, actor, context):
+            self.collect(api, entry, actor, context)
+            built = {}
+            for program in entry["productions"]:
+                program["sha256"] = digest(program["compilation"])
+                built[program["key"]] = 1
+            ran = entry.get("proofs", {})
+            entry["report"] = dict(compile_counts=built, rust_tests=[dict(starts=1)] if "rust" in ran else [],
+                                   suites={k:dict(starts=1) for k in ran if k != "rust"})
+
+        def run(number, cli):
+            item = batch(number)
+            if number == 4:
+                item["manifest"]["units"]["host"]["files"]["host"] = "b"*64
+            with patch.object(flow.execution, "sources", return_value={"rust":digest("rust"), "cli":digest(cli)}):
+                work = flow.reserve(None, item)
+                self.assertTrue(flow.advance(None, item, work, 7, self.enqueue, collect))
+            totals = work["environment_report"]["totals"]
+            return (totals["compiled"], totals["starts"], totals["runs"]), work["results"][0]
+
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            base, first = run(1, "v1")
+            self.assertEqual(base, (3, 2, 3))
+            unchanged, second = run(2, "v1")
+            self.assertEqual(unchanged, (0, 0, 0))
+            self.assertTrue(second["inherited"])
+            changed, third = run(3, "v2")
+            self.assertEqual(changed, (0, 1, 1))
+            self.assertEqual(third["choice"]["missing"], ["cli"])
+            self.assertEqual(third["programs"], first["programs"])
+            host, last = run(4, "v2")
+            self.assertEqual(host, (1, 1, 2))
+            self.assertEqual(list(self.jobs[-2]["units"]), ["host"])
+            self.assertEqual(last["choice"]["missing"], ["cli"])
+            self.assertEqual(last["programs"]["host"]["origin"]["run"], 5)
+            self.assertEqual(last["choice"]["hits"]["rust"]["origin"]["run"], 3)
+            self.assertEqual(last["proofs"]["cli"]["origin"]["run"], 6)
+            self.assertEqual({r["run"] for r in last["wire"]["origins"]}, {2,5})
+
     def test_mixed_images_preserve_all_independent_inputs(self):
         a, b = batch(1), batch(2)
         for item in (a, b):

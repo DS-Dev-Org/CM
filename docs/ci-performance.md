@@ -56,3 +56,35 @@
 基线移动后，控制端核对快速检查实际引用的合并提交、来源和尝试号，拒绝把旧快检和新 Host 组合。单个订阅退出不会终止其他订阅的生产。最后一个订阅退出满 300 秒，再核对原运行是否仍在执行。
 
 检查 `attempts[].seconds.jobs[].gaps` 可以区分排队未获 runner 和运行后失败。前者没有候选程序或工件可查。已执行而失败时，若报告身份与摘要有效，`attempts[].failed_cases` 保留失败的程序、用例、类型及二进制摘要。缺失报告使对应平台失败，其他运行继续独立收尾。不据此自动重试或生成新的通过证据。
+
+### 选择范围与排队诊断
+
+```mermaid
+flowchart LR
+    source[核对候选和基线] --> quick[快检]
+    source --> host[生产或恢复 Host]
+    source --> tests[生产或恢复工作区程序]
+    tests --> rust[核对或执行 nextest]
+    rust --> fixtures[验证夹具和执行来源]
+    fixtures --> smoke[核对或执行原生冒烟]
+    host --> smoke
+    quick --> review[PR 汇总]
+    smoke --> review
+    rust --> review
+    smoke --> delivery[正式入口核对证据并交付]
+    rust --> delivery
+    host --> delivery
+```
+
+`auto` 按程序和断言分别选择。下表的次数来自 `test_flow.py` 的三程序、单冒烟套件回放，包含工作区、测试 mod 和 Host。多套件目标以本次实际依赖为准。验收次数按启动的工作区测试批次或单个冒烟套件计。
+
+| 变化 | 编译单元数 | 验收启动数 | 运行来源 |
+| --- | ---: | ---: | --- |
+| 全部命中 | 0 | 0 | 沿用原程序与原始通过证据 |
+| 只改 CLI 断言 | 0 | 1 | 仅启动 CLI，工作区仍引用首次通过记录 |
+| 只改 Host 且二进制变化 | 1 | 1 | 新 Host 与已有工作区程序，重跑依赖 Host 的断言 |
+| 只有历史包缺失 | 0 | 0 | 仅交付，核验原 Host 和完整断言证据，再用当前许可文件打包 |
+
+最后一项由 `test_delivery.py` 的正式 Linux x64 计划单独验证。原包已过期或不在历史清单时允许新建交付。若本次交付声称通过却缺包，或者原包身份、摘要不符，仍判失败。
+
+排查延迟时先看 `tasks[].steps[].needs` 对照未满足的依赖。生产尚无回执时按原请求与代次查派发，收到回执后看 `seconds.jobs[].queue` 和运行器分配，再看实际工作时长。报告中的 `choice.missing` 解释本次验收选择，`programs.*.origin`、`choice.hits.*.origin` 及交付 `evidence` 可追到原运行、尝试和工件。不要将队列时间计入编译。
