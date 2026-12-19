@@ -32,7 +32,10 @@ fn author_input(path: &str) -> Option<&'static str> {
     if path.starts_with("templates/mod/") {
         Some("template")
     } else if path.starts_with("crates/cargo-cm/src/")
-        || matches!(path, "crates/cargo-cm/Cargo.toml" | "crates/cargo-cm/build.rs")
+        || matches!(
+            path,
+            "crates/cargo-cm/Cargo.toml" | "crates/cargo-cm/build.rs"
+        )
     {
         Some("tool")
     } else if path.starts_with("crates/codex-modloader/")
