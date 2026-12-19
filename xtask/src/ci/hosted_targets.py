@@ -34,7 +34,7 @@ def mark_processes(project):
 
 def join(project):
     tests = project / SOURCE
-    (tests / "study").mkdir()
+    children = 0
     modules = ['mod fixture;', '#[path = "fixture/extensions.rs"] mod extensions;',
                '#[path = "fixture/model_io.rs"] mod model_io;']
     for name in CASES:
@@ -42,8 +42,13 @@ def join(project):
         source = source.replace('mod fixture;', 'use crate::fixture;')
         for m in ("extensions", "model_io"):
             source = source.replace(f'#[path = "fixture/{m}.rs"]\nmod {m};', f'\nuse crate::{m};')
-        (tests / "study" / (name + ".rs")).write_text(source, encoding="utf-8")
-        modules.append(f'#[path = "study/{name}.rs"] mod {name};')
+        # 留在原目录，保留 include_str! 的相对路径。隔离子进程也按模块全名 --exact。
+        source, count = re.subn(r'(?m)^(    run\(\s*")(\w+)(" *,)',
+                                lambda m: m[1] + name + "::" + m[2] + m[3], source)
+        children += count
+        (tests / (name + ".rs")).write_text(source, encoding="utf-8")
+        modules.append(f'#[path = "{name}.rs"] mod {name};')
+    assert children == 20, children
     (tests / "study_joined.rs").write_text("\n".join(modules), encoding="utf-8")
 
 
@@ -83,7 +88,7 @@ def profile(project, label, changes, results):
            "CM_TEST_NEXTEST": str(tool), "CARGO_TARGET_DIR": str(project/"target"), **changes}
     if joined:
         join(project)
-    path = project / SOURCE / ("study/ext_commands.rs" if joined else "ext_commands.rs")
+    path = project / SOURCE / "ext_commands.rs"
     content = path.read_text(encoding="utf-8")
     assert content.count(ORIGINAL) == 1
     line = content[:content.index(ORIGINAL)].count("\n") + 1
@@ -92,10 +97,15 @@ def profile(project, label, changes, results):
         if phase == "edited":
             path.write_text(content.replace(ORIGINAL, BROKEN), encoding="utf-8")
         start = time.monotonic()
-        messages = subprocess.check_output(["cargo", "test", "--no-run", "--message-format=json", *args],
-                                            cwd=project, env=env)
+        build_run = subprocess.run(["cargo", "test", "--no-run", "--message-format=json", *args],
+                                   cwd=project, env=env, stdout=subprocess.PIPE)
         compiled = time.monotonic() - start
-        artifacts = [json.loads(line) for line in messages.splitlines() if line]
+        artifacts = [json.loads(line) for line in build_run.stdout.splitlines() if line]
+        if build_run.returncode:
+            for message in artifacts:
+                if message["reason"] == "compiler-message" and message["message"]["level"] == "error":
+                    print(message["message"]["rendered"], file=sys.stderr)
+            build_run.check_returncode()
         units = [a for a in artifacts if a["reason"] == "compiler-artifact"]
         tests = {a["target"]["name"]: a for a in units if a["target"]["kind"] == ["test"]}
         assert set(tests) == set(names)
