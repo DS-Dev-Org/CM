@@ -244,6 +244,10 @@ def main(study):
             batches(Path(root))
     elif study == "collection":
         collection()
+    elif study == "targets":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import hosted_targets
+        hosted_targets.measure()
     else:
         raise ValueError("unknown study")
     assert checksum("Cargo.lock") == identity["lock"]
