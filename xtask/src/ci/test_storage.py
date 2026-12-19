@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import storage
@@ -401,7 +402,7 @@ class Writes(unittest.TestCase):
         env = dict(GITHUB_REPOSITORY_ID=str(LINUX), GITHUB_REPOSITORY=self.row["repo"]["name"],
                    GITHUB_SHA="1"*40, GITHUB_WORKFLOW_SHA="1"*40, GITHUB_REF="refs/heads/main",
                    GITHUB_ACTOR_ID="367684286", GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="8",
-                   GITHUB_EVENT_NAME="workflow_dispatch", CM_DEPS_MATCHED="same")
+                   GITHUB_EVENT_NAME="workflow_dispatch", CM_DEPS_MATCHED="same", CM_CI_AUTHOR_DEPS="off")
         self.plan.update(trigger="warmup", cache=dict(write=True, deps=dict(paths="cm/deps", key="same"),
                          sccache=dict(dir="cm/sccache", key_prefix="prefix-")))
         grant = budget.reserve({}, self.policy, self.row, self.plan, self.caller)
@@ -420,6 +421,118 @@ class Writes(unittest.TestCase):
                 worker.prepare(self.policy, payload, dict(env, GITHUB_REF="refs/heads/ci-test"), root)
             payload["entries"] = [dict(ref="other", key="other", size_in_bytes=inv.BUDGET-1)]
             self.assertFalse(worker.prepare(self.policy, payload, env, root)["save"])
+
+
+class AuthorWarmup(unittest.TestCase):
+    def setUp(self):
+        import storage_budget
+        import storage_worker
+        self.worker = storage_worker
+        self.policy = deepcopy(POLICY)
+        self.policy["enabled"]["cache_write"] = [LINUX]
+        row = ledger(snapshot())
+        name = row["repo"]["name"]
+        self.env = dict(GITHUB_REPOSITORY_ID=str(LINUX), GITHUB_REPOSITORY=name, GITHUB_SHA="1"*40,
+                        GITHUB_WORKFLOW_SHA="1"*40, GITHUB_REF="refs/heads/main", GITHUB_ACTOR_ID="367684286",
+                        GITHUB_WORKFLOW_REF=name+"/.github/workflows/build.yml@refs/heads/main",
+                        GITHUB_RUN_ATTEMPT="1", GITHUB_RUN_ID="8", GITHUB_EVENT_NAME="workflow_dispatch",
+                        RUSTUP_TOOLCHAIN="1.95.0", CM_DEPS_MATCHED="same")
+        self.prefix = "cm-g1-sccache-linux-x64-1.95.0-main-"
+        cache_plan = dict(write=True, generation="g1", deps=dict(paths="cm/deps", key="same"),
+                          sccache=dict(dir="cm/target/ci-sccache", size="1536M",
+                                       key_prefix=self.prefix, restore_keys=self.prefix))
+        caller = dict(sha="a"*40, run_id=1000, attempt=1)
+        plan = dict(schema=1, sha=caller["sha"], platform="linux-x64", pipeline="sccache", line="main",
+                    trigger="warmup", stages=["setup","compile"], cache=cache_plan)
+        grant = storage_budget.reserve({}, self.policy, row, plan, caller)
+        report = dict(sha=plan["sha"], platform=plan["platform"], pipeline=plan["pipeline"],
+                      trigger="warmup", line="main", cache_write=True, storage_policy=grant["policy"],
+                      tests="skipped", steps=dict(compile=dict(status="passed")))
+        self.payload = dict(plan=dict(plan, storage=grant), report=report, entries=[])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)/"cm"
+        self.cache = self.root/"target/ci-sccache"
+        self.cache.mkdir(parents=True)
+        (self.cache/"original").write_bytes(b"content")
+
+    def evaluate(self, payload=None, env=None):
+        return self.worker.prepare(self.policy, payload or self.payload, env or self.env, self.root)
+
+    @patch("storage_worker.author_warmup.prepare")
+    def test_only_approved_verified_standard_warmup(self, build):
+        self.assertEqual(self.worker.prepare(POLICY, self.payload, self.env, self.root)["reason"], "read-only")
+        for change in (dict(schema=3, purpose="pr"), dict(pipeline="mbx"), dict(line="release/0.1"),
+                       dict(trigger="manual"), dict(trigger="push"), dict(sha="b"*40)):
+            payload = deepcopy(self.payload)
+            payload["plan"].update(change)
+            payload["report"].update(change)
+            self.assertFalse(self.evaluate(payload)["save"])
+        for mode in ("cold","clean"):
+            with self.assertRaisesRegex(ValueError, "模式"):
+                self.evaluate(dict(self.payload, plan=dict(self.payload["plan"], reuse=mode)))
+        for change in (dict(GITHUB_REF="refs/heads/ci-test"), dict(GITHUB_RUN_ATTEMPT="2"),
+                       dict(GITHUB_EVENT_NAME="pull_request"), dict(GITHUB_WORKFLOW_REF="other"),
+                       dict(CM_SCCACHE_MATCHED="foreign"), dict(RUSTUP_TOOLCHAIN="1.96.0")):
+            with self.assertRaises(ValueError):
+                self.evaluate(env=dict(self.env, **change))
+        for change in (dict(generation=1001), dict(caller=dict(sha="b"*40, run_id=1000, attempt=1))):
+            payload = deepcopy(self.payload)
+            payload["plan"]["storage"].update(change)
+            with self.assertRaisesRegex(ValueError, "来源"):
+                self.evaluate(payload)
+        self.assertFalse(self.evaluate(env=dict(self.env, CM_CI_AUTHOR_DEPS="off"))["save"])
+        self.payload["entries"] = [cache(8, key=self.prefix+"8-1")]
+        self.assertFalse(self.evaluate()["save"])
+        self.payload["entries"] = [cache(8, size=inv.BUDGET-1)]
+        self.assertEqual(self.evaluate()["reason"], "budget")
+        self.payload["entries"] = []
+        self.payload["report"]["steps"]["compile"]["status"] = "failed"
+        self.assertEqual(self.evaluate()["reason"], "compile-failed")
+        build.assert_not_called()
+
+    @patch("storage_worker.author_warmup.prepare")
+    def test_author_misses_charge_only_existing_snapshot_and_remeasure(self, build):
+        build.return_value = dict(misses=0, hits=28)
+        verdict = self.evaluate()
+        self.assertEqual((verdict["reason"],verdict["entries"]), ("unchanged",{}))
+        build.return_value = dict(misses=28, hits=0)
+        verdict = self.evaluate()
+        self.assertEqual(set(verdict["entries"]), {"sccache"})
+        self.assertEqual(verdict["entries"]["sccache"]["key_hash"], inv.digest(self.prefix+"8-1"))
+        self.assertEqual(verdict["upper"], verdict["author_warmup"]["upper_before"])
+        self.assertEqual(self.payload["report"]["tests"], "skipped")
+        self.payload["entries"] = [cache(2, size=inv.BUDGET-verdict["upper"])]
+
+        def grow(*args):
+            (self.cache/"extra").write_bytes(b"new")
+            return dict(misses=1, hits=27)
+
+        build.side_effect = grow
+        verdict = self.evaluate()
+        self.assertEqual(verdict["author_warmup"]["peak_before"], inv.BUDGET)
+        self.assertGreater(verdict["peak"], inv.BUDGET)
+        self.assertEqual((verdict["reason"], verdict["entries"]), ("budget", {}))
+
+    @patch("storage_worker.author_warmup.prepare", side_effect=OSError("seed failed"))
+    def test_failed_author_build_stops_the_existing_save(self, build):
+        self.payload["report"]["sccache"] = dict(stats=dict(cache_misses=dict(counts={"Rust":1})))
+        with self.assertRaisesRegex(OSError, "seed failed"):
+            self.evaluate()
+        build.assert_called_once()
+
+    def test_mac_target_and_restore_line_are_bound(self):
+        plan = self.payload["plan"]
+        plan["platform"] = "macos-x64"
+        prefix = self.prefix.replace("linux-x64", "macos-x64")
+        plan["cache"]["sccache"].update(key_prefix=prefix, restore_keys=prefix)
+        env = dict(self.env, RUSTUP_TOOLCHAIN="1.95.0-x86_64-apple-darwin", CM_SCCACHE_MATCHED=prefix+"123-1")
+        validate = self.worker.author_warmup.validate
+        validate(plan, plan["storage"], self.payload["report"], env)
+        for change in (dict(RUSTUP_TOOLCHAIN="1.95.0"), dict(CM_SCCACHE_MATCHED=self.prefix+"123-1"),
+                       dict(CM_SCCACHE_MATCHED=prefix+"unknown")):
+            with self.assertRaises(ValueError):
+                validate(plan, plan["storage"], self.payload["report"], dict(env, **change))
 
 
 class Fence(unittest.TestCase):

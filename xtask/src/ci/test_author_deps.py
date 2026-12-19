@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import author_deps as deps
+import author_warmup as warmup
 import performance
 
 
@@ -92,6 +94,90 @@ class Preparation(unittest.TestCase):
         self.assertEqual(row["tests"][0]["run"],3)
         self.assertEqual(row["rust_seconds"],11.6)
         self.assertIn("1234",performance.render(row))
+
+
+class TrustedPreparation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.checkout = Path(tmp.name).resolve()
+        self.cli = self.checkout / "target/ci-workspace/debug/cargo-cm"
+        self.tool = self.checkout / "target/ci-tools/pinned/sccache"
+        for path in (self.cli, self.tool):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"tool")
+        self.cache = self.checkout / "target/ci-sccache"
+        self.cache.mkdir()
+        self.proof = dict(size=4, sha256=hashlib.sha256(b"tool").hexdigest())
+        self.report = dict(programs={"aux-cargo-cm":self.proof})
+        self.env = dict(CM_AUTHOR_SCCACHE=str(self.tool), RUSTUP_TOOLCHAIN="1.95.0", CARGO_BUILD_JOBS="4",
+                        GH_TOKEN="no", GITHUB_TOKEN="no", ACTIONS_RUNTIME_TOKEN="no", GITHUB_OUTPUT="no",
+                        CM_PLAN="no", CARGO_REGISTRY_TOKEN="no", SCCACHE_BUCKET="no", RUSTC_WRAPPER="no")
+        self.stats = dict(cache_read_errors=0,cache_write_errors=0,cache_timeouts=0,cache_writes=1,
+                          cache_hits=dict(counts={"Rust":27}),cache_misses=dict(counts={"Rust":1}),
+                          cache_errors=dict(counts={}),compile_requests=48)
+        self.calls = []
+        self.case = "ok"
+
+    def replay(self, args, *, cwd, env, check, stdout):
+        self.assertTrue(check)
+        self.assertFalse(set(env.values()) & {"no"})
+        self.assertEqual((env["CARGO_NET_OFFLINE"], env["CARGO_BUILD_JOBS"]), ("true", "4"))
+        self.assertEqual((env["SCCACHE_DIR"],env["RUSTC_WRAPPER"]), (str(self.cache),str(self.tool)))
+        self.assertEqual(env["CARGO_INCREMENTAL"],"0")
+        self.assertEqual(env["CARGO_TARGET_DIR"],str(self.project_root/"seed") if self.calls else str(cwd/"seed"))
+        self.calls.append(args[1:])
+        output = b""
+        if args[1] == "cm":
+            self.assertEqual(args, [self.cli,"cm","new","hello"])
+            self.project_root = cwd
+            (cwd/"hello").mkdir()
+        elif args[1] == "generate-lockfile":
+            (cwd/"Cargo.lock").write_bytes(b"lock")
+        elif args[1] == "build":
+            if self.case == "failure":
+                raise subprocess.CalledProcessError(17, args)
+            sdk = Path(env["CM_SDK_PATH"])
+            manifest = (cwd if self.case == "project" else sdk) / "Cargo.toml"
+            output = json.dumps(dict(reason="compiler-artifact",target=dict(name="codex_modloader"),
+                                     manifest_path=str(manifest))).encode()
+        elif args[1] == "--show-stats":
+            output = json.dumps(dict(stats=self.stats)).encode()
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+
+    def run_isolated(self):
+        with patch.object(subprocess, "run", side_effect=self.replay):
+            return warmup.prepare(self.checkout, self.report, self.env, "1536M")
+
+    def test_only_dependency_commands_and_temporary_target(self):
+        result = self.run_isolated()
+        self.assertEqual((result["hits"],result["misses"],result["units"]), (27,1,1))
+        self.assertEqual(result["lock"],hashlib.sha256(b"lock").hexdigest())
+        self.assertEqual(self.calls, [["cm","new","hello"], ["--start-server"], ["generate-lockfile","--offline"],
+                         ["build","--offline","--locked","--package","codex-modloader",
+                          "--message-format=json-render-diagnostics"],
+                         ["--show-stats","--stats-format","json"], ["--stop-server"]])
+        self.assertFalse(self.project_root.exists())
+
+    def test_bad_cli_or_failed_build_never_yields_a_snapshot(self):
+        self.cli.write_bytes(b"fake")
+        with self.assertRaisesRegex(ValueError,"摘要"):
+            self.run_isolated()
+        self.assertFalse(self.calls)
+        self.cli.write_bytes(b"tool")
+        for self.case, error in (("project",ValueError),("failure",subprocess.CalledProcessError)):
+            self.calls.clear()
+            with self.assertRaises(error):
+                self.run_isolated()
+            self.assertEqual(self.calls[-1],["--stop-server"])
+            self.assertEqual(sum(cmd[0]=="build" for cmd in self.calls),1)
+            self.assertFalse(self.project_root.exists())
+
+    def test_no_credit_for_missing_measurements_or_failed_writes(self):
+        for key, value in (("cache_read_errors",1), ("cache_write_errors",1), ("cache_timeouts",1),
+                           ("cache_writes",0), ("compile_requests",0), ("cache_errors",dict(counts={"Rust":1}))):
+            with self.assertRaises(ValueError):
+                warmup.counts(dict(self.stats, **{key:value}))
 
 
 if __name__ == "__main__":
