@@ -1,11 +1,15 @@
 """完整阶段、内部编译和逐项配对。所有输入均是本地数据。"""
 import json
+import os
+from copy import deepcopy
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import author_pair
 import comparison
 import measurements
 import performance
@@ -21,6 +25,64 @@ def pair(i, seconds, **values):
 
 
 class Performance(unittest.TestCase):
+    def test_author_pair_uses_both_original_runs_and_blocks_stale_passes(self):
+        # #40 的真实冷测和 auto 报告只摘取对照字段。选择清单相同，在文件中保留一份。
+        sample = json.loads((Path(__file__).parent / "fixtures/author-pair.json").read_bytes())
+        cold, warm = sample["cold"], sample["warm"]
+        for side in (cold, warm):
+            side["rust_tests"][0]["selection"] = sample["selection"]
+
+        def compare(a, b):
+            return author_pair.compare(json.dumps(a).encode(), json.dumps(b).encode())
+
+        accepted = compare(cold, warm)
+        self.assertEqual(accepted["decision"], "matched", accepted)
+        self.assertEqual(accepted["cold"]["result"]["passed"], 245)
+        self.assertNotEqual(accepted["cold"]["evidence"], accepted["warm"]["evidence"])
+        self.assertEqual(compare(cold, dict(warm, reuse="retest"))["decision"], "matched")
+        for fault in ("assertion", "input", "program", "evidence", "restore", "seed", "different", "attempt"):
+            with self.subTest(fault=fault):
+                wrong = deepcopy(cold)
+                row = wrong["rust_tests"][0]
+                if fault == "assertion":
+                    row["trace"]["commands"]["cargo"][2]["success"] = True
+                elif fault == "input":
+                    row["selection"].pop()
+                elif fault == "program":
+                    wrong["programs"]["host"]["fingerprint"] = "a"*64
+                elif fault == "evidence":
+                    row["evidence"]["run"] = str(warm["run_id"])
+                elif fault == "restore":
+                    wrong["restore"]["sccache"]["status"] = "prefix"
+                elif fault == "seed":
+                    row["author_dependencies"] = dict(status="prepared")
+                elif fault == "different":
+                    wrong["source"]["sha"] = wrong["sha"] = "a"*40
+                else:
+                    wrong["attempt"] += 1
+                self.assertEqual(compare(wrong, warm)["decision"], "block-rollout")
+
+        failed = deepcopy(cold)
+        failed.update(tests="failed", required_stages_passed=False)
+        failed["rust_tests"][0].update(exit=1, failures=["template_without_nextest"])
+        reused = dict(warm, test_source=dict(report=warm["artifact"]["id"]), rust_tests=[])
+        with tempfile.TemporaryDirectory() as work:
+            left, right = Path(work)/"cold.json", Path(work)/"warm.json"
+            left.write_text(json.dumps(failed))
+            right.write_text(json.dumps(reused))
+            before = left.read_bytes(), right.read_bytes()
+            run = subprocess.run([sys.executable, "-I", "-B", author_pair.__file__, left, right],
+                                 env={k:v for k,v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"},
+                                 capture_output=True)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            blocked = json.loads(run.stdout)
+            self.assertEqual(blocked["decision"], "block-rollout")
+            self.assertIn("failure", blocked["cold"]["errors"])
+            self.assertIn("no-execution", blocked["warm"]["errors"])
+            self.assertEqual((left.read_bytes(), right.read_bytes()), before)
+            self.assertEqual((blocked["cold"]["run_id"], blocked["warm"]["run_id"]),
+                             (cold["run_id"], warm["run_id"]))
+
     def test_bounded_summary_and_failure_diagnostic_are_separate(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
