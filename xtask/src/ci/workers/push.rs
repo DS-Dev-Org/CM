@@ -117,6 +117,7 @@ pub(super) fn resume(root: &Path, state: &mut Dispatch) -> Result<bool> {
     }
     let mut child = command(root, "python3")
         .args(["-I", "-B", "xtask/src/ci/push.py"])
+        .env("CM_COORDINATOR_XTASK", env::current_exe()?)
         .stdin(Stdio::piped())
         .spawn()?;
     child

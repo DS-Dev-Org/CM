@@ -340,7 +340,8 @@ def operation(db, msg, now):
         if command == "publish":
             db.publish(token, generation, update["records"], now)
         elif command == "failure":
-            result = db.poll(token, generation, update["observation"], now)
+            require(update["observation"]["status"] == "completed", "失败回执缺少终态")
+            result = db.poll(token, generation, update["observation"], now, rejected=True)
             if result in db.producers:
                 db.requesting(result, generation + 1, now)
                 db.producers[result].update(owner=msg["ticket"], scope=p["scope"], candidate=p["candidate"])

@@ -276,7 +276,7 @@ class Ledger:
         p["records"] = records
         self.revoke(p, "published" if seen == p["units"].keys() else "partial", now, keys=sorted(seen))
 
-    def poll(self, token, generation, observation, now):
+    def poll(self, token, generation, observation, now, *, rejected=False):
         p = self.live(token, generation)
         period, threshold = PROBES[p["plan"]["platform"]]
         if observation is None:
@@ -288,8 +288,12 @@ class Ledger:
         if observation["status"] != "completed":
             return "inspect" if now - p["progress"] >= threshold else period
         if observation["conclusion"] == "success":
-            return "verify"
-        cause = observation.get("cause") if observation["conclusion"] == "failure" else None
+            if not rejected:
+                return "verify"
+            # 已收到受信调度器的核验失败回执。保留 GitHub 原结论，禁止进入基础设施重试。
+            cause = "verification"
+        else:
+            cause = observation.get("cause") if observation["conclusion"] == "failure" else None
         self.revoke(p, "failed", now, cause=cause, conclusion=observation["conclusion"])
         if (
             not p["subscribers"]

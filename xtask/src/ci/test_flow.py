@@ -71,6 +71,82 @@ def batch(number):
 
 
 class Flow(unittest.TestCase):
+    def test_macos_partial_subscription_verifies_the_complete_original_job(self):
+        # PR #43 的 50492702564 同时编译作者程序、辅助程序与 xtask。
+        data = json.loads((Path(__file__).parent / "fixtures/macos-partial-production.json").read_bytes())
+        plan = data["plan"]
+        units = data["units"]
+        for unit in units.values():
+            unit["files"] = dict(data["files"][i] for i in unit["files"])
+        original = dict(sha=plan["source"]["sha"], version=data["version"], units=units)
+        self.assertEqual(flow.expected(plan, original), data["registered"])
+        current = deepcopy(original)
+        current["sha"] = data["candidate"]
+        current["units"]["test-xtask-bin-xtask"]["files"].update(data["changed"])
+        fresh = flow.expected(plan, current)
+        self.assertEqual({k for k in units if fresh[k] == data["registered"][k]}, set(data["subscribed"]))
+        with self.assertRaisesRegex(ValueError, "源码或指纹 test-xtask-bin-xtask"):
+            witness.builds(plan, data["report"], dict(current, sha=original["sha"]))
+        with patch.object(flow, "original_inputs", return_value=original) as lookup:
+            actual = flow.producer_manifest(plan, data["registered"], current)
+            lookup.assert_called_once_with(original["sha"])
+        witness.builds(plan, data["report"], actual)
+        corrupted = deepcopy(original)
+        corrupted["units"]["test-xtask-bin-xtask"]["files"].update(data["changed"])
+        for invalid in (corrupted, dict(original, sha=current["sha"])):
+            with patch.object(flow, "original_inputs", return_value=invalid):
+                with self.assertRaisesRegex(ValueError, "整批输入"):
+                    flow.producer_manifest(plan, data["registered"], current)
+        with patch.object(flow, "original_inputs") as lookup:
+            same = flow.producer_manifest(plan, data["registered"], dict(original, sha=current["sha"]))
+            self.assertEqual(same, original)
+            lookup.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "无效的生产提交"):
+            flow.original_inputs("--help")
+
+    def test_partial_consumer_keeps_only_its_two_matching_units(self):
+        a, b = batch(1), batch(2)
+        b["manifest"]["units"]["mod-example"]["files"]["mod-example"] = "6" * 64
+
+        def find(api, wire, actor):
+            return dict(id=self.jobs.index(wire) + 1, attempt=1, url="link")
+
+        with patch.object(flow, "exchange", side_effect=self.exchange), patch.object(
+                flow, "lookup", side_effect=find), patch.object(flow, "original_inputs", return_value=a["manifest"]):
+            first = flow.reserve(None, a)
+            self.assertFalse(flow.advance(None, a, first, 7, self.enqueue, lambda *_: None))
+            second = flow.reserve(None, b)
+            self.assertTrue(flow.advance(None, b, second, 7, self.enqueue, self.collect))
+            self.assertEqual([p["role"] for p in self.jobs], ["produce", "produce", "produce", "accept"])
+            self.assertEqual(set(self.jobs[2]["units"]), {"mod-example"})
+            result, = second["results"]
+            self.assertTrue(result["verified"])
+            selected = result["programs"]
+            self.assertEqual({k: r["origin"]["run"] for k, r in selected.items()},
+                             {"host": 1, "mod-example": 3, "test-example-lib-example": 2})
+            self.assertTrue(all(p["phase"] == "published" for p in self.ledger["producers"].values()))
+
+    def test_successful_worker_with_rejected_evidence_terminates_without_retry(self):
+        item = batch(1)
+
+        def reject(api, job, actor, context):
+            job["attempts"][-1].update(conclusion="success", infrastructure="network")
+            job.update(verified=False, error="源码或指纹不符")
+
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            work = flow.reserve(None, item)
+            self.assertTrue(flow.advance(None, item, work, 7, self.enqueue, reject))
+            self.assertFalse(work["results"][0]["verified"])
+            self.assertTrue(all(r["error"] == "源码或指纹不符" for r in work["productions"].values()))
+            self.assertEqual(self.events, ["reserve", "failure"])
+            self.assertFalse(self.ledger["active"])
+            self.assertFalse(self.ledger["retries"])
+            self.assertEqual(len(self.jobs), 2)
+            self.assertTrue(all(p["phase"] == "failed" for p in self.ledger["producers"].values()))
+            failures = [e for e in self.ledger["audit"] if e["operation"] == "failed"]
+            self.assertEqual(len(failures), 2)
+            self.assertTrue(all(e["conclusion"] == "success" and e["cause"] == "verification" for e in failures))
+
     def test_json_and_summary_use_one_count_for_shared_attempts(self):
         import html
         plan = batch(1)["plans"][0]

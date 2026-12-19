@@ -211,6 +211,7 @@ pub(super) fn schedule(root: &Path, cleanup: bool) -> Result {
     );
     let mut child = command(root, "python3")
         .args(["-I", "-B", "xtask/src/ci/monitor.py"])
+        .env("CM_COORDINATOR_XTASK", env::current_exe()?)
         .stdin(Stdio::piped())
         .spawn()?;
     serde_json::to_writer(child.stdin.take().ok_or("调度输入流缺失")?, &request)?;
