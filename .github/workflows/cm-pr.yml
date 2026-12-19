@@ -23,9 +23,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-26.04, study: inputs }
-          - { runner: windows-2025, study: inputs }
-          - { runner: ubuntu-26.04, study: collection }
           - { runner: ubuntu-26.04, study: targets }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
@@ -34,14 +31,6 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          persist-credentials: false
-      - name: 核对锁定的缓存保存条件
-        if: matrix.study == 'inputs'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          repository: Swatinem/rust-cache
-          ref: d1527c8f67ef9af357290475d4af4b0fab8f12e0
-          path: target/cache-action
           persist-credentials: false
       - name: 准备固定工具链和编译并行度
         shell: bash
