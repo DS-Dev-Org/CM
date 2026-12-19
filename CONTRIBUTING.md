@@ -21,7 +21,9 @@ cargo xtask lint
 
 ## CI
 
-每个 PR 在 GitHub 托管 runner 上运行 workspace 快速检查，从 main 恢复 Cargo 下载和依赖的编译缓存。main 的推送运行同一组检查并更新缓存。可在装有 `rustfmt`、`clippy` 和 `cargo-deny` 的 checkout 里执行同一组命令。
+每个 PR 在 GitHub 托管 runner 上运行 workspace 快速检查。Linux x64 使用 `cm-workspace`，Windows x64 使用 `cm-windows-x64-workspace`。首次构建前各自从 main 恢复 Cargo 下载和依赖的编译缓存。记录精确命中、同平台前缀回退或未命中及恢复耗时。所有情况都执行必需的测试、文档检查和示例打包。
+
+只有推送到 main 且对应作业成功时才允许保存。PR、失败和取消的作业不写入。核对日志中的实际保存结果和缓存键，收尾步骤成功本身不能证明发生了写入。
 
 ```sh
 cargo fmt --all --check
