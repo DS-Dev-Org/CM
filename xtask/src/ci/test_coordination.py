@@ -102,6 +102,15 @@ class Coordination(unittest.TestCase):
         self.assertEqual(self.db.cancel(token, 1, 6, self.run, maintainer=True), 901)
         self.assertFalse(self.db.active)
 
+    def test_worker_success_still_waits_for_explicit_verification(self):
+        _, key = self.begin()
+        passed = dict(self.run, status="completed", conclusion="success")
+        self.assertEqual(self.db.poll(key, 1, passed, 5), "verify")
+        self.assertEqual(self.db.producers[key]["phase"], "running")
+        self.assertEqual(self.db.poll(key, 1, passed, 6, rejected=True), "failed")
+        self.assertFalse(self.db.active)
+        self.assertFalse(self.db.data["retries"])
+
     def test_one_shared_retry_and_fencing(self):
         a, key = self.begin()
         b, _ = self.subscribe(2)

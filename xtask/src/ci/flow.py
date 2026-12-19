@@ -1,6 +1,9 @@
 """受信任调度器。生产与消费分别持有可核对、可取消的运行身份。"""
 
 from datetime import datetime, timezone
+import json
+import os
+import re
 import subprocess
 import compatibility
 import environment
@@ -23,6 +26,35 @@ def expected(plan, manifest):
         key: digest([manifest["version"], env, row, plan["source"]["sha"] if row["unknown"] else None])
         for key, row in manifest["units"].items()
     }
+
+
+def original_inputs(sha):
+    """仅由受信调度器按完整提交读 Git 对象，不检出或执行旧候选。"""
+    require(re.fullmatch(r"[0-9a-f]{40}", sha), "无效的生产提交")
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "CM_STATUS_TOKEN")}
+    env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    if subprocess.run(["git", "cat-file", "-e", sha], env=env, timeout=30).returncode:
+        subprocess.run(["git", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+                        "https://github.com/DS-Dev-Org/CM.git", sha], env=env, timeout=120, check=True)
+    kind = subprocess.check_output(["git", "cat-file", "-t", sha], env=env, timeout=30)
+    require(kind.strip() == b"commit", "生产来源不是提交")
+    return json.loads(subprocess.check_output(
+        [env["CM_COORDINATOR_XTASK"], "ci", "source-inputs", sha], env=env, timeout=120))
+
+
+def producer_manifest(plan, fingerprints, current):
+    # 一次生产可包含当前订阅之外的程序。整批均须符合当时登记的输入。
+    sha = plan["source"]["sha"]
+    def matches_all(manifest):
+        actual = expected(plan, manifest)
+        return all(k in actual and actual[k] == fp for k, fp in fingerprints.items())
+
+    inputs = dict(current, sha=sha)
+    if not matches_all(inputs):
+        require(current["sha"] != sha, "同一生产提交的清单发生变化")
+        inputs = original_inputs(sha)
+        require(inputs["sha"] == sha and matches_all(inputs), "生产提交与登记的整批输入不符")
+    return inputs
 
 
 def reserve(api, batch):
@@ -239,7 +271,7 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     batch,
                     plans=[original],
                     candidate=record["candidate"],
-                    manifest=dict(batch["manifest"], sha=original["source"]["sha"]),
+                    manifest=producer_manifest(original, record["fingerprints"], batch["manifest"]),
                 )
                 collect(api, job, actor, context)
             info = binding(job)
