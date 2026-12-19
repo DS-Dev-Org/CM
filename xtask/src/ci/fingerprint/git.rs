@@ -198,6 +198,7 @@ pub(in crate::ci) fn expected(root: &Path, revision: &str) -> Result<Value> {
                 | "upstream.toml"
                 | ".config/nextest.toml"
                 | "xtask/src/ci/nextest.py"
+                | "xtask/src/ci/readiness.py"
                 | "xtask/src/ci/rust_tests.rs"
                 | "xtask/src/ci/tools.rs"
                 | "xtask/src/ci/smoke.py"

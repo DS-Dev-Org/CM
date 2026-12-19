@@ -61,11 +61,18 @@ fn scope(
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env("CM_TEST_MODS_TARGET_DIR", root.join("target/cm-test-mods"))
         .env("CM_TEST_NEXTEST", runner.get_program())
+        .env("CM_TEST_METER", env::current_exe()?)
         .env_remove("CM_AUTHOR_BIN")
         .env_remove("CM_HOST_FIXTURES_DIR")
         .env_remove("NEXTEST_RETRIES")
         .env_remove("NEXTEST_FAIL_FAST")
         .env_remove("RUST_TEST_THREADS");
+    cmd.env_remove("CM_AUTHOR_COMPILE_SLOTS");
+    if let Some(n) = super::cpu::current().count()
+        && env::var("CM_CI_AUTHOR_JOBS").as_deref() != Ok("serial")
+    {
+        cmd.env("CM_AUTHOR_COMPILE_SLOTS", n.to_string());
+    }
     if name.starts_with("worker") {
         cmd.env("CM_HOST_FIXTURES_DIR", root.join("target/host-fixtures"));
         if let Some(path) = helper {
@@ -172,6 +179,7 @@ pub(super) fn quick(root: &Path, platform: &Platform, examples_only: bool) -> Re
     scopes.push(("examples", &["--workspace"], false));
     let mut failures = Vec::new();
     let mut commands = json!({});
+    let mut pack_helper = None;
     for (name, selection, docs) in scopes {
         let mut args = vec!["--locked"];
         args.extend_from_slice(selection);
@@ -179,12 +187,17 @@ pub(super) fn quick(root: &Path, platform: &Platform, examples_only: bool) -> Re
         if let Err(e) = scope(root, platform, name, &args, None, &mut outcome) {
             eprintln!("{name} {e}");
             failures.push(name.to_owned());
+        } else if matches!(name, "workspace" | "sdk") {
+            pack_helper = outcome["pack_helper"].as_str().map(str::to_owned);
         }
-        commands[name] = json!({"exit":outcome["exit"],"args":args});
+        commands[name] = json!({"exit":outcome["exit"],"args":args,
+            "metadata_exit":outcome["metadata_exit"],"list_exit":outcome["list_exit"],
+            "listed_binaries":outcome["listed_binaries"]});
         if docs {
             let status = command(root, "cargo")
                 .args(["test", "--doc"])
                 .args(&args)
+                .env("CARGO_TARGET_DIR", root.join("target"))
                 .status()?;
             commands[name]["doc_exit"] = json!(status.code());
             summary(&format!("文档测试 {name} · {status}"))?;
@@ -193,7 +206,7 @@ pub(super) fn quick(root: &Path, platform: &Platform, examples_only: bool) -> Re
             }
         }
     }
-    if let Err(e) = build::pack_examples(root) {
+    if let Err(e) = build::pack_examples(root, pack_helper.as_deref(), &mut commands["examples"]) {
         failures.push(format!("examples pack {e}"));
     }
     let dest = root.join("target/rust-tests").join(platform.name);

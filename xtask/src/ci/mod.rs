@@ -9,14 +9,18 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 mod approval;
+mod author_jobs;
 mod authority;
 mod batch;
 mod benchmark;
 mod build;
 mod cache;
+mod cpu;
 mod environment;
 mod fingerprint;
 mod manual;
+mod metrics;
+pub(crate) use metrics::measure_command;
 mod plan;
 mod render;
 mod reports;
@@ -161,6 +165,7 @@ impl Platform {
 fn command(root: &Path, program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.current_dir(root);
+    cpu::current().configure(&mut command);
     command
 }
 
@@ -218,12 +223,18 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             let here=PLATFORMS.iter().find(|p|p.host.starts_with(std::env::consts::ARCH) && p.name.starts_with(std::env::consts::OS)).ok_or("未知原生平台")?;
             rust_tests::quick(root,here,true)
         },
-        [action,platform] if action=="rust-tests"=>rust_tests::quick(root,Platform::find(platform)?,false),
+        [action,platform] if action=="rust-tests"=> {
+            let target = Platform::find(platform)?;
+            metrics::quick(root, target.name, "rust-tests", || rust_tests::quick(root, target, false))
+        }
         [action, base, merge] if action=="host-plan" => {
             println!("{}",serde_json::to_string(&route::diff(root,base,merge)?)?);
             Ok(())
         }
-        [action, platform] if action == "test-mods" => build::quick_mods(root, Platform::find(platform)?),
+        [action, platform] if action == "test-mods" => {
+            let target = Platform::find(platform)?;
+            metrics::quick(root, target.name, "test-mods", || build::quick_mods(root, target))
+        }
         [action, platform] if action == "prepare" => {
             build::prepare(root, Platform::find(platform)?)
         }
@@ -250,6 +261,13 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         [action, kind] if action == "worker-names" => workers::worker_names(kind.parse()?),
         [action] if action == "wait" => workers::wait(root),
         [action] if action == "report" => workers::report(root),
+        [action, mode, file, flags @ ..] if action=="performance" && mode=="compare" &&
+            (flags.is_empty() || flags==["--confirmed"]) => {
+                let python = if cfg!(windows) { "python" } else { "python3" };
+                run_command(command(root,python)
+                    .args(["-I","-B","-X","utf8","xtask/src/ci/performance.py","compare",file])
+                    .args(flags))
+            }
         [action, options @ ..] if action == "storage" => storage(root, options),
         [action, options @ ..] if action == "cache" => cache::run(root, options),
         [platform, options @ ..] if PLATFORMS.iter().any(|p| p.name == platform) => {
@@ -260,7 +278,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             "[--cache sccache|mbx|none]、ci prepare <平台>、ci fuzz、",
             "ci pr-plan <PR> <quick-run>、ci render-shell <组织/CM> <平台> <standard|mbx> [--test]、",
             "ci workers status|check|diff|sync、ci check-shells <组织/CM>、ci dispatch[-plan] <平台> <standard|mbx>、ci dispatch-plan <平台> <standard|mbx> --test <请求.json>、",
-            "ci cache <list|usage|prune|compare>、ci storage <status|list|usage|analyze|prune|reconcile|report>",
+            "ci cache <list|usage|prune|compare>、ci storage <status|list|usage|analyze|prune|reconcile|report>、",
+            "ci performance compare <配对.json> [--confirmed]",
         )
         .into()),
     }

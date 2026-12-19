@@ -429,6 +429,46 @@ class Flow(unittest.TestCase):
                 [1, 2, 3],
             )
 
+    def test_auto_counts_and_exact_sources_for_assertion_and_host_changes(self):
+        def collect(api, entry, actor, context):
+            self.collect(api, entry, actor, context)
+            built = {}
+            for program in entry["productions"]:
+                program["sha256"] = digest(program["compilation"])
+                built[program["key"]] = 1
+            ran = entry.get("proofs", {})
+            entry["report"] = dict(compile_counts=built, rust_tests=[dict(starts=1)] if "rust" in ran else [],
+                                   suites={k:dict(starts=1) for k in ran if k != "rust"})
+
+        def run(number, cli):
+            item = batch(number)
+            if number == 4:
+                item["manifest"]["units"]["host"]["files"]["host"] = "b"*64
+            with patch.object(flow.execution, "sources", return_value={"rust":digest("rust"), "cli":digest(cli)}):
+                work = flow.reserve(None, item)
+                self.assertTrue(flow.advance(None, item, work, 7, self.enqueue, collect))
+            totals = work["environment_report"]["totals"]
+            return (totals["compiled"], totals["starts"], totals["runs"]), work["results"][0]
+
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            base, first = run(1, "v1")
+            self.assertEqual(base, (3, 2, 3))
+            unchanged, second = run(2, "v1")
+            self.assertEqual(unchanged, (0, 0, 0))
+            self.assertTrue(second["inherited"])
+            changed, third = run(3, "v2")
+            self.assertEqual(changed, (0, 1, 1))
+            self.assertEqual(third["choice"]["missing"], ["cli"])
+            self.assertEqual(third["programs"], first["programs"])
+            host, last = run(4, "v2")
+            self.assertEqual(host, (1, 1, 2))
+            self.assertEqual(list(self.jobs[-2]["units"]), ["host"])
+            self.assertEqual(last["choice"]["missing"], ["cli"])
+            self.assertEqual(last["programs"]["host"]["origin"]["run"], 5)
+            self.assertEqual(last["choice"]["hits"]["rust"]["origin"]["run"], 3)
+            self.assertEqual(last["proofs"]["cli"]["origin"]["run"], 6)
+            self.assertEqual({r["run"] for r in last["wire"]["origins"]}, {2,5})
+
     def test_mixed_images_preserve_all_independent_inputs(self):
         a, b = batch(1), batch(2)
         for item in (a, b):
@@ -506,6 +546,253 @@ class Flow(unittest.TestCase):
             info["run"]["id"] += 1
             with self.assertRaises(ValueError):
                 self.exchange(None, a["dispatch"], "attach", updates=[info])
+
+    def four_targets(self):
+        data = batch(1)
+        platforms = ["linux-x64","linux-arm64","windows-x64","windows-arm64"]
+        default = data["plans"][0]
+        data["plans"] = []
+        for platform in platforms:
+            if platform.startswith("windows"):
+                environment = snapshot(arch="aarch64" if platform.endswith("arm64") else "x86_64")["identity"]
+            else:
+                environment = default["environment"]
+                if platform.endswith("arm64"):
+                    environment = dict(environment,runner="ubuntu-26.04-arm",host="aarch64-unknown-linux-gnu",
+                                       target="aarch64-unknown-linux-gnu")
+            data["plans"].append(dict(default,platform=platform,environment=environment,
+                                      worker=dict(default["worker"],repository=CM+"-build-"+platform)))
+        return data, platforms
+
+    def test_verified_workspace_and_host_overlap_across_controller_restart(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from readiness import CAPABILITY, workspace, waiting
+
+        item = batch(1)
+        item["manifest"]["execution"] = {CAPABILITY: digest("version")}
+        stages = []
+        overlap = Barrier(2, timeout=10)
+
+        def collect(api, entry, actor, context):
+            plan = entry["plan"]
+            if plan["role"] == "produce" and "host" in plan["units"]:
+                return
+            if plan["role"] == "produce":
+                stages.append("verified-tests")
+            else:
+                self.assertTrue(workspace(plan))
+                self.assertTrue(context["workspace_only"])
+                self.assertEqual(set(context["selected"]), item["manifest"]["units"].keys() - {"host"})
+                self.assertEqual(stages, ["verified-tests"])
+                stages.append("nextest")
+                overlap.wait()
+            self.collect(api, entry, actor, context)
+
+        with patch.object(flow, "exchange", side_effect=self.exchange), ThreadPoolExecutor(1) as pool:
+            work = flow.reserve(None, item)
+            steps = work["tasks"][0]["steps"]
+            tests = steps["produce-tests"]
+            restore = steps["restore-tests"]
+            self.assertFalse(waiting(tests, tests["needs"], [steps["produce-host"]]))
+            self.assertEqual(waiting(restore, restore["needs"], [tests]),
+                             ["busy:target/ci-workspace", "busy:target/cm-test-mods"])
+            self.assertEqual(waiting(steps["nextest"], ["environment"]), ["restore-tests"])
+            self.assertEqual(waiting(steps["native-smoke"], ["native-environment", "fixtures"]),
+                             ["restore-host"])
+            self.assertEqual(waiting(steps["package"], ["restore-host", "nextest"]), ["native-smoke"])
+            self.assertFalse(flow.advance(None, item, work, 7, self.enqueue, lambda *_: None))
+            self.assertEqual(len(self.jobs), 2)
+            linking = pool.submit(overlap.wait)
+            self.assertFalse(flow.advance(None, item, work, 7, self.enqueue, collect))
+            linking.result()
+            self.assertFalse(work["results"])
+            self.assertTrue(work["previous_accepts"][0]["verified"])
+            work = json.loads(json.dumps(work))
+            self.assertFalse(flow.advance(None, item, work, 7, self.enqueue, collect))
+            self.assertTrue(flow.advance(None, item, work, 7, self.enqueue, self.collect))
+            self.assertEqual(len(self.jobs), 4)
+            self.assertEqual(self.jobs[-1]["suites"], ["cli"])
+            self.assertIn("host", self.jobs[-1]["units"])
+            self.assertEqual(self.jobs[-1]["carry"]["report"], 999)
+            result, = work["results"]
+            self.assertEqual(result["choice"]["hits"]["rust"]["origin"]["run"], 3)
+            self.assertEqual(result["choice"]["missing"], ["cli"])
+
+    def test_writer_claims_wait_for_the_same_target_and_verified_inputs(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event
+        from readiness import steps, waiting
+        table = steps(batch(1)["manifest"]["units"])
+        compile_job = table["produce-tests"]
+        restore = table["restore-tests"]
+        check = table["nextest"]
+        active = []
+        claimed = Barrier(2, timeout=10)
+        release = Event()
+
+        def writer():
+            active.append(compile_job)
+            claimed.wait()
+            self.assertTrue(release.wait(10))
+            active.remove(compile_job)
+
+        with ThreadPoolExecutor(1) as pool:
+            writing = pool.submit(writer)
+            claimed.wait()
+            try:
+                self.assertTrue(waiting(restore, restore["needs"], active))
+                self.assertTrue(waiting(check, check["needs"], active))
+                self.assertFalse(waiting(table["produce-host"], compile_job["needs"], active))
+            finally:
+                release.set()
+            writing.result()
+        self.assertFalse(waiting(restore, restore["needs"], active))
+        self.assertTrue(waiting(check, check["needs"], [restore]))
+        self.assertTrue(waiting(check, ["environment"]))
+        self.assertTrue(waiting(check, ["restore-tests"]))
+        self.assertFalse(waiting(check, check["needs"]))
+
+    def test_partial_workspace_and_legacy_sources_cannot_start(self):
+        from readiness import CAPABILITY, ready
+        item = batch(1)
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            work = flow.reserve(None, item)
+        task, = work["tasks"]
+        complete = task["units"].keys() - {"host"}
+        manifest = item["manifest"]
+        self.assertFalse(ready(task, complete, {}, manifest))
+        manifest["execution"] = {CAPABILITY: digest("version")}
+        self.assertTrue(ready(task, complete, {}, manifest))
+        for k in complete:
+            self.assertFalse(ready(task, complete - {k}, {}, manifest))
+        self.assertFalse(ready(task, complete, {"workspace":"already"}, manifest))
+        self.assertFalse(ready(dict(task,policy=dict(task["policy"],inherit=False)), complete, {}, manifest))
+
+    def test_stale_quick_and_cancelled_subscriber_leave_peer_and_grace_intact(self):
+        from coordination import Ledger, GRACE
+        from review import decision
+        a, b = batch(1), batch(2)
+        source = a["candidate"]["source"]
+        a.update(quick=dict(id=81, attempt=1, merge_sha=source["sha"]),
+                 route=dict(targets=[dict(platform="linux-x64", suites=["cli"], blocked_by=None)]))
+        quick = dict(id=81, run_attempt=1, status="completed", conclusion="success",
+                     referenced_workflows=[dict(sha=source["sha"], ref="refs/pull/1/merge",
+                         path=CM + "/.github/workflows/cm-quick.yml@" + source["sha"])])
+        newer = deepcopy(a)
+        newer["candidate"]["source"].update(sha="7"*40, base_sha="9"*40)
+        newer["quick"]["merge_sha"] = "7"*40
+        result = [dict(plan=newer["plans"][0], verified=True)]
+        self.assertEqual(decision(newer, newer["candidate"], quick, result), "stale")
+        self.assertEqual(decision(a, a["candidate"], quick, result), "stale")
+        self.assertEqual(decision(a, a["candidate"], quick, [dict(plan=a["plans"][0], verified=True)]),
+                         "success")
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            first = flow.reserve(None, a)
+            self.assertFalse(flow.advance(None, a, first, 7, self.enqueue, lambda *_: None))
+            flow.reserve(None, b)
+            flow.withdraw(None, 7, a["dispatch"], a["dispatch"])
+            db = Ledger(self.ledger)
+            self.assertEqual(len(db.producers), 2)
+            peer = flow.consumer(b["plans"][0])
+            now = self.now.timestamp() + GRACE
+            for token, p in db.producers.items():
+                self.assertEqual(set(p["subscribers"]), {peer})
+                self.assertIsNone(db.cancel(token, 1, now, dict(id=p["run"],attempt=1,status="in_progress")))
+            db.unsubscribe(peer, now)
+            for token, p in db.producers.items():
+                running = dict(id=p["run"], attempt=1, status="in_progress")
+                self.assertIsNone(db.cancel(token, 1, now + GRACE - 1, running))
+                self.assertEqual(db.cancel(token, 1, now + GRACE, running), p["run"])
+            self.assertFalse(db.active)
+
+    def test_failed_windows_assertion_keeps_linux_and_waits_for_delayed_peer(self):
+        from review import decision
+        data, platforms = self.four_targets()
+        data.update(quick=dict(id=92,attempt=1),
+                    route=dict(targets=[dict(platform=p, suites=["cli"], blocked_by=None) for p in platforms]))
+        quick = dict(id=92, run_attempt=1, status="completed", conclusion="success")
+        starts = []
+
+        def inject(api, entry, actor, context):
+            plan = entry["plan"]
+            if plan["role"] == "accept":
+                platform = plan["platform"]
+                if platform == "linux-arm64" and platform not in starts:
+                    starts.append(platform)
+                    return
+                if platform == "windows-arm64":
+                    entry["attempts"][0].update(conclusion="failure", infrastructure=None)
+                    entry.update(verified=False, error="assertion: test-example-lib-example")
+                    return
+            self.collect(api, entry, actor, context)
+
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            work = flow.reserve(None, data)
+            self.assertFalse(flow.advance(None, data, work, 7, self.enqueue, inject))
+            saved = deepcopy(work["results"][0])
+            self.assertTrue(saved["verified"])
+            self.assertTrue(flow.advance(None, data, work, 7, self.enqueue, inject))
+            self.assertEqual(dict(saved, references=[]), work["results"][0])
+            self.assertEqual([e["verified"] for e in work["results"]], [True, True, True, False])
+            failed = work["results"][-1]
+            self.assertIn("test-example-lib-example", failed["error"])
+            self.assertEqual(self.jobs[failed["attempts"][0]["id"] - 1], failed["wire"])
+            self.assertFalse(self.ledger["retries"])
+            self.assertEqual([j["platform"] for j in self.jobs if j["role"] == "accept"], platforms)
+            self.assertEqual(decision(data, data["candidate"], quick, work["results"]), "failure")
+
+    def test_four_independent_submissions_before_delayed_receipt(self):
+        data, platforms = self.four_targets()
+        events = []
+        def submit(api, plan):
+            row = self.enqueue(api, plan)
+            events.append(("submit", plan["platform"], plan["role"]))
+            if row["id"] == 1:
+                raise TimeoutError("响应丢失")
+            return row
+        def delayed(api, plan, actor):
+            self.assertEqual(set(platforms),{p["platform"] for p in self.jobs})
+            self.assertEqual(self.jobs[0], plan)
+            events.append(("lookup",plan["platform"],plan["role"]))
+            return None if sum(a=="lookup" for a,_,_ in events)==1 else dict(id=1,attempt=1,url="link")
+        def observe(api, job, actor, context):
+            self.assertEqual(set(platforms),{p["platform"] for p in self.jobs})
+            events.append(("read",job["plan"]["platform"],job["attempts"][0]["id"]))
+        with patch.object(flow, "exchange", side_effect=self.exchange),patch.object(flow,"lookup",side_effect=delayed):
+            work=flow.reserve(None,data)
+            for _ in range(3):
+                self.assertFalse(flow.advance(None,data,work,7,submit,observe))
+        self.assertEqual(len(self.jobs),8)
+        self.assertEqual(len({j["request"] for j in self.jobs}),8)
+        self.assertEqual([x[0] for x in events[:9]], ["submit"]*8+["lookup"])
+        self.assertEqual(sum(x[0]=="lookup" for x in events),2)
+        self.assertEqual(sum(x[0]=="read" and x[2]==1 for x in events),2)
+
+    def test_accepts_are_all_submitted_before_first_lookup(self):
+        data, _ = self.four_targets()
+        def submit(api, plan):
+            row = self.enqueue(api, plan)
+            if row["id"] == 9:
+                raise TimeoutError()
+            return row
+        reads = []
+        def observe(api, job, actor, context):
+            if job["plan"]["role"] == "accept":
+                self.assertEqual(len(self.jobs),12)
+                reads.append(job["attempts"][0]["id"])
+            else:
+                self.collect(api,job,actor,context)
+        def find(api,plan,actor):
+            self.assertEqual(len(self.jobs),12)
+            self.assertEqual(self.jobs[8],plan)
+            return None if not reads else dict(id=9,attempt=1,url="link")
+        with patch.object(flow,"exchange",side_effect=self.exchange),patch.object(flow,"lookup",side_effect=find):
+            work = flow.reserve(None,data)
+            for _ in range(2):
+                self.assertFalse(flow.advance(None,data,work,7,submit,observe))
+        self.assertEqual(reads,[10,11,12,9,10,11,12])
+        self.assertEqual(len(self.jobs),12)
 
     def test_latest_uses_write_time_across_pages_and_isolates_forked_history(self):
         base = self.now

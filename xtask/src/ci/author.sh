@@ -4,7 +4,8 @@ set -eu
 umask 077
 export HOME=/tmp/author CARGO_HOME=/tmp/author/.cargo CODEX_HOME=/tmp/author/.codex
 export PATH="$CARGO_HOME/bin:$PATH" CM_SDK_PATH=/src/crates/codex-modloader
-export CARGO_TARGET_DIR="$HOME/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4
+export CARGO_TARGET_DIR="$HOME/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+. /src/xtask/src/ci/jobs.sh
 mkdir -p "$HOME" "$CODEX_HOME"
 cd "$HOME"
 set -x

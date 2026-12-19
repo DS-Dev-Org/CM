@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -153,6 +154,10 @@ pub(super) fn prepare(
         report["role"] = plan["role"].clone();
         if plan["role"] == "produce" {
             units.retain(|fp| selected.contains_key(&fp.unit.key()));
+        } else if super::workspace_only(&plan) {
+            // 只放宽 Host 的就绪顺序。测试、动态库及作者辅助程序仍需逐项齐备。
+            units.retain(|fp| !matches!(fp.unit, Unit::Host));
+            report["workspace_only"] = json!(true);
         } else if plan["role"] != "accept" {
             return Err("未登记的构建角色".into());
         }
@@ -173,6 +178,16 @@ pub(super) fn prepare(
         }
     }
     assemble(root, upstream, platform, mode, report, &units, available)
+}
+
+// 只约束冷测中 Host 子进程的 Git 传输，避免首次拉取上游或子模块时耗尽整个作业。
+fn host_fetch(cmd: &mut Command, platform: &Platform, cold: bool) {
+    if cold && platform.name.starts_with("linux-") {
+        cmd.env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+            .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
+            .env("GIT_HTTP_LOW_SPEED_TIME", "120");
+        println!("CM cold Host fetch: system Git, HTTP low speed < 1 B/s for 120 s");
+    }
 }
 
 pub(super) fn assemble(
@@ -231,6 +246,7 @@ pub(super) fn assemble(
         index.environment = report["environments"]["worker"].clone();
     }
     let mut sorted = needed;
+    let mut batches = super::batches::plan(&test_targets, all_tests);
     sorted.sort_by_key(|u| matches!(u.unit, Unit::Host));
     record(root, &programs)?;
     for fp in sorted {
@@ -238,12 +254,10 @@ pub(super) fn assemble(
         let key = fp.unit.key();
         let path = match &fp.unit {
             Unit::Host => {
-                meter::launch(
-                    root,
-                    report,
-                    vec![key.clone()],
-                    &mut recipe::host(root, upstream, platform, mode)?,
-                )?;
+                let mut cmd = recipe::host(root, upstream, platform, mode)?;
+                let cold = env::var("CM_TEST_COLD").as_deref() == Ok("true");
+                host_fetch(&mut cmd, platform, cold);
+                meter::launch(root, report, vec![key.clone()], &mut cmd)?;
                 host_binary(upstream, platform)
             }
             Unit::Mod { name } => {
@@ -265,13 +279,14 @@ pub(super) fn assemble(
                 .join("target/ci-workspace")
                 .join(nextest::author_binary()),
             Unit::Test { .. } => {
-                if test_files.is_empty() {
-                    let inputs = if test_targets.len() == all_tests {
-                        test_targets.as_slice()
-                    } else {
-                        std::slice::from_ref(&fp)
-                    };
-                    test_files = nextest::compile(root, platform, mode, &cargo, inputs, report)?;
+                if let Some(inputs) = batches.remove(&key) {
+                    for (unit, file) in
+                        nextest::compile(root, platform, mode, &cargo, &inputs, report)?
+                    {
+                        if test_files.insert(unit, file).is_some() {
+                            return Err("重复生成测试程序".into());
+                        }
+                    }
                 }
                 test_files
                     .remove(&key)
@@ -312,6 +327,7 @@ pub(super) fn assemble(
     );
     report["manifest_sha256"] = json!(hash_file(&root.join(MANIFEST))?);
     if programs.len() != units.len()
+        || !batches.is_empty()
         || !test_files.is_empty()
         || units.iter().any(|fp| {
             programs
@@ -350,13 +366,17 @@ pub(super) fn assemble(
 }
 
 pub(super) fn load(root: &Path) -> Result<Programs> {
+    load_for(root, false)
+}
+
+fn load_for(root: &Path, workspace: bool) -> Result<Programs> {
     let raw = fs::read(root.join(MANIFEST))?;
     let report: Value = serde_json::from_slice(&fs::read(root.join(super::REPORT))?)?;
     if report["manifest_sha256"] != fingerprint::sha(&raw) {
         return Err("程序清单与编译记录不一致".into());
     }
     let items: Programs = serde_json::from_slice(&raw)?;
-    if !items.contains_key("host")
+    if !(items.contains_key("host") || workspace && report["workspace_only"] == true)
         || !items
             .values()
             .any(|x| matches!(x.fingerprint.unit, Unit::Test { .. }))
@@ -373,7 +393,7 @@ pub(super) fn load(root: &Path) -> Result<Programs> {
 }
 
 pub(super) fn run(root: &Path, platform: &Platform, report: &mut Value) -> Result {
-    let programs = load(root)?;
+    let programs = load_for(root, true)?;
     nextest::verify(root, report)?;
     let helper = nextest::author_helper(root, platform, &programs)?;
     let args = [
@@ -383,4 +403,37 @@ pub(super) fn run(root: &Path, platform: &Platform, report: &mut Value) -> Resul
         nextest::BINARIES,
     ];
     super::super::rust_tests::worker(root, platform, &args, helper.as_deref(), report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cold_linux_hosts_change_git_transport() {
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(
+            repo.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel='1.95.0'\n",
+        )
+        .unwrap();
+        for platform in crate::ci::PLATFORMS {
+            for mode in [Cache::Sccache, Cache::Mbx] {
+                for cold in [true, false] {
+                    let host = || recipe::host(repo.path(), repo.path(), platform, mode).unwrap();
+                    let mut cmd = host();
+                    let mut expected = host();
+                    if cold && matches!(platform.name, "linux-x64" | "linux-arm64") {
+                        expected
+                            .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+                            .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
+                            .env("GIT_HTTP_LOW_SPEED_TIME", "120");
+                    }
+                    host_fetch(&mut cmd, platform, cold);
+                    assert!(cmd.get_args().eq(expected.get_args()));
+                    assert!(cmd.get_envs().eq(expected.get_envs()));
+                }
+            }
+        }
+    }
 }

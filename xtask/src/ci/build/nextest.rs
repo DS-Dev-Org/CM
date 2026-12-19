@@ -230,7 +230,7 @@ pub(super) fn compile(
     report: &mut Value,
 ) -> Result<BTreeMap<String, PathBuf>> {
     let target = root.join(TARGET);
-    let mut cmd = super::recipe::tests(root, platform, mode, selected)?;
+    let mut cmd = super::batches::command(root, platform, mode, selected, cargo)?;
     let mut keys = selected.iter().map(|fp| fp.unit.key()).collect::<Vec<_>>();
     if keys.iter().any(|key| key == AUTHOR) {
         keys.push(Unit::AuthorCli.key());

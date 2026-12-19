@@ -16,7 +16,44 @@ pub struct Package {
     pub archive: PathBuf,
 }
 
+struct Timing(&'static str, u128, std::time::Instant);
+
+impl Timing {
+    fn start(stage: &'static str) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self(stage, now.as_micros(), std::time::Instant::now())
+    }
+}
+
+impl Drop for Timing {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let Some(dir) = std::env::var_os("CM_TEST_TRACES") else {
+            return;
+        };
+        let file = PathBuf::from(dir).join(format!("fixture-{}.csv", std::process::id()));
+        let line = format!(
+            "{},{},{},{}\n",
+            self.0,
+            self.1,
+            self.2.elapsed().as_micros(),
+            u8::from(!std::thread::panicking())
+        );
+        if let Err(e) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .and_then(|mut f| f.write_all(line.as_bytes()))
+        {
+            eprintln!("夹具计量未完成 {e}");
+        }
+    }
+}
+
 pub fn fixture(mode: &str, reentrant: bool) -> Package {
+    let setup = Timing::start("prepare");
     let root = TempHome::new().unwrap();
     let mut parent = root.path().to_path_buf();
     if cfg!(windows) {
@@ -29,9 +66,13 @@ pub fn fixture(mode: &str, reentrant: bool) -> Package {
     let source = parent.join("source");
     std::fs::create_dir(&source).unwrap();
     let path = build_test_mod("example-tool").unwrap();
+    drop(setup);
+    let copy = Timing::start("copy");
     let bytes = std::fs::read(&path).unwrap();
     let name = path.file_name().unwrap().to_str().unwrap();
     std::fs::write(source.join(name), &bytes).unwrap();
+    drop(copy);
+    let generate = Timing::start("generate");
     let (target, cpu, system) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => (
             "x86_64-pc-windows-msvc",
@@ -140,11 +181,14 @@ preserve = true"#,
         manifest.insert_str(0, "reload = \"restart\"\n");
     }
     std::fs::write(source.join("mod.toml"), manifest).unwrap();
+    drop(generate);
+    let pack = Timing::start("archive");
     let (name, bytes) =
         pack_cmod(&source).unwrap_or_else(|error| panic!("packing fixture: {}", error.message));
     assert!(name.starts_with(&format!("example-{version}-")) && !name.ends_with("-any.cmod"));
     let archive = home.join("mods").join(name);
     std::fs::write(&archive, bytes).unwrap();
+    drop(pack);
     host::bind_launch("0.1.0", "0.175.0", &home).unwrap();
     Package {
         _root: root,
@@ -154,6 +198,7 @@ preserve = true"#,
 }
 
 pub async fn load(package: &Package) -> Result<Hub, cm_runtime::LoadError> {
+    let _timer = Timing::start("load");
     Hub::load(&package.home, &config::Options::default()).await
 }
 

@@ -233,6 +233,31 @@ class Delivery(unittest.TestCase):
             self.assertEqual(len(calls), 4)
             self.assertEqual([v["id"] for v in state["deliveries"].values()], [1, 2, 3, 4])
 
+    def test_missing_historical_package_only_dispatches_delivery(self):
+        plan = self.make()
+        key = digest({k:v for k,v in plan.items() if k not in ("dispatch", "request")})
+        prior = dict(plan=plan, verified=True, repository=self.fixed["repository"], id=50,
+                     package=dict(id=101, expires=(self.now + timedelta(days=1)).isoformat()))
+        state = dict(flow=dict(results=[self.entry], pending=dict(packages={key:prior})), deliveries={})
+
+        def api(path):
+            if path.endswith("/runs/50"):
+                return dict(id=50)
+            self.assertTrue(path.endswith("/runs/50/artifacts?per_page=100"))
+            return dict(total_count=0, artifacts=[])
+
+        with patch.object(push, "matches", return_value=True), patch.object(push, "save"), \
+             patch.object(push.flow, "advance", return_value=True), \
+             patch.object(push.flow, "start", return_value=dict(id=52, attempt=1)) as start:
+            self.assertFalse(push.advance(api, dict(plans=[self.entry["plan"]]), state, lambda: self.now))
+            start.assert_called_once()
+        packet = start.call_args.args[1]
+        self.assertEqual(packet["stages"], ["package","report"])
+        self.assertEqual({ref["run"] for ref in packet["origins"]}, {40})
+        self.assertEqual({p["run"] for p in packet["evidence"].values()}, {41})
+        self.assertEqual(set(packet["evidence"]), delivery.required("linux-x64"))
+        self.assertEqual(state["deliveries"]["linux-x64"]["id"], 52)
+
     def test_missing_mandatory_package_is_not_a_cache_miss(self):
         plan = self.make()
         run = dict(id=42, run_attempt=1, conclusion="success")

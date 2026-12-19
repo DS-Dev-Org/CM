@@ -5,15 +5,19 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from proof import date, verify_results, failed_environment
+from proof import verify_results, failed_environment
 import flow
 import queries
 from coordination import PROBES
 from cost import summarize
+from timeline import job_times
+import performance
+import measurements
 from contract import contract
-from review import binding, cancel_target, decision, infrastructure, matches, require, retry_allowed
+from review import binding, cancel_target, decision, infrastructure, matches, require, resource_failure, retry_allowed
 
 CM = "DS-Dev-Org/CM"
 CONTROL = ".github/workflows/cm-acceptance.yml"
@@ -96,17 +100,6 @@ def enqueue(api, plan):
     rid = api(f"repos/{repo}/actions/workflows/build.yml/dispatches", body)["workflow_run_id"]
     require(type(rid) is int and rid > 0, "运行编号")
     return dict(id=rid, url=f"https://github.com/{repo}/actions/runs/{rid}", attempt=1)
-
-
-def timings(run, job):
-    started = date(job["started_at"])
-    finished = date(job["completed_at"])
-    return dict(queue=(started - date(run["created_at"])).total_seconds(),
-                job=(finished - started).total_seconds(),
-                total=(finished - date(run["created_at"])).total_seconds(),
-                steps=[dict(name=s["name"], status=s["conclusion"],
-                            seconds=(date(s["completed_at"]) - date(s["started_at"])).total_seconds())
-                       for s in job["steps"] if s.get("completed_at") and s.get("started_at")])
 
 
 def execution_jobs(plan, run, jobs):
@@ -198,13 +191,8 @@ def collect(api, entry, actor, batch=None):
         return
     executed = execution_jobs(plan, run, jobs)
     job = executed[-1]
-    times = timings(run, executed[0])
+    times = job_times(run, executed)
     if len(executed) == 2:
-        native = timings(run, job)
-        times["steps"].extend(native["steps"])
-        times["job"] += native["job"]
-        times["total"] = native["total"]
-        times["queue"] = max(0, times["total"] - times["job"])
         attempt["build_job"] = executed[0]["html_url"]
     attempt.update(attempt=run["run_attempt"], conclusion=run["conclusion"], job=job["html_url"],
                    seconds=times)
@@ -215,18 +203,44 @@ def collect(api, entry, actor, batch=None):
         except subprocess.CalledProcessError:
             annotations = []
         messages = [r["message"] for r in annotations if r.get("annotation_level") == "failure"]
-        attempt["infrastructure"] = infrastructure(run["conclusion"], "\n".join(messages))
+        message = "\n".join(messages)
+        resource = resource_failure(message, unassigned="unassigned" in times["jobs"][-1]["gaps"])
+        if resource:
+            attempt["resource_failure"] = resource
+        attempt["infrastructure"] = None if resource else infrastructure(run["conclusion"], message)
         if (plan.get("role") == "accept" and run["conclusion"] == "failure"
+                and "unassigned" not in times["jobs"][-1]["gaps"]
                 and not attempt["infrastructure"] and batch and batch.get("selected")):
-            entry["environment_conflict"] = failed_environment(api, plan, run, batch["selected"])
+            try:
+                entry["environment_conflict"] = failed_environment(api, plan, run, batch["selected"], attempt)
+            except (KeyError, ValueError, TypeError, OverflowError, RecursionError, OSError,
+                    zipfile.BadZipFile, subprocess.SubprocessError):
+                # 本平台仍失败，不得据此补编、重试或取消其他平台。
+                entry["error"] = "失败报告或来源核验失败"
         if plan.get("schema")!=3 and run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
             entry["attempts"].append(enqueue(api, plan))
             return
         entry["verified"] = False
         return
     try:
-        entry.update(verify_results(api, plan, run, actor, executed, batch))
+        # 容器来源与缓存传输共用一次日志读取。正文仅在本次核验内存活。
+        logs = {}
+        def read(path, *args, **kwargs):
+            if path.endswith("/logs") and kwargs.get("binary"):
+                if path not in logs:
+                    logs[path] = api(path, *args, **kwargs)
+                return logs[path]
+            return api(path, *args, **kwargs)
+        entry.update(verify_results(read, plan, run, actor, executed, batch))
         attempt["usage"] = entry.pop("usage")
+        report = entry.get("report", {})
+        if report.get("measurements"):
+            require(report["platform"] == plan["platform"], "计量目标不符")
+            steps = [s for j in executed for s in j["steps"]]
+            entry["performance"] = performance.document(report, "worker", steps)
+            attempt["usage"]["cache_download_bytes"] = measurements.downloads(read, plan, executed[0], report)
+            entry["performance"]["transfers"] = {
+                k:attempt["usage"].get(k) for k in ("upload_bytes","download_bytes","cache_download_bytes")}
         require(api(f"repos/{repo}/git/ref/heads/{plan['worker']['branch']}")["object"]["sha"] == run["head_sha"], "测试入口变化")
         entry["verified"] = True
     except (KeyError, ValueError, TypeError) as error:
@@ -291,22 +305,64 @@ def describe(entry, output):
             print(f"* {key} {result}", file=output)
 
 
-def verify_quick_jobs(api, run):
+def verify_quick_jobs(api, run, state=None):
     path = f"repos/{CM}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
     jobs = api(path)["jobs"]
     required = {"quick / quick", "quick / abi-layout-windows"}
+    if state is not None:
+        rows = []
+        for job in jobs:
+            if job["name"] not in required or not {"run_id", "run_attempt", "id"} <= job.keys():
+                continue
+            worker = dict(repository=CM, sha=run.get("head_sha"))
+            platform = "linux-x64" if job["name"] == "quick / quick" else "windows-x64"
+            item = dict(id=run["id"], attempt=run["run_attempt"], seconds=job_times(run, [job]))
+            rows.append(dict(plan=dict(worker=worker, platform=platform, pipeline="quick", role="quick"),
+                             attempts=[item]))
+        state["controller_jobs"] = rows
+        if "created_at" in run and "batch" in state and run.get("conclusion") == "success":
+            for row in rows:
+                platform = row["plan"]["platform"]
+                job_id = row["attempts"][0]["seconds"]["jobs"][0]["id"]
+                try:
+                    job, = [j for j in jobs if j["id"] == job_id]
+                    base = f"repos/{CM}/actions/"
+                    items = api(base + f"runs/{run['id']}/artifacts?per_page=100")
+                    require(len(items["artifacts"]) == items["total_count"], "快检工件清单不完整")
+                    item, = [a for a in items["artifacts"] if a["name"] == "rust-tests-" + platform]
+                    require(type(item["id"]) is int and 0 < item["size_in_bytes"] <= 8 << 20, "快检报告大小")
+                    data = api(base + f"artifacts/{item['id']}/zip",binary=True)
+                    row["performance"] = performance.quick_report(data, item, run, state["batch"], job, platform)
+                except (KeyError, ValueError, TypeError, OSError, zipfile.BadZipFile,
+                        subprocess.SubprocessError, OverflowError, RuntimeError, RecursionError):
+                    row["missing_metrics"] = "unavailable-or-incompatible"
     return required <= {j["name"] for j in jobs if j["conclusion"] == "success"}
+
+
+def seconds(value):
+    return "缺测" if value is None else f"{value:.1f} s"
 
 
 def final_summary(state, result):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         print(f"## CM Acceptance · {result}", file=output)
         flow.environment_audit.emit(state.get("flow", {}), output)
+        for job in state.get("controller_jobs", []):
+            if job.get("performance"):
+                performance.emit([job["performance"]],output)
+            elif job.get("missing_metrics"):
+                print(f"快检 {job['plan']['platform']} 计量缺失或版本不兼容", file=output)
         if "cost" in state:
             total = state["cost"]["totals"]
-            print(f"实际任务 {state['cost']['runs']}，runner 占用 {total.get('runner', 0):.1f} s，"
-                  f"排队 {total.get('queue', 0):.1f} s，共享等待 {state.get('shared_wait', 0):.1f} s，"
-                  f"候选等待 {state.get('elapsed', 0):.1f} s。", file=output)
+            measured = state["cost"]
+            print(f"实测运行 {measured['runs']}，作业 {measured['jobs']}，未获运行器 {measured['unassigned']}，"
+                  f"已测 runner 用时 {seconds(total.get('runner'))}，累计排队 {seconds(total.get('queue'))}，"
+                  f"候选等待 {seconds(state.get('elapsed'))}。", file=output)
+            for sample in measured["candidates"].values():
+                trace = sample["timeline"]
+                print(f"共享等待 {seconds(sample['shared'])}，关键路径 "
+                      f"{' → '.join(trace['critical_path']) or '缺测'}，"
+                      f"路径排队 {seconds(trace['queue'])}，缺测作业 {measured['missing_runner']}。", file=output)
         batch = state["batch"]
         source = batch["candidate"]["source"]
         print(f"PR #{source['pr']} · head {source['head_sha']} · base {source['base_sha']}", file=output)
@@ -329,12 +385,15 @@ def final_summary(state, result):
             for item in entry["attempts"]:
                 print(f"* [{item['id']}/{item['attempt']}]({item.get('job', item['url'])}) "
                       f"{item.get('conclusion', 'pending')} · {item.get('infrastructure') or ''}", file=output)
+                if item.get("resource_failure"):
+                    print(f"  * 资源诊断 {item['resource_failure']}", file=output)
                 if "seconds" in item:
                     if item.get("build_job"):
                         print(f"  * [manylinux 编译和工作区测试]({item['build_job']}) · "
                               f"[原生 Ubuntu 冒烟]({item['job']})", file=output)
                     times = item["seconds"]
-                    print(f"  * 排队 {times['queue']:.1f} s · 作业 {times['job']:.1f} s · 总计 {times['total']:.1f} s", file=output)
+                    print(f"  * 排队 {seconds(times['queue'])} · 作业 {seconds(times['job'])} · "
+                          f"总计 {seconds(times['total'])}", file=output)
             for change in state.get("flow", {}).get("fallback", []):
                 if change["platform"] == plan["platform"]:
                     print(f"* 重新准备 · {change['reason']} · 工件 {change.get('ids', [])}", file=output)
@@ -354,6 +413,8 @@ def final_summary(state, result):
                 print("* 已核对全部必需证据，未派发构建库",file=output)
             elif entry.get("verified"):
                 describe(dict(entry,plan=entry.get("wire",entry["plan"])), output)
+                if entry.get("performance"):
+                    performance.emit([entry["performance"]], output)
         for task in state.get("flow",{}).get("productions",{}).values():
             p = task["plan"]
             for item in task["attempts"]:
@@ -386,7 +447,7 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
         if "flow" in state:
             flow.withdraw(api,actor,control,control)
         for entry in state["results"]:
-            if "verified" not in entry:
+            if "verified" not in entry and entry["attempts"] and "unconfirmed" not in entry:
                 repo = entry["plan"]["worker"]["repository"]
                 cancel(api, repo, entry["attempts"][-1]["id"], actor, *key)
 
@@ -415,8 +476,6 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
                 work=state["flow"]
                 ready=flow.advance(api,batch,work,actor,enqueue,collect)
                 state["results"]=work["results"]
-                if not ready and any(len(p["subscribers"])>1 for p in work["pending"]["producers"].values()):
-                    state["shared_wait"]=time.time()-work["since"]
                 save(state)
             else:
                 for plan in pending:
@@ -432,7 +491,7 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
             if run["status"] == "completed" and ready:
                 final = quick()
                 result = decision(batch, current(), final, state["results"])
-                if result in ("success","pending") and not verify_quick_jobs(api, final):
+                if result in ("success","pending") and not verify_quick_jobs(api, final, state):
                     state["quick_result"] = "缺少已通过的必需快速检查作业"
                     result = "failure"
                 break
@@ -444,11 +503,11 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
         stop()
         raise
     state["decision"] = result
-    if run.get("created_at"):
-        state["elapsed"] = max(0, time.time() - date(run["created_at"]).timestamp())
-    producers=list(state.get("flow",{}).get("productions",{}).values())
-    previous_accepts=state.get("flow",{}).get("previous_accepts",[])
-    state["cost"] = summarize([dict(state,results=producers+previous_accepts+state["results"])])
+    state["clock"] = "controller-observation"
+    state.setdefault("trigger_at", run.get("created_at"))
+    state["concluded_at"] = time.time() if result != "renew" else None
+    state["cost"] = summarize([state])
+    state["elapsed"] = next(iter(state["cost"]["candidates"].values()))["timeline"]["elapsed"]
     save(state)
     return state
 
@@ -480,6 +539,10 @@ def manual(data):
         flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
         raise
     flow.withdraw(api,actor,batch["dispatch"],batch["dispatch"])
+    failed = any(not r.get("verified") for r in state["results"])
+    state.update(decision="failure" if failed else "success", concluded_at=time.time(), clock="controller-observation")
+    state["cost"] = summarize([state])
+    persist(state)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as output:
         flow.environment_audit.emit(work, output)
         for entry in state["results"]:
@@ -488,7 +551,9 @@ def manual(data):
                 print(f"* [{row['id']}]({row['url']})",file=output)
             if entry["verified"]:
                 describe(entry,output)
-    return int(any(not r.get("verified") for r in state["results"]))
+                if entry.get("performance"):
+                    performance.emit([entry["performance"]], output)
+    return int(failed)
 
 
 def main(data):
@@ -523,7 +588,7 @@ def main(data):
         run = api(f"repos/{CM}/actions/runs/{batch['quick']['id']}")
         if run["run_attempt"] != batch["quick"]["attempt"]:
             return
-        api(f"repos/{CM}/statuses/{source['head_sha']}", dict(
+        return api(f"repos/{CM}/statuses/{source['head_sha']}", dict(
             context="CM Acceptance", state=result,
             target_url=f"https://github.com/{CM}/actions/runs/{control['run_id']}/attempts/{control['attempt']}",
             description=f"PR #{source['pr']} · {source['sha'][:12]} · {result}"), status=True)
@@ -543,8 +608,14 @@ def main(data):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("pending=true", file=output)
         return 0
+    published = publish(result)
+    if published and published.get("created_at"):
+        state["clock"] = "github"
+        state["concluded_at"] = published["created_at"]
+        state["cost"] = summarize([state])
+        state["elapsed"] = next(iter(state["cost"]["candidates"].values()))["timeline"]["elapsed"]
+        persist(state)
     final_summary(state, result)
-    publish(result)
     return int(result == "failure")
 
 

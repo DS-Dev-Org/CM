@@ -209,7 +209,8 @@ pub(super) fn test_stages_complete(plan: &Value, report: &Value) -> bool {
             .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
         && report["programs"].as_object().is_some_and(|m| {
             (m.contains_key("host")
-                || (plan["role"] == "produce"
+                || ((plan["role"] == "produce"
+                    || (super::build::workspace_only(plan) && report["workspace_only"] == true))
                     && !m.is_empty()
                     && plan["units"]
                         .as_object()
