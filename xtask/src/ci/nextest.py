@@ -281,6 +281,8 @@ def execute(tool, scope, platform, dest, args, tmp):
                     raise ValueError("author tool missing")
                 prepared = tmp / "authors"
                 result["author_dependencies"] = author_deps.prepare(prepared, tool_path, Path(trace))
+                import author_warmup_replay
+                result["warmup_replay"] = author_warmup_replay.replay(platform, tool_path)
                 env["CM_AUTHOR_PROJECTS"] = str(prepared)
             result["run_started_ms"] = time.time_ns() // 1_000_000
             start = time.monotonic()
