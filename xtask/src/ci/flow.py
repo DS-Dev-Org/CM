@@ -10,6 +10,7 @@ import environment
 import environment_audit
 import lineage
 import execution
+import readiness
 import time
 
 from catalog import access
@@ -71,6 +72,8 @@ def reserve(api, batch):
                 environment_policy=rules,
                 policy=policy,
                 units=expected(plan, batch["manifest"]),
+                steps=readiness.steps(batch["manifest"]["units"]),
+                author_validation=execution.author_validation(plan, batch.get("route", {})),
                 candidate=batch["candidate"],
                 scripts=execution.sources(plan, batch["manifest"], consumed),
                 consumed=consumed,
@@ -144,8 +147,8 @@ def start(api, plan, actor, enqueue, owner):
         try:
             return enqueue(api, plan)
         except (subprocess.SubprocessError, TimeoutError, KeyError):
-            # 已保存派发意图，依据固定入口的请求编号找回，绝不因响应失联重发。
-            pass
+            # 先让所有就绪请求提交。观察阶段只按原计划找回，不再 POST。
+            return None
     return lookup(api, plan, actor)
 
 
@@ -200,6 +203,28 @@ def regroup(api, batch, flow, task, records, actual=None):
     if not any(row.get("marker") == saved["marker"] for row in flow["fallback"]):
         flow["fallback"].append(dict(saved, platform=plan["platform"], reason="environment"))
     return True
+
+
+def submit_workspace(api, batch, flow, task, records, actor, enqueue):
+    plan = task["plan"]
+    key = consumer(plan)
+    if task["environment_policy"]["enabled"] and compatibility.conflict(plan, records):
+        return  # 整组环境补编需要所有生产者的真实来源。
+    token = digest([key, "workspace", sorted(records)])
+    update(api, batch, flow, "select", [dict(consumer=key, request=token, task=task,
+                                               programs=records, workspace_only=True)])
+    sub = flow["pending"]["consumers"][key]
+    if "choice" not in sub:
+        return  # 有合格历史记录，等 Host 到齐后按原流程再次核验来源。
+    choice = sub["choice"]
+    require(choice["missing"] == ["rust"] and not choice["hits"], "提前执行范围不符")
+    selected = dict(task, units={k: task["units"][k] for k in records})
+    wire = split_plan(dict(plan, stages=readiness.TEST, suites=[]), "accept", token, 1,
+                      task["policy"]["scope"], compatibility.acceptance(selected, records), records.values())
+    require(readiness.workspace(wire), "工作区计划不符")
+    result = dict(plan=plan, wire=wire, attempts=[], choice=choice, programs=records, workspace_only=True)
+    flow["results"].append(result)
+    submit_accept(api, result, actor, enqueue)
 
 
 def advance(api, batch, flow, actor, enqueue, collect):
@@ -290,6 +315,8 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     if r["key"] in keys:
                         records[r["key"]] = r
             if waiting:
+                if readiness.ready(task, records, sub, batch["manifest"]):
+                    submit_workspace(api, batch, flow, task, records, actor, enqueue)
                 continue
             if records.keys() != task["units"].keys():
                 failed_job = next(
@@ -306,7 +333,8 @@ def advance(api, batch, flow, actor, enqueue, collect):
                 )
                 continue
             active = task["environment_policy"]["enabled"]
-            if regroup(api, batch, flow, task, records):
+            observed = flow.get("workspace_conflicts", {}).pop(key, None)
+            if regroup(api, batch, flow, task, records, observed):
                 continue
             token = sub.get("recheck") or digest([key, "accept", sorted(records),
                                                  len(sub.get("environment_conflicts", []))])
@@ -364,17 +392,35 @@ def advance(api, batch, flow, actor, enqueue, collect):
             )
             require(not lineage.evaluate(api, flow, {k: v.get("references", []) for k, v in hits.items()},
                                          "restore"), "恢复前执行资格已撤销")
-            initial = start(api, wire, actor, enqueue, True)
-            require(initial, "验收派发未确认")
-            result = dict(plan=plan, wire=wire, attempts=[initial], choice=choice, programs=records)
+            result = dict(plan=plan, wire=wire, attempts=[], choice=choice, programs=records)
             flow["results"].append(result)
+            submit_accept(api, result, actor, enqueue)
+
+    # 任何一项运行首次不可见时，同一轮的其他验收已提交。
+    for task in flow["tasks"]:
+        plan = task["plan"]
+        key = consumer(plan)
+        result = next((r for r in flow["results"] if r["plan"] == plan), None)
+        if result is None:
+            continue
         if "verified" not in result:
+            if "unconfirmed" in result:
+                found = lookup(api, result["wire"], actor)
+                if not found:
+                    require(time.time()-result["unconfirmed"] < 300, "验收派发未确认，禁止重复提交")
+                    continue
+                result["attempts"].append(found)
+                result.pop("unconfirmed")
             current = dict(result, plan=result["wire"])
+            workspace = result.get("workspace_only", False)
             collect(api, current, actor, dict(batch, choice=result["choice"], selected=result["programs"],
+                                             workspace_only=workspace,
                                              consumed=task["consumed"]))
             result.update(current, plan=plan)
             if current.get("verified") is False and current.get("environment_conflict"):
-                if regroup(api, batch, flow, task, result["programs"], current["environment_conflict"]):
+                if workspace:
+                    flow.setdefault("workspace_conflicts", {})[key] = current["environment_conflict"]
+                if workspace or regroup(api, batch, flow, task, result["programs"], current["environment_conflict"]):
                     flow.setdefault("previous_accepts", []).append(result)
                     flow["results"].remove(result)
                     continue
@@ -392,12 +438,10 @@ def advance(api, batch, flow, actor, enqueue, collect):
                             recorded["execution"] == digest([prior, "retry", failed["id"]]), "重试身份不同"
                         )
                         wire = dict(result["wire"], request=recorded["execution"], generation=2)
-                        next_run = start(api, wire, actor, enqueue, True)
-                        require(next_run, "验收重试未确认")
-                        result["attempts"].append(next_run)
                         result["wire"] = wire
                         result.pop("verified")
                         result.pop("error", None)
+                        submit_accept(api, result, actor, enqueue)
             if current.get("verified"):
                 if lineage.evaluate(api, flow, {"accept": lineage.summary(result)}, "conclude"):
                     result.update(verified=False, error="核验时规则已撤销")
@@ -419,13 +463,25 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     batch,
                     flow,
                     "conclude",
-                    [dict(consumer=key, request=current["plan"]["request"], proofs=current["proofs"])],
+                    [dict(consumer=key, request=current["plan"]["request"], proofs=current["proofs"],
+                          workspace_only=workspace, transfer=current.get("transfer"))],
                 )
+                if workspace:
+                    flow.setdefault("previous_accepts", []).append(result)
+                    flow["results"].remove(result)
     done = len(flow["results"]) == len(bases) and all("verified" in r for r in flow["results"])
     if done:
         lineage.finalize(api, flow)
         flow["environment_report"] = environment_audit.document(flow)
     return done
+
+
+def submit_accept(api, result, actor, enqueue):
+    result["unconfirmed"] = time.time()
+    initial = start(api, result["wire"], actor, enqueue, True)
+    if initial:
+        result["attempts"].append(initial)
+        result.pop("unconfirmed")
 
 
 def withdraw(api, actor, caller, control, *, finish=False, pause=time.sleep):

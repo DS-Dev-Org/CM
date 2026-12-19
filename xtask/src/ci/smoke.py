@@ -27,7 +27,7 @@ AUTHOR_IMAGE = "rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae7160
 AUTHOR_SOURCES = ("Cargo.toml", "Cargo.lock", "crates", "templates", "tests/support", "xtask")
 
 
-def expand(names, posix):
+def expand(names, posix, target=None):
     registered = set((HERE / "suites.txt").read_text(encoding="utf-8").splitlines())
     cases = []
     for name in names:
@@ -41,7 +41,12 @@ def expand(names, posix):
             cases.append(name)
     if not cases:
         raise ValueError("未选择套件")
-    return list(dict.fromkeys(cases))
+    cases = list(dict.fromkeys(cases))
+    # 局部复核按名称排序，可能把 budget 放到 CLI 前面。Rosetta 沿用完整验收的顺序。
+    if target == "x86_64-apple-darwin" and "cli" in cases and PTY.intersection(cases):
+        cases.remove("cli")
+        cases.insert(0, "cli")
+    return cases
 
 
 def digest(value):
@@ -271,7 +276,7 @@ def main():
         if plan:
             raise ValueError("不能覆盖派发套件")
         names = args.suites.split(",")
-    cases = expand(names, os.name == "posix")
+    cases = expand(names, os.name == "posix", args.target)
     history = []
     force = set(cases)
     if plan.get("purpose") == "pr" and plan.get("reuse") == "auto":

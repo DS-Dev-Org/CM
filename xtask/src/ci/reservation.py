@@ -118,6 +118,10 @@ def latest(api):
 
 def operation(db, msg, now):
     command = msg["action"]
+    if command in ("storage-reserve", "storage-settle"):
+        import storage_control
+        storage_control.apply(db.data, storage_control.load(storage_control.POLICY), msg)
+        return
     if command == "reserve":
         for task in msg["tasks"]:
             plan, policy, desired = task["plan"], task["policy"], task["units"]
@@ -149,6 +153,7 @@ def operation(db, msg, now):
             current = db.consumers[consumer(plan)]
             current.setdefault("available", available)
             current.setdefault("caller", msg["caller"])
+            current.setdefault("reader_repository", plan["worker"]["repository"])
             for token in requests:
                 p = db.producers[token]
                 if p["phase"] == "reserved":
@@ -279,12 +284,25 @@ def operation(db, msg, now):
             request = update["request"]
             if command == "select":
                 if "choice" not in sub:
+                    task = update["task"]
+                    if update.get("workspace_only"):
+                        programs = update["programs"]
+                        require(consumer(task["plan"]) == update["consumer"]
+                                and task["policy"]["inherit"] and not sub.get("workspace")
+                                and "host" in task["units"]
+                                and programs.keys() == task["units"].keys() - {"host"}
+                                and all(row["compilation"] == task["units"][k] and row["scope"] == sub["scope"]
+                                        for k, row in programs.items()), "工作区生产输入不完整")
+                        task = dict(task, scripts={"rust": task["scripts"]["rust"]})
+                        sub["workspace"] = request
                     choice = execution.decision(
-                        update["task"],
+                        task,
                         update["programs"],
                         db.data.get("executions", {}),
                         datetime.fromtimestamp(now, timezone.utc),
                     )
+                    if update.get("workspace_only") and choice["hits"]:
+                        continue
                     execution.begin(db.data, request, {k: choice["keys"][k] for k in choice["missing"]}, now)
                     sub.update(choice=choice, execution=request)
                 require(sub["execution"] == request, "验收请求已更新")
@@ -294,6 +312,16 @@ def operation(db, msg, now):
                     "回传与选中范围不符",
                 )
                 execution.finish(db.data, request, update["proofs"])
+                if update.get("workspace_only"):
+                    require(command == "conclude" and sub.get("workspace")
+                            and update["proofs"].keys() == {"rust"} and not update.get("transfer"),
+                            "不能以工作区结论替代整体验收")
+                    sub.pop("choice")
+                    sub.pop("execution")
+                    continue
+                if command == "conclude" and update.get("transfer"):
+                    from storage_refs import remember_transfer
+                    remember_transfer(db.data, update)
                 if command == "recheck":
                     choice = sub["choice"]
                     extra = set(update["gaps"])
@@ -459,6 +487,10 @@ if __name__ == "__main__":
         ),
         "不接受候选作业的协调请求",
     )
+    if msg["action"].startswith("storage-"):
+        require(controller["path"] == ".github/workflows/cm-build.yml"
+                and controller["event"] in ("push", "workflow_dispatch", "schedule")
+                and controller["run_attempt"] == source["attempt"] == 1, "存储预留仅接受正式调度")
     snapshot = commit(
         latest(read),
         msg,

@@ -13,7 +13,6 @@
     env:
       CM_PLAN: ${{ inputs.plan }}
       CM_LINUX_PHASE: native
-      CARGO_BUILD_JOBS: "4"
       CM_NATIVE_ARTIFACT: ${{ needs.@PARENT@.outputs.bundle }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -34,6 +33,7 @@
           CM_EXPECTED_SHA: ${{ fromJSON(inputs.plan).@REVISION@ }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$CM_EXPECTED_SHA" ]]
+@PROBE_JOBS@
           python3 -I -B xtask/src/ci/linux/handoff.py restore
       - name: 在原生 Ubuntu 上验证 Host
         id: smoke

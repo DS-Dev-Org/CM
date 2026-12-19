@@ -19,6 +19,33 @@ fn executable() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_cargo-cm")))
 }
 
+// 两个作者测试在不同的生成项目和用户目录中运行。只给调用方提供的私有副本写权限。
+fn projects() -> Option<(PathBuf, &'static str)> {
+    let case = match std::thread::current().name() {
+        Some("template_without_nextest") => "cargo",
+        Some("new_test_pack_update_and_rejections") => "nextest",
+        _ => return None,
+    };
+    env::var_os("CM_AUTHOR_PROJECTS").map(|root| (PathBuf::from(root), case))
+}
+
+fn new_hello(root: &Path) -> PathBuf {
+    cm(root, &["new", "hello"], true);
+    let dir = root.join("hello");
+    if let Some((base, case)) = projects() {
+        assert!(base.is_absolute() && base.join(case).is_dir());
+        for path in ["Cargo.toml", ".cargo/config.toml"] {
+            assert_eq!(
+                fs::read(dir.join(path)).unwrap(),
+                fs::read(base.join("hello").join(path)).unwrap()
+            );
+        }
+        assert!(!dir.join("Cargo.lock").exists());
+        fs::copy(base.join("hello/Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    }
+    dir
+}
+
 fn command(dir: &Path) -> Command {
     let mut cmd = Command::new(executable());
     for (key, _) in env::vars_os() {
@@ -32,13 +59,66 @@ fn command(dir: &Path) -> Command {
             env::current_dir().unwrap().join("../codex-modloader"),
         )
         .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .env(
+            "CARGO_TARGET_DIR",
+            projects().map_or_else(|| dir.join("target"), |(root, case)| root.join(case)),
+        )
+        .env("CODEX_HOME", dir.join("codex-home"))
         .arg("cm");
     cmd
 }
 
+fn measured(action: &str, cmd: &mut Command) -> std::process::Output {
+    let Some(traces) = env::var_os("CM_TEST_TRACES") else {
+        return cmd.output().unwrap();
+    };
+    use std::io::Write;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    let case = match std::thread::current().name() {
+        Some("template_without_nextest") => "cargo",
+        Some("new_test_pack_update_and_rejections") => "nextest",
+        _ => "portable",
+    };
+    let label = match action {
+        "new" | "test" | "pack" | "check" => action,
+        _ => "other",
+    };
+    let file = PathBuf::from(traces).join(format!("author-{case}-{}.csv", std::process::id()));
+    if let Some(tool) = env::var_os("CM_TEST_METER") {
+        cmd.env("CM_GENERATED_PROJECT_TRACE", &file)
+            .env(
+                "CM_GENERATED_CARGO",
+                env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+            )
+            .env("CARGO", &tool)
+            .env("RUSTC_WRAPPER", &tool);
+        if let Some(previous) = env::var_os("RUSTC_WRAPPER").filter(|s| !s.is_empty()) {
+            cmd.env("CM_PREVIOUS_WRAPPER", previous);
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
+    let start = Instant::now();
+    let out = cmd.output().unwrap();
+    let line = format!(
+        "{label},{stamp},{},{}\n",
+        start.elapsed().as_micros(),
+        u8::from(out.status.success())
+    );
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+    out
+}
+
 fn cm(dir: &Path, args: &[&str], ok: bool) -> String {
-    let out = command(dir).args(args).output().unwrap();
+    let out = measured(args[0], command(dir).args(args));
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -194,12 +274,19 @@ fn mock_tests(dir: &Path, nextest: Option<PathBuf>) {
             code.replace("hello, cm", "unexpected")
         };
         fs::write(&src, contents).unwrap();
-        let output = command(dir)
-            .arg("test")
-            .env("PATH", &path)
-            .output()
-            .unwrap();
+        let output = measured("test", command(dir).arg("test").env("PATH", &path));
         assert_eq!(output.status.success(), ok, "{output:?}");
+        if !ok {
+            let failure = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                failure.contains("unexpected") && failure.contains("hello, cm"),
+                "{failure}"
+            );
+        }
         let marker = dir.join("mock-ran");
         assert_eq!(
             fs::read_to_string(&marker).unwrap(),
@@ -217,8 +304,7 @@ fn mock_tests(dir: &Path, nextest: Option<PathBuf>) {
 #[test]
 fn template_without_nextest() {
     let temp = tempfile::tempdir().unwrap();
-    cm(temp.path(), &["new", "hello"], true);
-    let dir = temp.path().join("hello");
+    let dir = new_hello(temp.path());
     mock_tests(&dir, None);
     cm(&dir, &["pack"], true);
     assert!(archive(&dir).is_file());
@@ -286,8 +372,7 @@ fn main() {
 #[test]
 fn new_test_pack_update_and_rejections() {
     let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("hello");
-    cm(temp.path(), &["new", "hello"], true);
+    let dir = new_hello(temp.path());
     mock_tests(&dir, env::var_os("CM_TEST_NEXTEST").map(PathBuf::from));
     let sentinel = dir.join("executed");
     let src = dir.join("src/lib.rs");

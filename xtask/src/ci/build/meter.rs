@@ -7,7 +7,7 @@
 use super::{Result, save_report};
 use serde_json::{Value, json};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn begin(
@@ -25,7 +25,19 @@ fn begin(
     }
     let runs = runs.as_array_mut().expect("compile runs");
     let index = runs.len();
-    runs.push(json!({"id":index+1,"started_ms":timestamp,"units":keys,"status":"running"}));
+    let jobs = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "CARGO_BUILD_JOBS")
+        .and_then(|(_, v)| v?.to_str()?.parse::<usize>().ok());
+    let driver = if cmd.get_program() == "mbx" {
+        "mbx"
+    } else {
+        "cargo"
+    };
+    runs.push(
+        json!({"id":index+1,"started_ms":timestamp,"units":keys,"status":"running",
+        "driver":driver,"cargo_build_jobs":jobs}),
+    );
     for key in keys {
         let n = report["compile_counts"][key].as_u64().unwrap_or_default() + 1;
         report["compile_counts"][key] = json!(n);
@@ -45,11 +57,54 @@ pub(super) fn launch(
     keys: Vec<String>,
     cmd: &mut Command,
 ) -> Result<Output> {
+    let trace = if !keys.iter().any(|k| k == "host")
+        && std::env::var("CM_CI_METRICS").as_deref() != Ok("off")
+    {
+        Some(crate::ci::metrics::workspace(cmd)?)
+    } else {
+        None
+    };
+    let timing = super::timings::Capture::start(cmd);
     let (child, start, index) = begin(root, report, &keys, cmd)?;
+    let observer = if cfg!(target_os = "linux") && timing.is_some() {
+        super::command(root, "python3")
+            .args(["-I", "-B", "xtask/src/ci/resources.py"])
+            .arg(child.id().to_string())
+            .args(["link", if trace.is_some() { "50" } else { "250" }])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .ok()
+    } else {
+        None
+    };
     let output = child.wait_with_output()?;
     let run = &mut report["compiler_runs"][index];
-    run["seconds"] = json!(start.elapsed().as_secs_f64());
+    let duration = start.elapsed();
+    run["seconds"] = json!(duration.as_secs_f64());
+    run["duration_us"] = json!(duration.as_micros());
+    if let Some(child) = observer {
+        run["link_observation"] = child
+            .wait_with_output()
+            .ok()
+            .filter(|v| v.status.success())
+            .and_then(|v| serde_json::from_slice(&v.stdout).ok())
+            .unwrap_or(Value::Null);
+    }
+    if let Some(trace) = trace {
+        run["requests"] = crate::ci::metrics::requests(trace.path())?;
+    }
+    if let Some(chart) = timing {
+        run["timing"] = chart
+            .finish(root, index, &run["requests"])
+            .unwrap_or_else(|_| json!({"status":"unavailable"}));
+    }
     run["exit"] = json!(output.status.code());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        run["signal"] = json!(output.status.signal());
+    }
     run["status"] = json!(if output.status.success() {
         "passed"
     } else {

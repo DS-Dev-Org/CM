@@ -23,8 +23,10 @@ pub fn run(name: &str, test: impl Future<Output = ()>) {
 #[allow(dead_code)] // 仅供设置测试与 Host 夹具生成使用。
 pub fn management() -> Package {
     let p = package();
-    install(
+    // 设置用例要继续修改这份私有清单，并检查打包前的拒绝。
+    install_in(
         &p,
+        &p.home.parent().unwrap().join("source"),
         "translate",
         serde_json::json!([
             {"id":"settings","kind":"tool","resource":"greet","description":"Show fixture settings status.",
@@ -55,10 +57,21 @@ pub fn package() -> Package {
     p
 }
 
-pub fn install(p: &Package, id: &str, mut entries: Value, extra: &str) {
-    let source = p.home.parent().unwrap().join("source");
-    let file = source.join("mod.toml");
-    let mut m: toml::Table = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+pub fn install(p: &Package, id: &str, entries: Value, extra: &str) {
+    let copy = fixture::Timing::start("copy");
+    let temp = cm_test_support::TempHome::new().unwrap();
+    let source = temp.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let base = &*fixture::NATIVE;
+    fs::write(source.join(&base.name), &base.bytes).unwrap();
+    drop(copy);
+    install_in(p, &source, id, entries, extra);
+}
+
+fn install_in(p: &Package, source: &std::path::Path, id: &str, mut entries: Value, extra: &str) {
+    let generate = fixture::Timing::start("generate");
+    let file = p.home.parent().unwrap().join("source/mod.toml");
+    let mut m: toml::Table = toml::from_str(&fs::read_to_string(file).unwrap()).unwrap();
     let mut caps = std::collections::BTreeSet::new();
     for entry in entries.as_array_mut().unwrap() {
         let kind = serde_json::from_value(entry["kind"].clone()).unwrap();
@@ -77,7 +90,9 @@ pub fn install(p: &Package, id: &str, mut entries: Value, extra: &str) {
     resource["size"] = (data.len() as i64).into();
     resource["sha256"] = format!("{:x}", Sha256::digest(&data)).into();
     fs::write(source.join("mode.txt"), data).unwrap();
-    fs::write(file, toml::to_string(&m).unwrap()).unwrap();
-    let (name, bytes) = cm_runtime::pack_cmod(&source).unwrap();
+    fs::write(source.join("mod.toml"), toml::to_string(&m).unwrap()).unwrap();
+    drop(generate);
+    let _archive = fixture::Timing::start("archive");
+    let (name, bytes) = cm_runtime::pack_cmod(source).unwrap();
     fs::write(p.home.join("mods").join(name), bytes).unwrap();
 }

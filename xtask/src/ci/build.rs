@@ -4,11 +4,13 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 mod artifacts;
+mod batches;
 mod matrix;
 mod meter;
 mod nextest;
 mod programs;
 mod recipe;
+mod timings;
 pub(super) use matrix::{verify_matrix, verify_move};
 use recipe::Cache;
 
@@ -26,6 +28,22 @@ const UPSTREAM: &str = "target/upstream/codex/codex-rs";
 const OUTPUT: &str = "target/ci-output";
 pub(super) const REPORT: &str = "target/cache-report.json";
 const TEST_MODS: &str = "target/cm-test-mods";
+
+pub(super) fn workspace_only(plan: &Value) -> bool {
+    plan["schema"] == 3
+        && plan["role"] == "accept"
+        && plan["reuse"] == "auto"
+        && plan["carry"].is_null()
+        && plan["suites"] == json!([])
+        && plan["stages"] == json!(["setup", "compile", "test", "report"])
+        && plan["units"].as_object().is_some_and(|units| {
+            !units.contains_key("host") && units.keys().any(|k| k.starts_with("test-"))
+        })
+}
+
+pub(super) fn verify_storage_inputs(root: &Path) -> Result {
+    programs::load(root).map(|_| ())
+}
 
 pub(super) fn prepare(root: &Path, platform: &Platform) -> Result {
     let version = capture(command(root, "rustc").arg("-vV"))?;
@@ -235,6 +253,9 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         && !native
         && env::var("AUDITWHEEL_POLICY").as_deref() != Ok("manylinux_2_28")
     {
+        let mut native_cpu = json!({});
+        super::cpu::current().record(&mut native_cpu);
+        println!("CM native before container {native_cpu}");
         let mount = format!("{}:/cm", root.display());
         let uid = local_id(root, "-u")?;
         let gid = local_id(root, "-g")?;
@@ -253,8 +274,6 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "--env",
             "GH_TOKEN",
             "--env",
-            "CARGO_BUILD_JOBS",
-            "--env",
             "CARGO_HOME=/cm/target/ci-home/cargo",
             "--env",
             "RUSTUP_HOME=/cm/target/ci-home/rustup",
@@ -265,6 +284,9 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "--workdir",
             "/cm",
             image,
+            "sh",
+            "xtask/src/ci/jobs.sh",
+            "--",
             "bash",
             "xtask/src/ci/setup.sh",
             platform.host,
@@ -334,6 +356,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
             "trigger": dispatch.as_ref().and_then(|p| p["trigger"].as_str().or(p["purpose"].as_str())),
             "line": dispatch.as_ref().and_then(|p| p["line"].as_str()),
             "cache_write": dispatch.as_ref().is_some_and(|p| p["cache"]["write"] == true),
+            "storage_policy": dispatch.as_ref().and_then(|p| p.get("storage")).map(|g| &g["policy"]),
             "tests": "skipped",
             "steps": {}
         })
@@ -354,6 +377,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         for stage in stages {
             let phase_start = std::time::Instant::now();
             begin_stage(root, &mut report, stage)?;
+            let measure = super::metrics::Measure::begin(root);
             if stage == Stage::Compile || (native && stage == Stage::Smoke) {
                 let pipeline = if mode == Cache::Mbx {
                     "mbx"
@@ -449,7 +473,14 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 "seconds": phase_start.elapsed().as_secs_f64(),
                 "error": result.as_ref().err().map(ToString::to_string)
             });
+            report["measurements"][stage.name()] = measure.finish(stage.name());
             save_report(root, &report)?;
+            if stage == Stage::Report {
+                let metrics =
+                    super::metrics::report(root, "worker", platform.name, &root.join(REPORT))?;
+                report["performance"] = serde_json::from_slice(&metrics)?;
+                save_report(root, &report)?;
+            }
             result?;
         }
         Ok(())
@@ -513,7 +544,7 @@ pub(super) fn save_report(root: &Path, report: &Value) -> Result {
 fn finish_sccache(root: &Path, platform: &Platform, report: &mut Value) -> Result {
     // 全量恢复不会启动 sccache，也没有本次编译统计。不能把服务器缺失当作测试失败。
     if report["compile_counts"].as_object().is_some_and(|counts| {
-        counts.contains_key("host")
+        (counts.contains_key("host") || (report["workspace_only"] == true && !counts.is_empty()))
             && counts
                 .iter()
                 .all(|(key, count)| count == 0 && report["programs"][key]["action"] == "restored")
@@ -561,29 +592,56 @@ fn compile(
     result
 }
 
-pub(super) fn pack_examples(root: &Path) -> Result {
+fn verify_pack_helper(target: &Path, expected: &str) -> Result {
+    let helper = target.join(nextest::author_binary());
+    if !helper.symlink_metadata()?.is_file()
+        || !helper.canonicalize()?.starts_with(target.canonicalize()?)
+        || super::fingerprint::hash_file(&helper)? != expected
+    {
+        return Err("示例打包工具已变化".into());
+    }
+    Ok(())
+}
+
+pub(super) fn pack_examples(root: &Path, helper: Option<&str>, record: &mut Value) -> Result {
     let base = root.join("examples/mods");
     let cargo = env!("CARGO");
     let target = root.join("target");
-    run_command(
-        command(root, cargo)
-            .args(["build", "--locked", "-p", "cargo-cm", "--target-dir"])
-            .arg(&target),
-    )?;
+    if let Some(hash) = helper {
+        verify_pack_helper(&target, hash)?;
+        record["helper"] = json!({"source":"nextest","sha256":hash});
+    } else {
+        run_command(
+            command(root, cargo)
+                .args(["build", "--locked", "-p", "cargo-cm", "--target-dir"])
+                .arg(&target),
+        )?;
+        record["helper"] = json!({"source":"cargo"});
+    }
     let path = env::join_paths(
         std::iter::once(target.join("debug"))
             .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
     )?;
+    let mut passed = true;
+    record["pack"] = json!({});
     for item in fs::read_dir(&base)? {
         let dir = item?.path();
         if dir.join("Cargo.toml").is_file() {
-            run_command(
-                command(&dir, cargo)
-                    .args(["cm", "pack"])
-                    .env("PATH", &path)
-                    .env("CARGO_TARGET_DIR", &target),
-            )?;
+            let status = command(&dir, cargo)
+                .args(["cm", "pack"])
+                .env("PATH", &path)
+                .env("CARGO_TARGET_DIR", &target)
+                .status()?;
+            let name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("非法示例名")?;
+            record["pack"][name] = json!(status.code());
+            passed &= status.success();
         }
+    }
+    if !passed || record["pack"] == json!({}) {
+        return Err("缺少示例包或打包失败".into());
     }
     Ok(())
 }
@@ -922,6 +980,50 @@ mod tests {
         assert!(glibc_symbols("DF *UND* (GLIBC_2.34) pthread_create").is_err());
         assert!(glibc_symbols("DF *UND* (GLIBC_PRIVATE) symbol").is_err());
         assert!(glibc_symbols("no version").is_err());
+    }
+
+    #[test]
+    fn listed_pack_helper_is_bound_to_the_tested_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(super::nextest::author_binary());
+        std::fs::create_dir(temp.path().join("debug")).unwrap();
+        std::fs::write(&path, b"tested").unwrap();
+        let hash = crate::ci::fingerprint::hash_file(&path).unwrap();
+        super::verify_pack_helper(temp.path(), &hash).unwrap();
+        std::fs::write(path, b"changed").unwrap();
+        assert!(super::verify_pack_helper(temp.path(), &hash).is_err());
+    }
+
+    #[test]
+    fn early_workspace_cannot_authorize_smoke_or_package() {
+        let mut packet = json!({"schema":3, "role":"accept", "reuse":"auto", "carry":null,
+            "suites":[], "units":{"test-a":"fp"}, "stages":["setup","compile","test","report"]});
+        assert!(super::workspace_only(&packet));
+        for (key, value) in [
+            ("schema", json!(2)),
+            ("reuse", json!("retest")),
+            ("role", json!("produce")),
+            ("carry", json!({"report":7})),
+            ("suites", json!(["cli"])),
+            ("units", json!({"host":"fp"})),
+            (
+                "stages",
+                json!(["setup", "compile", "test", "smoke", "report"]),
+            ),
+            (
+                "stages",
+                json!(["setup", "compile", "test", "smoke", "package", "report"]),
+            ),
+        ] {
+            let old = std::mem::replace(&mut packet[key], value);
+            assert!(!super::workspace_only(&packet), "{key}");
+            packet[key] = old;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut report = json!({"workspace_only":true,"compile_counts":{"test-a":0},
+            "programs":{"test-a":{"action":"restored"}}});
+        super::finish_sccache(root.path(), &PLATFORMS[0], &mut report).unwrap();
+        assert_eq!(report["sccache"]["status"], "not_used");
     }
 
     #[test]
