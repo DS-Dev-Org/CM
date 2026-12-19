@@ -8,6 +8,7 @@ import environment
 from review import digest, require, required_suites
 
 PATH = "xtask/src/ci/environment-rules.json"
+MAX_RULE_BYTES = 64 * 1024
 SYSTEM = {
     "windows": {"msvc", "linker", "windows_sdk"},
     "macos": {"xcode", "clang", "apple_sdk", "linker"},
@@ -27,7 +28,7 @@ def parse(raw):
         require(len(obj) == len(items), "规则字段重复")
         return obj
 
-    require(len(raw) <= 65536, "环境规则过大")
+    require(len(raw) <= MAX_RULE_BYTES, "环境规则过大")
     data = json.loads(raw, object_pairs_hook=exact)
     require(type(data) is dict and data.keys() == {"version", "enabled", "exceptions"}
             and type(data["version"]) is int and data["version"] > 0
@@ -70,7 +71,7 @@ def proposal(sha):
     size = subprocess.run(["git", "cat-file", "-s", ref], capture_output=True, check=False)
     if size.returncode:
         return None
-    if int(size.stdout) > 65536:
+    if int(size.stdout) > MAX_RULE_BYTES:
         return {"rejected": "size"}
     try:
         raw = subprocess.check_output(["git", "cat-file", "blob", ref], stderr=subprocess.DEVNULL)

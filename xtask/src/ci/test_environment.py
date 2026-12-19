@@ -212,7 +212,7 @@ class Revocation(unittest.TestCase):
         self.assertFalse(row["rules"])
 
 
-def measured_restore(source, target, before, after, rules, *, candidate=None, current=None):
+def measured_restore(source, target, before, after, rules, *, candidate=None, current=None, api=None):
     def fp(inputs):
         return dict(version=2, inputs=inputs, files={}, unknown=[], unit={"kind": "host"},
                     dir="crates/cm-codex", digest=witness.fingerprint(2, inputs, {}))
@@ -226,7 +226,7 @@ def measured_restore(source, target, before, after, rules, *, candidate=None, cu
     plan["units"] = compat.acceptance(task, records)
     packets = {"7": dict(environment=source, programs=dict(host=dict(fingerprint=old)))}
     rows = environment_check.restore(plan, target, {"host": fp(after)}, packets, candidate or rules,
-                                     api=latest(current or rules, rules))
+                                     api=latest(current or rules, rules) if api is None else api)
     if rows["host"]["allowed"] and not candidate:
         report = dict(environment_checks=rows, environments=dict(worker=target))
         with patch.object(compat, "trusted", return_value=(rules, basis)):
@@ -235,6 +235,55 @@ def measured_restore(source, target, before, after, rules, *, candidate=None, cu
 
 
 class Builds(unittest.TestCase):
+    def test_anonymous_restore_binds_the_dispatch_file_and_not_the_candidate(self):
+        sha = "a" * 40
+        pinned = dict(version=2, enabled=True, exceptions=[])
+        candidate, _ = compat.trusted(sha)
+        url = f"https://raw.githubusercontent.com/DS-Dev-Org/CM/{sha}/xtask/src/ci/environment-rules.json"
+
+        def restore():
+            return measured_restore(snapshot(), snapshot(), {}, {}, pinned, candidate=candidate, api=lineage.public)
+
+        with patch.object(lineage.urllib.request, "urlopen") as read:
+            reply = read.return_value.__enter__.return_value
+            reply.status = 200
+            reply.geturl.return_value = url
+            reply.read.return_value = json.dumps(pinned).encode()
+            result = restore()
+            read.assert_called_once_with(url, timeout=15)
+            reply.read.assert_called_once_with(65537)
+            self.assertTrue(result["allowed"])
+            self.assertEqual(result["policy"], compat.metadata(pinned, sha))
+            reply.read.return_value = json.dumps(candidate).encode()
+            self.assertFalse(restore()["allowed"])
+            reply.read.return_value = b" " * 65537
+            with self.assertRaisesRegex(ValueError, "规则过大"):
+                restore()
+            reply.geturl.return_value = url.replace(sha, "main")
+            with self.assertRaisesRegex(ValueError, "规则来源"):
+                restore()
+            read.reset_mock()
+            with self.assertRaisesRegex(ValueError, "来源提交"):
+                lineage.restore_rules(lineage.public, "main")
+            read.assert_not_called()
+            read.side_effect = OSError("403")
+            with self.assertRaisesRegex(OSError, "403"):
+                restore()
+            read.assert_called_once_with(url, timeout=15)
+
+    def test_revocation_still_resolves_the_current_main_policy(self):
+        rules = policy()
+        with patch.object(lineage.urllib.request, "urlopen") as read:
+            read.return_value.__enter__.return_value.read.side_effect = [
+                json.dumps(latest(rules)(path)).encode() for path in (
+                    "repos/DS-Dev-Org/CM/git/ref/heads/main", "environment-rules.json?ref=" + "b" * 40)]
+            current, basis = lineage.latest(lineage.public)
+            self.assertEqual(current, rules)
+            self.assertEqual(basis["sha"], "b" * 40)
+            self.assertEqual([call.args[0] for call in read.call_args_list], [
+                "https://api.github.com/repos/DS-Dev-Org/CM/git/ref/heads/main",
+                "https://api.github.com/repos/DS-Dev-Org/CM/contents/xtask/src/ci/environment-rules.json?ref=" + "b" * 40])
+
     def test_lookup_and_production_do_not_merge_distinct_project_inputs(self):
         import flow
         from coordination import identity
