@@ -90,7 +90,10 @@ fn commands_and_portable_package() {
         let binary =
             PathBuf::from(env::var_os("CM_AUTHOR_BIN").expect("missing verified author CLI"));
         assert!(binary.is_absolute() && binary.is_file());
-        assert_eq!(binary.file_stem().unwrap(), "cargo-cm");
+        assert_eq!(
+            binary.file_stem().and_then(|s| s.to_str()),
+            Some("cargo-cm")
+        );
     }
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
