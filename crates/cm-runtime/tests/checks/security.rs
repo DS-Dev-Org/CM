@@ -5,6 +5,56 @@
 
 use super::*;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn parallel_rejections_preserve_the_native_base() {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::sync::Barrier;
+
+    if !child("security::parallel_rejections_preserve_the_native_base") {
+        return;
+    }
+    let base = &*fixture::NATIVE;
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let original = |p: &fixture::Package| digest(&fs::read(&p.archive).unwrap());
+    let normal = fixture("normal", false);
+    let original_digest = original(&normal);
+    assert_eq!(digest(&base.bytes), base.sha256);
+    let start = Barrier::new(2);
+    let derive = |mode| {
+        start.wait();
+        fixture(mode, false)
+    };
+    let (abi, init) = std::thread::scope(|scope| {
+        let left = scope.spawn(|| derive("wrong-abi"));
+        let right = scope.spawn(|| derive("init-fail"));
+        (left.join().unwrap(), right.join().unwrap())
+    });
+    assert_ne!(abi.home, init.home);
+    assert_ne!(abi.archive, init.archive);
+    let archives = [original(&abi), original(&init)];
+    assert_ne!(archives[0], archives[1]);
+    assert!(!archives.contains(&original_digest));
+    for (p, mode, reason, executed) in [
+        (&abi, "wrong-abi", "^99.0", false),
+        (&init, "init-fail", "status", true),
+    ] {
+        let source = p.home.parent().unwrap().join("source");
+        assert_eq!(fs::read_to_string(source.join("mode.txt")).unwrap(), mode);
+        let payload = fs::read(source.join(&base.name)).unwrap();
+        assert_eq!(digest(&payload), base.sha256);
+        run(async {
+            let failure = load(p).await.err().expect("fixture must be rejected");
+            assert!(failure.message.contains(reason), "{}", failure.message);
+            assert_eq!(failure.already_native_executed, executed);
+        });
+        assert_eq!([original(&abi), original(&init)], archives);
+        assert_eq!(original(&normal), original_digest);
+        assert_eq!(digest(&base.bytes), base.sha256);
+    }
+}
+
 #[test]
 fn registration_and_abi_failures_never_enable_a_mod() {
     if !child("security::registration_and_abi_failures_never_enable_a_mod") {

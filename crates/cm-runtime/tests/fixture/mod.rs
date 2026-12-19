@@ -8,7 +8,25 @@ use cm_runtime::{config, host, pack_cmod, runtime::Hub};
 use cm_test_support::{TempHome, build_test_mod};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
+
+// 同一测试进程只读一次已构建的动态库。各场景自行写入资源、清单和归档。
+pub(super) struct NativeBase {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+}
+
+pub(super) static NATIVE: LazyLock<NativeBase> = LazyLock::new(|| {
+    let path = build_test_mod("example-tool").unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    NativeBase {
+        name: path.file_name().unwrap().to_str().unwrap().to_owned(),
+        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        bytes,
+    }
+});
 
 pub struct Package {
     _root: TempHome,
@@ -16,10 +34,10 @@ pub struct Package {
     pub archive: PathBuf,
 }
 
-struct Timing(&'static str, u128, std::time::Instant);
+pub(super) struct Timing(&'static str, u128, std::time::Instant);
 
 impl Timing {
-    fn start(stage: &'static str) -> Self {
+    pub(super) fn start(stage: &'static str) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
@@ -65,12 +83,11 @@ pub fn fixture(mode: &str, reentrant: bool) -> Package {
     cm_runtime::runtime::create_home(&home).unwrap();
     let source = parent.join("source");
     std::fs::create_dir(&source).unwrap();
-    let path = build_test_mod("example-tool").unwrap();
+    let base = LazyLock::force(&NATIVE);
     drop(setup);
     let copy = Timing::start("copy");
-    let bytes = std::fs::read(&path).unwrap();
-    let name = path.file_name().unwrap().to_str().unwrap();
-    std::fs::write(source.join(name), &bytes).unwrap();
+    let name = &base.name;
+    std::fs::write(source.join(name), &base.bytes).unwrap();
     drop(copy);
     let generate = Timing::start("generate");
     let (target, cpu, system) = match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -111,7 +128,7 @@ reentrant = {reentrant}
 [binary]
 path = "{name}"
 size = {}
-sha256 = "{:x}"
+sha256 = "{}"
 target = "{target}"
 cpu = "{cpu}"
 entry = "cm_mod_entry"
@@ -139,8 +156,8 @@ revision = "{}"
 license = "MIT"
 release_notes = "Example fixture"
 "#,
-        bytes.len(),
-        Sha256::digest(&bytes),
+        base.bytes.len(),
+        base.sha256,
         mode.len(),
         Sha256::digest(mode.as_bytes()),
         "e".repeat(40)

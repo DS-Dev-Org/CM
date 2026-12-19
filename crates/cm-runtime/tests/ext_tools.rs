@@ -743,6 +743,9 @@ fn lifecycle_fixtures(root: &std::path::Path) {
 fn three_mod_host_fixture() {
     run("three_mod_host_fixture", async {
         let p = package();
+        let source = p.home.parent().unwrap().join("source");
+        let original = || ["mod.toml", "mode.txt"].map(|file| fs::read(source.join(file)).unwrap());
+        let initial = original();
         install(&p, "toolkit", tools(), "");
         install(
             &p,
@@ -765,6 +768,7 @@ fn three_mod_host_fixture() {
             "",
         );
         fs::write(p.home.join("cm-runtime.toml"),"format_version=2\nenabled=['editor','toolkit','quiet']\n[modules]\nbanner=false\nupdates=false\n").unwrap();
+        assert_eq!(original(), initial);
         let list = Store::open(OpenOptions {
             home: &p.home,
             config: &Options::default(),
