@@ -42,6 +42,19 @@ class Preparation(unittest.TestCase):
         cases["cargo-cm::author","template_without_nextest"] = "ignored"
         self.assertEqual(deps.selection("linux-x64",cases,env),"not-selected")
 
+    def test_mac_rollback_is_local_to_the_selected_job(self):
+        cases = {("cargo-cm::author", case):"selected" for case in deps.CASES}
+        targets = ("linux-x64", "macos-x64", "windows-x64")
+        windows = dict(CM_TEST_METER="xtask", CM_CI_AUTHOR_DEPS="pilot")
+        jobs = {target:dict(CM_TEST_METER="xtask") for target in targets}
+        jobs["windows-x64"] = windows.copy()
+        self.assertTrue(all(deps.selection(k, cases, env) == "prepare" for k, env in jobs.items()))
+        jobs["macos-x64"]["CM_CI_AUTHOR_DEPS"] = "off"
+        self.assertEqual([deps.selection(k, cases, jobs[k]) for k in targets],
+                         ["prepare", "disabled", "prepare"])
+        self.assertEqual(jobs["windows-x64"], windows)
+        self.assertEqual(deps.selection("windows-x64", cases, dict(CM_TEST_METER="xtask")), "not-piloted")
+
     def test_no_shared_writes_or_links_and_both_projects_must_compile(self):
         original = deps.copies(self.target,self.root)
         self.assertEqual(self.library.stat().st_mode & stat.S_IWUSR,0)

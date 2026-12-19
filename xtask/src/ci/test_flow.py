@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -9,11 +10,14 @@ import unittest
 import subprocess
 import contextlib
 import io
+import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from catalog import CM
 from coordination import empty
+from execution import verify_locations
+from contract import contract
 import flow
 import monitor
 import queries
@@ -194,6 +198,149 @@ class Flow(unittest.TestCase):
             self.ledger["producers"].setdefault(str(rid), dict(
                 phase="published", subscribers={}, records=[]))["records"].append(r)
         return item
+
+    def migration_history(self):
+        # 原运行号、工件分组与摘要取自 25+1。补读报告、工具和 API 应答均为受控夹具。
+        self.now = datetime.now(timezone.utc)
+        item = self.windows_history(1)
+        plan = item["plans"][0]
+        worker = plan["worker"]
+        repo = worker["repository"]
+        api = f"repos/{repo}/actions/"
+        replies = {}
+        for info in self.ledger["producers"].values():
+            rows = info["records"]
+            origin = rows[0]["origin"]
+            rid = origin["run"]
+            where = dict(id=rid, head_sha=worker["sha"], head_branch=worker["branch"])
+            source = dict(full_name=repo)
+            replies[api + f"runs/{rid}/attempts/1"] = dict(
+                where, run_attempt=1, actor=dict(id=367684286), event="workflow_dispatch",
+                status="completed", conclusion="success", path=worker["path"],
+                repository=source, head_repository=source)
+            artifacts = {}
+            common = dict(workflow_run=where, expired=False, created_at=self.now.isoformat(),
+                          expires_at=origin["expires"])
+            for row in rows:
+                ref = row["origin"]
+                ref.update(bytes=51, dispatch=plan["dispatch"])
+                artifacts[ref["id"]] = dict(common, name=f"cm-{ref['name']}-{rid}-1",
+                                            id=ref["id"], digest=ref["digest"], size_in_bytes=51)
+            if len(rows) == 1:
+                row, = rows
+                key = row["key"]
+                env = row.pop("snapshot")
+                row.pop("effective")
+                fields = {"env/ImageVersion": row["image"]}
+                program = dict(action="compiled", **{k: row[k] for k in ("fingerprint", "sha256", "size")})
+                report = dict(run_id=rid, attempt=1, worker=worker, dispatch=origin["dispatch"],
+                              sha=origin["source"]["sha"], platform=plan["platform"], programs={key:program},
+                              build_inputs={key:dict(inputs=fields, unknown=[], version=2)},
+                              restore=dict(deps=dict(status="exact", key="retained")))
+                if key == "host":
+                    report["environments"] = dict(worker=env)
+                # 旧 xtask 没有可验证的环境。只能为它单独申请生产。
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as archive:
+                    archive.writestr("cache-report.json", json.dumps(report))
+                raw = buf.getvalue()
+                replies[api + f"artifacts/{rid}/zip"] = raw
+                artifacts[rid] = dict(common, name=f"cm-test-report-{rid}-1", id=rid,
+                                      digest="sha256:" + hashlib.sha256(raw).hexdigest(), size_in_bytes=len(raw))
+            replies[api + f"runs/{rid}/artifacts?per_page=100"] = dict(
+                artifacts=list(artifacts.values()), total_count=len(artifacts))
+        return item, replies
+
+    def test_upgrade_twice_keeps_originals_and_only_produces_the_gap(self):
+        item, replies = self.migration_history()
+        frozen = deepcopy((item, replies, self.ledger["producers"]))
+        gap = "test-xtask-bin-xtask"
+        peer = deepcopy(item)
+        other = batch(2)
+        peer.update(dispatch=other["dispatch"], candidate=other["candidate"])
+        peer["plans"][0].update(dispatch=peer["dispatch"], source=peer["candidate"]["source"])
+        peer["manifest"]["sha"] = other["manifest"]["sha"]
+
+        def api(path, **kwargs):
+            return replies[path]
+
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            with patch.object(flow.execution, "verify_locations", verify_locations):
+                first, second = [flow.reserve(api, current) for current in (item, peer)]
+            for state in (first, second):
+                self.assertEqual(state["fallback"][0]["units"], [gap])
+                self.assertEqual(state["fallback"][0]["ids"], [])
+                derived, = state["migrated"].values()
+                self.assertEqual(set(derived), {"host", gap})
+                self.assertEqual(derived["host"]["migrated"], 1)
+                self.assertIsNone(derived[gap])
+            pending, = [p for p in self.ledger["producers"].values() if p["phase"] == "dispatched"]
+            self.assertEqual(list(pending["units"]), [gap])
+            self.assertEqual(len(pending["subscribers"]), 2)
+            self.assertTrue(flow.advance(None, item, first, 7, self.enqueue, self.collect))
+            with patch.object(flow, "lookup", return_value=dict(id=1, attempt=1, url="link")):
+                self.assertTrue(flow.advance(None, peer, second, 7, self.enqueue, self.collect))
+        producer, consumer, repeated = self.jobs
+        self.assertEqual([job["role"] for job in self.jobs], ["produce", "accept", "accept"])
+        self.assertEqual(repeated["origins"], consumer["origins"])
+        self.assertEqual(list(producer["units"]), [gap])
+        self.assertFalse(consumer["cache"]["write"])
+        used = {name: ref["run"] for ref in consumer["origins"] for name in ref["programs"]}
+        self.assertEqual(len(used), 26)
+        self.assertEqual(used[gap], 1)
+        self.assertEqual(used["host"], 49984318553)
+        self.assertTrue(all(v == 49984314660 for k, v in used.items() if k not in ("host", gap)))
+        old = {k:self.ledger["producers"][k] for k in frozen[2]}
+        self.assertEqual((item, replies, old), frozen)
+        # 协议切换失败不能降级成消费端补编，原始两份计划仍可按原协议读取。
+        for plan in (producer, consumer):
+            with self.assertRaisesRegex(ValueError, "schema"):
+                contract(dict(plan, schema=4))
+            self.assertEqual(contract(deepcopy(plan)), plan)
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            contract(dict(consumer, origins=consumer["origins"][1:]))
+
+    def test_missing_host_rebuilds_without_discarding_other_bundles(self):
+        item, replies = self.migration_history()
+        page, = [data for path, data in replies.items() if "/49984318553/artifacts?" in path]
+        page["artifacts"] = [entry for entry in page["artifacts"] if entry["id"] != 17085184895]
+        page["total_count"] = len(page["artifacts"])
+        with patch.object(flow, "exchange", side_effect=self.exchange), \
+             patch.object(flow.execution, "verify_locations", verify_locations):
+            state = flow.reserve(lambda path, **kwargs: replies[path], item)
+        self.assertEqual(state["fallback"][0]["ids"], [17085184895])
+        self.assertEqual(state["fallback"][0]["units"], ["test-xtask-bin-xtask"])
+        sub, = state["pending"]["consumers"].values()
+        self.assertEqual(len(sub["available"]), 24)
+        self.assertEqual(sorted(sub["requests"].values()), [["host"], ["test-xtask-bin-xtask"]])
+
+    def test_untrusted_migration_stops_without_retry_or_rebuild(self):
+        item, replies = self.migration_history()
+        initial = deepcopy(self.ledger)
+        for kind, error in (("actor", "权限"), ("source", "摘要冲突"), ("bytes", "传输摘要")):
+            with self.subTest(kind=kind):
+                self.ledger = deepcopy(initial)
+                calls = []
+
+                def api(path, **kwargs):
+                    calls.append(path)
+                    result = deepcopy(replies[path])
+                    if kind == "actor" and path.endswith("/attempts/1"):
+                        result["actor"]["id"] = 1
+                    if kind == "source" and "artifacts?" in path:
+                        result["artifacts"][0]["workflow_run"]["id"] += 1
+                    if kind == "bytes" and path.endswith("/zip"):
+                        return result + b"x"
+                    return result
+
+                with patch.object(flow, "exchange", side_effect=self.exchange), \
+                     patch.object(flow.execution, "verify_locations", verify_locations):
+                    with self.assertRaisesRegex(ValueError, error):
+                        flow.reserve(api, item)
+                self.assertTrue(calls)
+                self.assertEqual(len(calls), len(set(calls)))
+                self.assertEqual(self.jobs, [])
+                self.assertEqual(self.ledger["producers"], initial["producers"])
 
     def test_auto_no_worker_then_one_suite_and_local_recheck(self):
         self.partial_python_change("3.14.0", expect_recheck=True)
