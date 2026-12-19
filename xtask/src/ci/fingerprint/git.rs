@@ -193,8 +193,8 @@ pub(in crate::ci) fn expected(root: &Path, revision: &str) -> Result<Value> {
     let mut author = Files::new();
     for (path, value) in &tree.files {
         // xtask 的集成测试在运行时读取这些脚本、导入模块、策略和回放夹具。
-        let test_input = path.starts_with("xtask/src/ci/")
-            && (path.ends_with(".py") || path.ends_with(".json"));
+        let test_input =
+            path.starts_with("xtask/src/ci/") && (path.ends_with(".py") || path.ends_with(".json"));
         if matches!(
             path.as_str(),
             "Cargo.toml"
