@@ -1,0 +1,113 @@
+name: CM 存储盘点
+on:
+  push:
+    branches-ignore: [main, 'release/**']
+    paths:
+      - 'xtask/src/ci/storage-policy.json'
+      - '.github/workflows/cm-storage.yml'
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [linux-x64, linux-arm64, windows-x64, windows-arm64, macos-x64, macos-arm64]
+      ledger:
+        type: choice
+        options: [artifact, cache]
+      preview:
+        description: 清单预览编号
+        type: string
+      confirm:
+        description: 仅输入 yes 执行已授权计划
+        type: string
+  workflow_run:
+    workflows: ['CM PR 验收调度', 'CM 六平台构建', 'CM 手动 Host 测试', 'CM 清理未完成的 PR 任务']
+    types: [completed]
+  schedule:
+    - cron: '43 4 * * *'
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  inventory:
+    if: github.event_name == 'push' && github.repository == 'DS-Dev-Org/CM'
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 只读复核策略清单
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p target
+          python3 -I -B xtask/src/ci/storage.py report > target/storage-report.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-storage-inventory
+          path: target/storage-report.json
+          retention-days: 30
+          if-no-files-found: error
+  maintain:
+    if: >-
+      github.event_name != 'push' && github.repository == 'DS-Dev-Org/CM' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      (github.event_name == 'workflow_dispatch' || vars.CM_STORAGE_OBSERVE == 'true')
+    concurrency:
+      group: cm-compile-reservations
+      queue: max
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      CM_PLATFORM: ${{ inputs.platform }}
+      CM_LEDGER: ${{ inputs.ledger }}
+      CM_CONFIRM: ${{ inputs.confirm }}
+      CM_PREVIEW: ${{ inputs.preview }}
+      CM_AUTOMATIC: ${{ vars.CM_STORAGE_AUTOMATIC }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: 核对已批准的物理库及开关
+        id: scope
+        run: python3 -I -B xtask/src/ci/storage_events.py scope
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: app
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.scope.outputs.names }}
+          permission-actions: read
+          permission-contents: read
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        if: steps.scope.outputs.write == 'true' && steps.scope.outputs.writers != ''
+        id: mutation
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.scope.outputs.writers }}
+          permission-actions: write
+          permission-contents: read
+      - name: 按当前清单重新核验
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CM_STORAGE_DELETE_TOKEN: ${{ steps.mutation.outputs.token }}
+          CM_STORAGE_WRITE: ${{ steps.scope.outputs.write }}
+        run: python3 -I -B xtask/src/ci/storage_events.py sweep
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.scope.outcome == 'success'
+        with:
+          name: cm-storage-evidence
+          path: |
+            target/storage-operations.jsonl
+            target/storage-report.json
+          retention-days: 30
+          if-no-files-found: warn

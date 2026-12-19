@@ -1,0 +1,8 @@
+      - name: 核验本库预留与编译清单
+        id: admit
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' && fromJSON(inputs.plan).storage != null }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CM_DEPS_MATCHED: ${{ steps.restore-deps.outputs.cache-matched-key }}
+@MATCHED@
+        run: cargo xtask ci cache admit

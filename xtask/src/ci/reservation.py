@@ -118,6 +118,10 @@ def latest(api):
 
 def operation(db, msg, now):
     command = msg["action"]
+    if command in ("storage-reserve", "storage-settle"):
+        import storage_control
+        storage_control.apply(db.data, storage_control.load(storage_control.POLICY), msg)
+        return
     if command == "reserve":
         for task in msg["tasks"]:
             plan, policy, desired = task["plan"], task["policy"], task["units"]
@@ -149,6 +153,7 @@ def operation(db, msg, now):
             current = db.consumers[consumer(plan)]
             current.setdefault("available", available)
             current.setdefault("caller", msg["caller"])
+            current.setdefault("reader_repository", plan["worker"]["repository"])
             for token in requests:
                 p = db.producers[token]
                 if p["phase"] == "reserved":
@@ -294,6 +299,9 @@ def operation(db, msg, now):
                     "回传与选中范围不符",
                 )
                 execution.finish(db.data, request, update["proofs"])
+                if command == "conclude" and update.get("transfer"):
+                    from storage_refs import remember_transfer
+                    remember_transfer(db.data, update)
                 if command == "recheck":
                     choice = sub["choice"]
                     extra = set(update["gaps"])
@@ -459,6 +467,10 @@ if __name__ == "__main__":
         ),
         "不接受候选作业的协调请求",
     )
+    if msg["action"].startswith("storage-"):
+        require(controller["path"] == ".github/workflows/cm-build.yml"
+                and controller["event"] in ("push", "workflow_dispatch", "schedule")
+                and controller["run_attempt"] == source["attempt"] == 1, "存储预留仅接受正式调度")
     snapshot = commit(
         latest(read),
         msg,

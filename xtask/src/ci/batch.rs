@@ -238,6 +238,7 @@ mod tests {
             "test_flow.py",
             "test_delivery.py",
             "test_execution.py",
+            "test_storage.py",
         ] {
             capture(command(root, python).args(["-I", "-B", &format!("xtask/src/ci/{script}")]))
                 .unwrap();

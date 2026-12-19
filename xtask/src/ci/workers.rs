@@ -77,7 +77,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
     owner(source)?;
     let (name, build) = match kind {
         Kind::Standard => ("sccache", include_str!("standard.yml")),
-        Kind::Mbx => ("mbx", include_str!("mbx.yml")),
+        Kind::Mbx => ("mbx", concat!(include_str!("mbx.yml"), "@ADMISSION@\n")),
     };
     let container = platform
         .image
@@ -116,6 +116,10 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
     let legacy = linux::jobs(include_str!("worker.yml"), platform, false)
         .replace("@TIMEOUT_MINUTES@", build_timeout(platform))
         .replace("@BUILD@", build)
+        .replace("@ADMISSION@", include_str!("storage-admit.yml").trim_end())
+        .replace("@MATCHED@", if kind == Kind::Mbx { "" } else {
+            "          CM_SCCACHE_MATCHED: ${{ steps.restore-sccache.outputs.cache-matched-key }}"
+        })
         .replace("@CACHE@", name)
         .replace("@PRUNE@", prune)
         .replace("@TOLERATE_TEST@", tolerate_test)
@@ -502,7 +506,13 @@ pub(super) fn dispatch(
     };
     fs::create_dir_all(root.join("target"))?;
     let shared = push::prepare(root, &dispatch, &plans, kind, platform.is_none())?;
-    for (platform, plan) in plans {
+    let grants = root.join("target/storage-grants.json");
+    let grants = if grants.is_file() && platform.is_none() {
+        serde_json::from_slice::<Value>(&fs::read(grants)?)?
+    } else {
+        Value::Null
+    };
+    for (platform, mut plan) in plans {
         let repo = kind.worker(org, platform);
         let mut run = WorkerRun {
             repo,
@@ -516,6 +526,17 @@ pub(super) fn dispatch(
             dispatch.runs.push(run);
             save_state(root, &dispatch)?;
             continue;
+        }
+        let grant = &grants[platform.name];
+        if plan["cache"]["write"] == true
+            && grant["caller"]["sha"] == dispatch.sha
+            && grant["caller"]["run_id"]
+                .as_u64()
+                .is_some_and(|n| env::var("GITHUB_RUN_ID").is_ok_and(|id| id == n.to_string()))
+        {
+            plan["storage"] = grant.clone();
+        } else {
+            plan["cache"]["write"] = json!(false);
         }
         match check_shell(root, &source, platform, kind, &reference)
             .and_then(|()| trigger(root, &run.repo, &reference, &plan))
@@ -695,6 +716,12 @@ mod tests {
             assert!(!template.contains("inputs.source_sha"));
         }
         assert!(standard.contains("cargo xtask ci cache prune --this-run"));
+        assert!(mbx.contains("save-on-workflow-dispatch: false"));
+        assert!(!standard.contains("|| steps.restore-sccache.outputs"));
+        for template in [&mbx, &standard] {
+            assert!(template.contains("steps.admit.outputs.deps == 'true'"));
+            assert!(template.contains("cargo xtask ci cache admit"));
+        }
         assert!(standard.contains("steps.package.outcome == 'success'"));
         assert!(mbx.contains(
             "        continue-on-error: true\n        run: cargo xtask ci linux-x64 --stage test"

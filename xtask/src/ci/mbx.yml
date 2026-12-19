@@ -10,7 +10,8 @@
           cache-generation: ${{ fromJSON(inputs.plan).mbx.generation }}
           toolchain: ${{ fromJSON(inputs.plan).mbx.toolchain }}
           working-directory: cm/target/upstream/codex/codex-rs
-          save-on-workflow-dispatch: ${{ fromJSON(inputs.plan).cache.write }}
+          # 锁定版本的后置写入无法在上传前复核大小、代次及取消状态。
+          save-on-workflow-dispatch: false
       - name: 编译
         id: compile
         env:
