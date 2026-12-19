@@ -176,6 +176,15 @@ def identity(name, pipeline, env, native):
                 container=None if native else (env["container"] or "").split("@")[0] or None)
 
 
+def python_series(version):
+    """只识别正式的 X.Y.Z。完整版本仍保留在快照和执行指纹里。"""
+    if not isinstance(version, str):
+        return None
+    component = r"(?:0|[1-9][0-9]*)"
+    match = re.fullmatch(rf"({component}\.{component})\.{component}", version)
+    return match[1] if match else None
+
+
 def dependencies(snapshot, phase, libraries=()):
     """每个调用方只取得本阶段的依赖，缺少必要字段时保留未知。"""
     system = snapshot["identity"]["system"]
@@ -190,7 +199,11 @@ def dependencies(snapshot, phase, libraries=()):
             keys.add("bwrap")
     if system == "linux":
         keys.add("glibc")
-    return {k: snapshot["tools"].get(k, {}).get("value") for k in sorted(keys)}
+    values = {k: snapshot["tools"].get(k, {}).get("value") for k in sorted(keys)}
+    # 完全命中时没有新 runner 供复核，旧记录也必须有可确认的正式版本。
+    if "python" in values and not python_series(values["python"]):
+        values["python"] = None
+    return values
 
 
 def execution_inputs(record, phase, consumed=()):

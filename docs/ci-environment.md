@@ -33,7 +33,7 @@ macOS 链接器的文本版本不可读时，另查结构化版本，必要时�
 
 ## 版本规则与证据
 
-调度端从默认分支检出 [environment-rules.json](../xtask/src/ci/environment-rules.json)，将版本、提交及内容 SHA-256 写入 `environment_policy`。候选 Git 对象只用于对照，不执行其中的代码。初始列表为空。下面是测试用例中的单向规则，示例证据不能用于线上批准。
+调度端从默认分支检出 [environment-rules.json](../xtask/src/ci/environment-rules.json)，将版本、提交及内容 SHA-256 写入 `environment_policy`。候选 Git 对象只用于对照，不执行其中的代码。下面是测试用例中的单向规则，示例证据不能用于线上批准。
 
 ```json
 {
@@ -48,6 +48,18 @@ macOS 链接器的文本版本不可读时，另查结构化版本，必要时�
 `programs`、`build_inputs` 与执行记录的 `fingerprint` 保留原始证据。`environment_checks` 另列生产、请求指纹、实测差异、规则和缺项。验收输入绑定可信规则摘要及原始记录。脚本实际嵌入的 `embedded/ImageVersion` 始终参与比对。Rust 执行的 `effective` 保留 nextest、选择、忽略原因、参数、程序和动态库。Python 解释器版本只影响用到它的套件。作者测试与辅助程序保持同次生产。工件来源、绑定、文件摘要或流水线冲突直接拒绝。
 
 系统运行库通过程序的导入表关联。Windows 使用链接器的 `/dump /dependents`，Linux 使用 `readelf -d`，macOS 使用 `otool -L`。只读取文件，不启动工件。核对 `program_libraries`、`import_us` 和相应套件的输入。导入表不可读时，该程序涉及的执行结论需要重验。只读取其他测试程序的 DLL 不影响 CLI。实际读取镜像号的测试按其源码范围核对该字段。
+
+### Host 冒烟使用的 Python
+
+规则第 3 版为六个平台分别登记 `python-patch-<平台>`。`host-smoke` 只覆盖该平台实际支持的 CLI、扩展和展开后的模型交互套件。两个版本都必须是完整的正式版 `X.Y.Z`，并且 `X.Y` 相同。来源和目标各自核对区间，双向直接匹配。旧调度器不把这个组名当作具体套件。可以单独撤销一个平台的条目。
+
+| 实测版本 | 其他输入均通过时的处理 |
+| --- | --- |
+| `3.15.2` 与 `3.15.3` | 任一方向可沿用合格冒烟结果。保留两端完整版本、差异、规则摘要和原始运行编号 |
+| `3.14.9` 与 `3.15.0` | 重新执行受影响的冒烟套件 |
+| 缺测、`3.15`、`3.15.0rc1` | 不继承该套件，即使两端字符串相同 |
+
+原始[首次作业](https://github.com/DS-Dev-Org/CM-build-macos-arm64/actions/runs/50468665202)与[补验作业](https://github.com/DS-Dev-Org/CM-build-macos-arm64/actions/runs/50469781675)的环境节选保存在[回放样本](../xtask/src/ci/fixtures/macos-python-patches.json)。`test_execution.py` 逐方向核对两个环境及六平台适用套件，`test_flow.py` 核对派发次数。原汇总保持失败。版本兼容只适用于原本可继承的冒烟结果，不改变编译、Rust 测试、动态库、强制重测和发布的规则。
 
 ## 迁移与冲突
 

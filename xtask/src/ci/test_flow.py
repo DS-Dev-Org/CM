@@ -120,17 +120,23 @@ class Flow(unittest.TestCase):
         return item
 
     def test_auto_no_worker_then_one_suite_and_local_recheck(self):
+        self.partial_python_change("3.14.0", expect_recheck=True)
+
+    def test_python_patch_keeps_other_host_results_without_another_dispatch(self):
+        self.partial_python_change("3.13.2", expect_recheck=False)
+
+    def partial_python_change(self, version, *, expect_recheck):
         item = self.windows_history(1, "auto")
-        rules = dict(policy(), exceptions=[])
-        meta = compatibility.metadata(rules, item["dispatch"]["sha"])
+        rules, meta = compatibility.trusted(item["dispatch"]["sha"])
         def collect(api, entry, actor, context):
             self.collect(api, entry, actor, context)
             measured = snapshot(image="20261213.340.1")
             if self.jobs[-1]["source"]["pr"] == 3:
-                measured["tools"]["python"]["value"] = "3.14"
+                measured["tools"]["python"]["value"] = version
             entry["report"] = dict(environments=dict(worker=measured))
             for k, row in entry["proofs"].items():
                 row["snapshot"] = measured
+                row["origin"]["platform"] = "windows-x64"
                 if k == "rust":
                     row["fixture"] = dict(worker=entry["plan"]["worker"], expires=row["expires"], id=53,
                                           run=row["origin"]["run"], attempt=1, digest="sha256:" + "3"*64)
@@ -157,8 +163,18 @@ class Flow(unittest.TestCase):
             del self.ledger["executions"][keys["cli"]]
             third = another(3)
             partial = flow.reserve(None, third)
-            self.assertFalse(flow.advance(None, third, partial, 7, self.enqueue, collect))
+            done = flow.advance(latest(rules), third, partial, 7, self.enqueue, collect)
+            self.assertEqual(done, not expect_recheck)
             self.assertEqual(self.jobs[-1]["suites"], ["cli"])
+            if not expect_recheck:
+                result = partial["results"][0]
+                self.assertNotIn("recheck", self.events)
+                self.assertEqual([p["role"] for p in self.jobs], ["accept", "accept"])
+                self.assertEqual(result["choice"]["hits"]["tools"]["origin"]["run"], 1)
+                self.assertEqual(set(result["proofs"]), {"cli"})
+                self.assertEqual(result["references"][0]["id"], "python-patch-windows-x64")
+                self.assertEqual(partial["environment_report"]["unexplained"], [])
+                return
             self.assertTrue(flow.advance(None, third, partial, 7, self.enqueue, collect))
             self.assertEqual(self.jobs[-1]["suites"], ["tools"])
             self.assertEqual([p["role"] for p in self.jobs], ["accept"] * 3)

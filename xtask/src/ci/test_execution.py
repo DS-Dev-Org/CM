@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone, timedelta
 import unittest
+from unittest.mock import patch
 
 import sys
 from pathlib import Path
@@ -9,6 +10,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import execution
 import bundles
+import compatibility
+import environment
+import lineage
 from test_environment import snapshot
 from review import digest
 import witness
@@ -193,6 +197,103 @@ class Execution(unittest.TestCase):
         self.assertEqual(execution.recheck(dict(plan=plan), hits, {"worker": target})["rust"]["missing"],
                          ["input.ImageVersion"])
         self.assertEqual(execution.recheck(dict(plan=plan), hits, {}), {})
+
+    def test_incomplete_python_cannot_be_an_unobserved_full_hit(self):
+        task = dict(plan=dict(environment={}, worker=dict(sha256="a" * 64), toolchain="1.95.0"),
+                    policy={"inherit": True, "scope": "pr"}, scripts={"cli": "c", "rust": "r"},
+                    environment_policy={"enabled": True})
+        keys = execution.requests(task, {})
+        source = snapshot()
+        history = {k: [dict(self.good(n, k), snapshot=source)] for n, k in keys.items()}
+        self.assertEqual(execution.decision(task, {}, history, self.now)["missing"], [])
+        for version in (None, "3.15", "3.15.0rc1", "3.15.2+local"):
+            source["tools"]["python"]["value"] = version
+            self.assertEqual(execution.decision(task, {}, history, self.now)["missing"], ["cli"])
+
+
+class PythonSmoke(unittest.TestCase):
+    def setUp(self):
+        self.rules, self.basis = compatibility.trusted("a" * 40)
+
+    def test_macos_arm64_both_directions_in_the_failed_batch(self):
+        # 两次成功作业各自执行的集合。仅回放环境判定，不修改原始执行证据。
+        sample = json.loads((Path(__file__).parent / "fixtures/macos-python-patches.json").read_bytes())
+        plan = sample["plan"]
+        first, second = sample["runs"]
+
+        def measured(row):
+            return dict(format=1, identity=sample["identity"], metrics={"collections": 1},
+                        audit={"ImageVersion": row["image"]},
+                        tools={"python": environment.value(row["python"], "python runtime")})
+
+        for old, new in ((second, first), (first, second)):
+            hits = {s: dict(snapshot=measured(old), origin=old["origin"]) for s in old["suites"]}
+            checks = execution.recheck({"plan": plan}, hits, {"worker": measured(new)})
+            self.assertEqual(set(checks), set(old["suites"]))
+            for name, row in checks.items():
+                before = compatibility.compare(dict(self.rules, exceptions=[]), measured(old), measured(new), name)
+                self.assertEqual(before["missing"], ["python"])
+                self.assertEqual(row["status"], "compatible")
+                self.assertEqual(row["changes"]["python"],
+                                 {"from": old["python"], "to": new["python"], "reason": "different"})
+                self.assertEqual(row["missing"], [])
+            refs = lineage.summary(dict(plan=plan, choice={"hits": hits}, execution_checks=checks))
+            self.assertEqual([r["artifact"] for r in refs], [old["origin"]["id"]] * len(hits))
+            self.assertEqual(lineage.rejected(self.rules, refs), [])
+            self.assertEqual(lineage.rejected(dict(self.rules, enabled=False), refs), refs)
+
+    def test_six_platforms_and_only_applicable_host_suites(self):
+        for system in ("macos", "linux", "windows"):
+            for arch in ("x64", "arm64"):
+                platform = system + "-" + arch
+                target = compatibility.TARGETS[arch] + "-" + {
+                    "macos": "apple-darwin", "linux": "unknown-linux-gnu", "windows": "pc-windows-msvc"
+                }[system]
+                host = "aarch64-apple-darwin" if system == "macos" else target
+                env = dict(host=host, target=target, runner=platform, container=None)
+                identity = environment.identity(platform, "standard", env, system == "linux")
+                identity["series"] = system
+                source = snapshot()
+                source["identity"] = identity
+                source["tools"].update(glibc={"value": "2.41"}, bwrap={"value": "a" * 64})
+                target = dict(source, tools=dict(source["tools"], python={"value": "3.13.10"}))
+                suites = ["cli", "extensions", "resume", "tools"]
+                if system != "windows":
+                    suites += ["translation", "budget"]
+                for name in suites:
+                    for a, b in ((source, target), (target, source)):
+                        with self.subTest(platform=platform, name=name):
+                            row = compatibility.compare(self.rules, a, b, name)
+                            self.assertEqual(row["missing"], [])
+                            self.assertEqual(row["rules"]["python"]["id"], "python-patch-" + platform)
+                for stage in ("rust", "compile"):
+                    self.assertNotIn("python", compatibility.compare(self.rules, source, target, stage)["changes"])
+                self.assertEqual(compatibility.compare(self.rules, source, target, "artifact-probe")["status"], "miss")
+
+    def test_unverified_or_cross_series_versions_miss_and_other_inputs_stay_exact(self):
+        source = snapshot()
+        for version in (None, "", "3.13", "3.13.02", "3.13.2rc1", "3.13.2.dev0", "3.13.2+local",
+                        "3.13.2.1", "3.14.1", "4.13.1"):
+            target = snapshot()
+            target["tools"]["python"]["value"] = version
+            for a, b in ((source, target), (target, source)):
+                self.assertEqual(compatibility.compare(self.rules, a, b, "cli")["missing"], ["python"])
+        target = snapshot()
+        target["tools"]["python"]["value"] = "3.13.2"
+        source["tools"]["msvcp140.dll"] = {"value": "a" * 64}
+        target["tools"]["msvcp140.dll"] = {"value": "b" * 64}
+        row = compatibility.compare(self.rules, source, target, "cli", libraries=["msvcp140.dll"])
+        self.assertEqual(row["missing"], ["msvcp140.dll"])
+        self.assertEqual(compatibility.compare(self.rules, source, source, "cli")["status"], "exact")
+        no_rules = dict(self.rules, exceptions=[])
+        with patch.object(compatibility, "trusted", return_value=(no_rules, self.basis)):
+            result = compatibility.assess("a" * 40, source, target, "cli", candidate=self.rules)
+        self.assertEqual(result["missing"], ["python"])
+        self.assertEqual(result["shadow"]["missing"], [])
+        rule = next(r for r in self.rules["exceptions"] if r["platform"] == "windows-x64")
+        for data in (dict(self.rules, enabled=False), dict(self.rules, exceptions=[dict(rule, status="revoked")]),
+                     dict(self.rules, exceptions=[rule, dict(rule, id="conflict")])):
+            self.assertEqual(compatibility.compare(data, source, target, "cli")["missing"], ["python"])
 
 
 if __name__ == "__main__":
