@@ -223,6 +223,7 @@ pub(super) fn queue(root: &Path) -> Result {
             "plans":plans,"dispatch":dispatch,"manifest": super::fingerprint::git::expected(root,&selected.sha)?});
         let mut child = command(root, "python3")
             .args(["-I", "-B", "xtask/src/ci/monitor.py"])
+            .env("CM_COORDINATOR_XTASK", env::current_exe()?)
             .stdin(Stdio::piped())
             .spawn()?;
         serde_json::to_writer(
