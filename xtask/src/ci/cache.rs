@@ -322,7 +322,23 @@ fn admission(root: &Path) -> Result {
         Vec::new()
     };
     let python = if cfg!(windows) { "python" } else { "python3" };
-    let mut child = command(root, python)
+    let mut worker = command(root, python);
+    worker
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("CM_AUTHOR_SCCACHE");
+    if plan["trigger"] == "warmup"
+        && plan["pipeline"] == "sccache"
+        && plan["storage"].is_object()
+        && matches!(plan["platform"].as_str(), Some("linux-x64" | "macos-x64"))
+    {
+        let platform = Platform::find(plan["platform"].as_str().ok_or("缺少预热平台")?)?;
+        worker
+            .env("CM_AUTHOR_SCCACHE", super::tools::sccache(root, platform))
+            .env("RUSTUP_TOOLCHAIN", super::build::upstream_toolchain(root)?);
+        super::tools::test_environment(root, platform, &mut worker)?;
+    }
+    let mut child = worker
         .args(["-I", "-B", "-X", "utf8", "xtask/src/ci/storage_worker.py"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

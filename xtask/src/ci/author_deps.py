@@ -66,35 +66,47 @@ def copies(source, root):
     return original
 
 
-def prepare(root, cli, trace):
-    start = time.monotonic()
-    root.mkdir()
-    project, target = root / "hello", root / "seed"
-    env = {k:v for k,v in os.environ.items() if not k.startswith("NEXTEST")}
-    env.update(CM_SDK_PATH=str(Path("crates/codex-modloader").resolve()),
-               CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(target))
-    subprocess.run([cli,"cm","new","hello"], cwd=root, env=env, check=True)
-    if env.get("RUSTC_WRAPPER"):
-        env["CM_PREVIOUS_WRAPPER"] = env["RUSTC_WRAPPER"]
-    tool = env["CM_TEST_METER"]
-    env.update(CM_GENERATED_PROJECT_TRACE=str(trace / f"author-prepare-{os.getpid()}.csv"),
-               CM_GENERATED_CARGO=env.get("CARGO") or "cargo", RUSTC_WRAPPER=tool)
-    subprocess.run([tool,"generate-lockfile","--offline"], cwd=project, env=env, check=True)
+def generate(root, cli, env, sdk):
+    env.update(CM_SDK_PATH=str(sdk), CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(root/"seed"))
+    subprocess.run([cli,"cm","new","hello"], cwd=root, env=env, stdout=subprocess.DEVNULL, check=True)
+    return root / "hello"
+
+
+def build_dependencies(project, tool, env):
+    subprocess.run([tool,"generate-lockfile","--offline"], cwd=project, env=env,
+                   stdout=subprocess.DEVNULL, check=True)
     generated = time.monotonic()
     output = subprocess.run([tool,"build","--offline","--locked","--package","codex-modloader",
                              "--message-format=json-render-diagnostics"], cwd=project,
                             env=env, stdout=subprocess.PIPE, check=True)
     records = (json.loads(line) for line in output.stdout.splitlines())
     items = [row for row in records if row["reason"] == "compiler-artifact"]
-    if not any(row["target"]["name"] == "codex_modloader" for row in items) or any(
+    sdk = (Path(env["CM_SDK_PATH"]) / "Cargo.toml").resolve()
+    if not any(row["target"]["name"] == "codex_modloader" and Path(row["manifest_path"]).resolve() == sdk
+               for row in items) or any(
             Path(row["manifest_path"]).resolve() == (project/"Cargo.toml").resolve() for row in items):
         raise ValueError("expected dependencies without generated project")
+    return generated, len(items)
+
+
+def prepare(root, cli, trace):
+    start = time.monotonic()
+    root.mkdir()
+    target = root / "seed"
+    env = {k:v for k,v in os.environ.items() if not k.startswith("NEXTEST")}
+    project = generate(root, cli, env, Path("crates/codex-modloader").resolve())
+    if env.get("RUSTC_WRAPPER"):
+        env["CM_PREVIOUS_WRAPPER"] = env["RUSTC_WRAPPER"]
+    tool = env["CM_TEST_METER"]
+    env.update(CM_GENERATED_PROJECT_TRACE=str(trace / f"author-prepare-{os.getpid()}.csv"),
+               CM_GENERATED_CARGO=env.get("CARGO") or "cargo", RUSTC_WRAPPER=tool)
+    generated, units = build_dependencies(project, tool, env)
     built = time.monotonic()
     original = copies(target,root)
     size = sum(entry[0] for entry in original.values())
     identity = hashlib.sha256(json.dumps(original,sort_keys=True).encode()).hexdigest()
     return dict(status="prepared", generated_seconds=generated-start, compile_seconds=built-generated,
-                copy_verify_seconds=time.monotonic()-built, units=len(items), files=len(original),
+                copy_verify_seconds=time.monotonic()-built, units=units, files=len(original),
                 bytes=size, copied_bytes=2*size, dependencies=identity)
 
 
