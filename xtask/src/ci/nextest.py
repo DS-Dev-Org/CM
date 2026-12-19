@@ -10,11 +10,15 @@ from pathlib import Path
 import platform
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import author_deps
 from environment import execution_inputs
+from measurements import traces
+from timeline import intervals
 
 
 def digest(value):
@@ -108,7 +112,7 @@ def parse(raw, expected, windows):
     tree = ET.fromstring(raw)
     if tree.tag != "testsuites" or not tree.get("uuid"):
         raise ValueError("missing run identity")
-    cases, executed, failures = {}, [], []
+    cases, executed, failures, spans = {}, [], [], []
     events = collections.defaultdict(list)
     counts = dict.fromkeys(("passed", "failed", "timeout", "abort", "ignored", "filtered", "unrun"), 0)
     for suite in tree.findall("testsuite"):
@@ -135,6 +139,9 @@ def parse(raw, expected, windows):
                 if node.find("rerunFailure") is not None or node.find("flakyFailure") is not None:
                     raise ValueError("unexpected retry")
                 executed.append([target, name, duration])
+                if node.get("timestamp"):
+                    begin = round(datetime.datetime.fromisoformat(node.attrib["timestamp"]).timestamp()*1000)
+                    spans.append([target, name, begin, round(duration*1000)])
                 # 时间戳和持续时间分别精确到毫秒。只统计可证实重叠的完整毫秒。
                 if duration >= 0.002:
                     start = datetime.datetime.fromisoformat(node.attrib["timestamp"]).timestamp()
@@ -148,6 +155,8 @@ def parse(raw, expected, windows):
         raise ValueError("inconsistent JUnit counts")
     counts["unrun"] += len(expected.keys() - cases.keys())
     return dict(uuid=tree.attrib["uuid"], seconds=float(tree.attrib["time"]), counts=counts,
+                cases_ms=spans, missing_timestamps=len(executed)-len(spans),
+                overlap_ms=intervals((start, start+length) for _,_,start,length in spans)["overlap"],
                 failures=failures, slowest=sorted(executed, key=lambda c: (-c[2], c[0], c[1]))[:10],
                 peaks={name: peak(timeline) for name, timeline in events.items()},
                 sha256=hashlib.sha256(raw).hexdigest())
@@ -178,20 +187,69 @@ def emit(result, stream):
         print(f"- {seconds:.3f} s <code>{label(target)} · {label(name)}</code>", file=stream)
 
 
+def binary_manifest(data):
+    # 锁定版本的 list 在每个 suite 中同时给出 binaries-only 所需的全部字段。
+    fields = ("binary-id", "binary-name", "package-id", "kind", "binary-path", "build-platform")
+    return {"rust-build-meta":data["rust-build-meta"],
+            "rust-binaries":{k:{field:v[field] for field in fields}
+                             for k,v in data["rust-suites"].items()}}
+
+
+def quick_inputs(directory, args, result):
+    metadata = directory / "cargo.json"
+    cmd = ["cargo", "metadata", "--format-version", "1", "--locked"]
+    if "--features" in args:
+        cmd.extend(["--features", args[args.index("--features") + 1]])
+    with metadata.open("wb") as output:
+        status = subprocess.run(cmd, stdout=output, check=False)
+    result["metadata_exit"] = status.returncode
+    if status.returncode:
+        raise ValueError("cargo metadata failed")
+    return ["--cargo-metadata", str(metadata)]
+
+
+def author_tool(data):
+    target = data["rust-suites"].get("cargo-cm::author")
+    if not target:
+        return None
+    meta = data["rust-build-meta"]
+    helpers = meta["non-test-binaries"].get(target["package-id"], [])
+    binary = "debug/cargo-cm" + (".exe" if os.name == "nt" else "")
+    for row in helpers:
+        if (row["name"] == "cargo-cm" and row["kind"] == "bin-exe" and row["build-platform"] == "target"
+                and Path(row["path"]) == Path(binary)):
+            return (Path(meta["target-directory"]) / binary).resolve()
+    return None
+
+
+def listed_author(data):
+    path = author_tool(data)
+    return checksum(path) if path else None
+
+
 def run(tool, scope, platform, dest, args):
+    with tempfile.TemporaryDirectory(prefix="cm-nextest-") as tmp:
+        return execute(tool, scope, platform, dest, args, Path(tmp))
+
+
+def execute(tool, scope, platform, dest, args, tmp):
     dest.mkdir(parents=True, exist_ok=True)
     junit = Path("target/nextest/ci/junit.xml")
     output = dest / "junit.xml"
     result = dict(scope=scope, platform=platform, exit=None, starts=0)
     config = Path(".config/nextest.toml")
     base = [tool, "nextest"]
-    common = ["--profile", "ci", "--config-file", str(config.resolve()), *args]
+    common = ["--profile", "ci", "--config-file", str(config.resolve())]
+    quick = scope in ("workspace", "abi", "sdk", "runtime", "examples") and "--locked" in args
     try:
         junit.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
         result["config_sha256"] = hashlib.sha256(config.read_bytes()).hexdigest()
+        result["list_started_ms"] = time.time_ns() // 1_000_000
         start = time.monotonic()
-        listed = subprocess.run([*base, "list", "--message-format", "json", *common],
+        if quick:
+            common.extend(quick_inputs(tmp, args, result))
+        listed = subprocess.run([*base, "list", "--message-format", "json", *common, *args],
                                 stdout=subprocess.PIPE, check=False)
         result["list_exit"] = listed.returncode
         result["list_seconds"] = time.monotonic() - start
@@ -204,17 +262,42 @@ def run(tool, scope, platform, dest, args):
         result["inputs"] = execution(tool, scope, platform, result["config_sha256"], args, data, result["selection"])
         result["fingerprint"] = digest(result["inputs"])
         result["effective"] = digest(execution_inputs(result["inputs"], "rust"))
-        start = time.monotonic()
-        with subprocess.Popen([*base, "run", "--retries", "0", "--no-fail-fast", *common]) as proc:
-            result["starts"] = 1
-            (dest / "result.json").write_text(json.dumps(result), encoding="utf-8")
-            result["exit"] = proc.wait()
+        if quick:
+            manifest = tmp / "binaries.json"
+            manifest.write_text(json.dumps(binary_manifest(data)), encoding="utf-8")
+            result["pack_helper"] = listed_author(data)
+            result["listed_binaries"] = len(data["rust-suites"])
+            common.extend(["--binaries-metadata", str(manifest)])
+        else:
+            common.extend(args)
+        with tempfile.TemporaryDirectory(prefix="cm-timing-") as trace:
+            env = dict(os.environ, CM_TEST_TRACES=trace)
+            env.pop("CM_AUTHOR_PROJECTS",None)
+            mode = author_deps.selection(platform, expected, env)
+            result["author_dependencies"] = dict(status=mode)
+            if mode == "prepare":
+                tool_path = Path(env["CM_AUTHOR_BIN"]) if env.get("CM_AUTHOR_BIN") else author_tool(data)
+                if tool_path is None or not tool_path.is_absolute() or not tool_path.is_file():
+                    raise ValueError("author tool missing")
+                prepared = tmp / "authors"
+                result["author_dependencies"] = author_deps.prepare(prepared, tool_path, Path(trace))
+                env["CM_AUTHOR_PROJECTS"] = str(prepared)
+            result["run_started_ms"] = time.time_ns() // 1_000_000
+            start = time.monotonic()
+            with subprocess.Popen([*base, "run", "--retries", "0", "--no-fail-fast", *common],
+                                  env=env) as proc:
+                result["starts"] = 1
+                (dest / "result.json").write_text(json.dumps(result), encoding="utf-8")
+                result["exit"] = proc.wait()
+            result["wall_seconds"] = time.monotonic() - start
+            result["trace"] = traces(trace)
+            if mode == "prepare" and result["exit"] == 0:
+                author_deps.verify(prepared, result["author_dependencies"])
         result["retries"] = 0
-        result["wall_seconds"] = time.monotonic() - start
         raw = junit.read_bytes()
         output.write_bytes(raw)
         result.update(parse(raw, expected, platform.startswith("windows-")))
-    except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, ET.ParseError, subprocess.CalledProcessError) as exc:
         result["error"] = f"{type(exc).__name__} during list/run/JUnit validation"
         print(exc, file=sys.stderr)
     result["evidence"] = evidence(result)

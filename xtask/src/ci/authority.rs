@@ -12,6 +12,13 @@ fn allowed(args: &[String], event: &str, repo: &str, branch: &str, test: bool) -
     let candidate = event == "pull_request" || branch == "refs/heads/ci-test" || test;
     match args.first().map(String::as_str) {
         Some("workers") if args.get(1).is_some_and(|s| s == "sync") => false,
+        Some("storage") if args.iter().any(|s| s == "--yes") => {
+            !candidate
+                && event == "workflow_dispatch"
+                && branch == "refs/heads/main"
+                && repo == REPOSITORY
+                && args.get(1).is_some_and(|s| s == "prune")
+        }
         Some("cache") if args.get(1).is_some_and(|s| s == "prune") => {
             !candidate
                 && event == "workflow_dispatch"
@@ -95,6 +102,7 @@ mod tests {
                 "workers sync --production",
                 "cache prune --this-run",
                 "cache prune --yes --platform linux-x64",
+                "storage prune --platform linux-x64 --yes",
                 "dispatch standard",
                 "dispatch-plan linux-x64 standard --write",
                 "schedule",
@@ -178,6 +186,10 @@ mod tests {
             assert!(!cache.contains("cache-workspace-crates: true"));
             assert!(commands.contains("cargo xtask ci test-mods"));
             assert!(commands.contains("cargo xtask ci rust-tests"));
+            assert!(commands.contains(
+                "CARGO_ALIAS_XTASK=run --quiet --locked --package xtask --' >> \"$GITHUB_ENV\""
+            ));
+            assert!(!commands.contains("--target-dir target-xtask"));
         }
     }
 

@@ -133,6 +133,17 @@ def failed_quick():
 
 
 def retry():
+    from review import resource_failure
+    for text, expected in [
+        ("signal: 9 (SIGKILL)\nProcess completed with exit code 137.", "sigkill"),
+        ("Process completed with exit code 137.", "exit-137"),
+        ("No space left on device (os error 28)", "disk-full"),
+        ("There is not enough space on the disk", "disk-full"),
+        ("Out of memory", "memory-error"),
+    ]:
+        assert resource_failure(text) == expected
+        assert infrastructure("failure",text + " runner lost communication") is None
+    assert resource_failure("test timeout") is None
     for error, result in (("Runner has lost communication", "runner"),
                           ("Temporary failure in name resolution","network"),
                           ("GitHub service unavailable","github"), ("assertion failed",None),
@@ -169,6 +180,41 @@ def retry():
     collect(api,entry,actor)
     assert [x["id"] for x in entry["attempts"]] == [71,72]
     assert not entry["verified"] and entry["attempts"][0]["url"] == "first"
+
+    def not_assigned(path, body=None):
+        if path.endswith("/annotations"):
+            return [dict(annotation_level="failure", message="The job was not acquired by Runner")]
+        data = api(path,body)
+        if path.endswith("/jobs"):
+            data["jobs"][0].update(runner_id=0,conclusion="cancelled")
+        return data
+
+    item = dict(plan=dict(plan,role="accept"),attempts=[dict(id=71,attempt=1,url="first")])
+    collect(not_assigned,item,actor,dict(selected={"host":True}))
+    assert not item["verified"] and len(item["attempts"]) == 1
+    assert item["attempts"][0]["seconds"]["job"] is None
+    assert item["attempts"][0]["resource_failure"] == "no-runner"
+
+    def assigned(path, body=None):
+        if path.endswith("/annotations"):
+            return []
+        return api(path, body)
+
+    failed = dict(plan=dict(plan, role="accept", request="f"*64), attempts=[dict(id=71,attempt=1)])
+    missing = deepcopy(failed)
+    with patch("monitor.failed_environment", side_effect=ValueError("no receipt")):
+        collect(assigned, missing, actor, dict(selected={"host": True}))
+    assert not missing["verified"] and missing["error"] == "失败报告或来源核验失败"
+    assert len(missing["attempts"]) == 1 and not missing.get("environment_conflict")
+    row = dict(inputs=dict(binaries={"pkg::abi":"c"*64}), failures=[["pkg::abi","case","failed"]])
+    report = dict(run_id=71, attempt=1, source=source, dispatch=control, worker=worker,
+                  request="f"*64, rust_tests=[row])
+    with patch("proof.compatibility.trusted", return_value=({},dict(enabled=True))), \
+         patch("proof.checked", return_value=(failed["plan"],report,dict(id=81,digest="sha256:"+"e"*64),[])):
+        collect(assigned, failed, actor, dict(selected={"host":True}))
+    attempt, = failed["attempts"]
+    assert not failed["verified"] and attempt["artifact_id"] == 81 and not failed["environment_conflict"]
+    assert attempt["failed_cases"] == [dict(target="pkg::abi",case="case",status="failed",sha256="c"*64)]
 
 
 def native_jobs():

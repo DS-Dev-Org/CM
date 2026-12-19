@@ -77,7 +77,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
     owner(source)?;
     let (name, build) = match kind {
         Kind::Standard => ("sccache", include_str!("standard.yml")),
-        Kind::Mbx => ("mbx", include_str!("mbx.yml")),
+        Kind::Mbx => ("mbx", concat!(include_str!("mbx.yml"), "@ADMISSION@\n")),
     };
     let container = platform
         .image
@@ -114,8 +114,13 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         ("", "        continue-on-error: true\n", "", String::new())
     };
     let legacy = linux::jobs(include_str!("worker.yml"), platform, false)
+        .replace("@PROBE_JOBS@", &bootstrap())
         .replace("@TIMEOUT_MINUTES@", build_timeout(platform))
         .replace("@BUILD@", build)
+        .replace("@ADMISSION@", include_str!("storage-admit.yml").trim_end())
+        .replace("@MATCHED@", if kind == Kind::Mbx { "" } else {
+            "          CM_SCCACHE_MATCHED: ${{ steps.restore-sccache.outputs.cache-matched-key }}"
+        })
         .replace("@CACHE@", name)
         .replace("@PRUNE@", prune)
         .replace("@TOLERATE_TEST@", tolerate_test)
@@ -162,6 +167,15 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
 
 pub(super) fn render_test(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
     render_split(source, platform, kind, false)
+}
+
+fn bootstrap() -> String {
+    // 在固定入口内决定引导额度。旧候选不需要提供脚本，也不执行候选的缓存前置命令。
+    include_str!("jobs.sh")
+        .lines()
+        .map(|s| format!("          {s}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool) -> Result<String> {
@@ -299,6 +313,7 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
     };
     Ok(
         (linux::jobs(&format!("{before}{build}{after}"), platform, true) + &delivery)
+            .replace("@PROBE_JOBS@", &bootstrap())
             .replace("@TIMEOUT_MINUTES@", build_timeout(platform))
             .replace("@GATE@", &check)
             .replace("@SPLIT_SCRIPT@", &split)
@@ -502,7 +517,13 @@ pub(super) fn dispatch(
     };
     fs::create_dir_all(root.join("target"))?;
     let shared = push::prepare(root, &dispatch, &plans, kind, platform.is_none())?;
-    for (platform, plan) in plans {
+    let grants = root.join("target/storage-grants.json");
+    let grants = if grants.is_file() && platform.is_none() {
+        serde_json::from_slice::<Value>(&fs::read(grants)?)?
+    } else {
+        Value::Null
+    };
+    for (platform, mut plan) in plans {
         let repo = kind.worker(org, platform);
         let mut run = WorkerRun {
             repo,
@@ -516,6 +537,17 @@ pub(super) fn dispatch(
             dispatch.runs.push(run);
             save_state(root, &dispatch)?;
             continue;
+        }
+        let grant = &grants[platform.name];
+        if plan["cache"]["write"] == true
+            && grant["caller"]["sha"] == dispatch.sha
+            && grant["caller"]["run_id"]
+                .as_u64()
+                .is_some_and(|n| env::var("GITHUB_RUN_ID").is_ok_and(|id| id == n.to_string()))
+        {
+            plan["storage"] = grant.clone();
+        } else {
+            plan["cache"]["write"] = json!(false);
         }
         match check_shell(root, &source, platform, kind, &reference)
             .and_then(|()| trigger(root, &run.repo, &reference, &plan))
@@ -683,6 +715,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_bootstrap_uses_its_own_runner_budget() {
+        use crate::ci::plan::candidate::REPOSITORY;
+        for kind in [Kind::Standard, Kind::Mbx] {
+            for p in PLATFORMS {
+                let jobs = if p.image.is_some() { 2 } else { 1 };
+                let count = |s: &str| {
+                    assert!(!s.contains("CARGO_BUILD_JOBS:") && !s.contains("@PROBE_JOBS@"));
+                    assert!(!s.contains("sh xtask/src/ci/jobs.sh"));
+                    s.matches("CM bootstrap cpu_source=$cm_source logical_cpu=")
+                        .count()
+                };
+                assert_eq!(count(&render_test(REPOSITORY, p, kind).unwrap()), jobs);
+                let layers = if kind == Kind::Standard { 2 } else { 1 };
+                assert_eq!(count(&render(REPOSITORY, p, kind).unwrap()), jobs * layers);
+            }
+        }
+    }
+
+    #[test]
     fn worker_uses_one_plan_and_uploads_the_report_after_failure() {
         let mbx = render("example/CM", &PLATFORMS[0], Kind::Mbx).unwrap();
         let standard = render("example/CM", &PLATFORMS[0], Kind::Standard).unwrap();
@@ -695,6 +746,12 @@ mod tests {
             assert!(!template.contains("inputs.source_sha"));
         }
         assert!(standard.contains("cargo xtask ci cache prune --this-run"));
+        assert!(mbx.contains("save-on-workflow-dispatch: false"));
+        assert!(!standard.contains("|| steps.restore-sccache.outputs"));
+        for template in [&mbx, &standard] {
+            assert!(template.contains("steps.admit.outputs.deps == 'true'"));
+            assert!(template.contains("cargo xtask ci cache admit"));
+        }
         assert!(standard.contains("steps.package.outcome == 'success'"));
         assert!(mbx.contains(
             "        continue-on-error: true\n        run: cargo xtask ci linux-x64 --stage test"

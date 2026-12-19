@@ -7,7 +7,7 @@ import re
 import subprocess
 import zipfile
 
-from review import matches, require, validate_report
+from review import matches, require, sha256, validate_report
 import execution
 from cost import consumption
 import catalog
@@ -102,6 +102,7 @@ def with_container_audit(api, plan, job, report):
 
 def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
     import bundles
+    import readiness
     from contract import contract
     from review import digest
     contract(plan)
@@ -114,11 +115,17 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
     producing = plan["role"] == "produce"
     if producing:
         inputs = dict(inputs,units={k:inputs["units"][k] for k in plan["units"]})
+    elif readiness.workspace(plan):
+        require(readiness.CAPABILITY in inputs["execution"] and "host" in inputs["units"]
+                and batch.get("workspace_only") and batch["choice"]["missing"] == ["rust"]
+                and not batch["choice"]["hits"] and policy["inherit"], "工作区验收未授权")
+        inputs = dict(inputs, units={k:v for k,v in inputs["units"].items() if k != "host"})
     require(plan["units"].keys() == inputs["units"].keys(), "计划目标与源码不符")
     witness.verify(plan,run,jobs,report,inputs)
     report = with_container_audit(api, plan, jobs[0], report)
     require(all(v["status"] == "not_allowed" for v in report["save"].values()),"测试写入了正式缓存")
     records, downloads, proofs, checks = [], {}, {}, {}
+    transfer = None
     if producing:
         outputs = {}
         for key in plan["units"]:
@@ -141,7 +148,8 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
             else:
                 require(not compatibility.trusted(plan["dispatch"]["sha"])[1]["enabled"],
                         "缺少验收作业的实测快照")
-        require((plan["stages"],plan["suites"])==execution.stages(base,choice),"验收范围不符")
+        selected = dict(base, stages=readiness.TEST) if readiness.workspace(plan) else base
+        require((plan["stages"],plan["suites"])==execution.stages(selected,choice),"验收范围不符")
         origin=catalog.location(plan,run,item,"report","test-report")
         fixture=None
         if "rust" in choice["missing"] and any(a["name"]==f"cm-fixtures-{run['id']}-{run['run_attempt']}" for a in rows):
@@ -167,27 +175,42 @@ def checked_split(api, plan, run, jobs, batch, report, rows, item, now):
                             and now < catalog.expiry(target,catalog.storage(key)), "工件身份已变")
                     downloads[ref["id"]] = target["size_in_bytes"]
         if plan["platform"].startswith("linux-") and "smoke" in plan["stages"]:
-            require(report["native_smoke"]["artifact_id"] == artifact(rows,run,"native",now)["id"],
+            native = artifact(rows, run, "native", now)
+            require(report["native_smoke"]["artifact_id"] == native["id"],
                     "原生作业输入与运行不符")
+            transfer = catalog.location(plan, run, native, "transfer", "native")
     references = {}
     if not producing and batch.get("selected"):
         references = lineage.annotate(plan, batch["selected"], checks, proofs, choice["hits"])
     return dict(report=report,artifact_id=item["id"],digest=item["digest"],productions=records,proofs=proofs,
-                program_references=references,
+                program_references=references, transfer=transfer,
                 usage=consumption(report,rows,downloads), environment_checks=checks)
 
 
-def failed_environment(api, plan, run, selected):
+def failed_environment(api, plan, run, selected, evidence):
     """只接受已认证、未启动编译和测试的恢复阶段工具差异。普通失败维持原结论。"""
     data, basis = compatibility.trusted(plan["dispatch"]["sha"])
     if not basis["enabled"]:
         return None
     repo = plan["worker"]["repository"]
-    received, report, _, _ = checked(api, repo, run)
+    received, report, item, _ = checked(api, repo, run)
     require(received == plan and report["run_id"] == run["id"] and report["attempt"] == run["run_attempt"]
             and report["source"] == plan["source"] and report["worker"] == plan["worker"]
             and report["dispatch"] == plan["dispatch"] and report["request"] == plan["request"],
             "验收冲突来源不符")
+    # 失败报告只用作诊断，不生成通过凭据。原文留在绑定到该次运行的工件内。
+    evidence.update(artifact_id=item["id"], digest=item["digest"])
+    failures = []
+    for row in report.get("rust_tests", []):
+        require(isinstance(row, dict), "失败报告格式")
+        for target, case, reason in row.get("failures", []):
+            if (reason in ("failed", "timeout", "abort") and isinstance(target, str)
+                    and isinstance(case, str) and sha256(row["inputs"]["binaries"][target])):
+                failures.append(dict(target=target, case=case, status=reason,
+                                     sha256=row["inputs"]["binaries"][target]))
+    if failures:
+        evidence["failed_cases"] = failures
+        return None
     if (not report.get("missing_units") or report.get("compiler_runs") or report.get("rust_tests")
             or report.get("suites") or report.get("test_misses")):
         return None

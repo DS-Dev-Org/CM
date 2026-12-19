@@ -1,0 +1,38 @@
+{
+  "revision": "cm-storage-v1",
+  "owner_id": 367657478,
+  "controller_id": 1430833890,
+  "workers": {
+    "linux-x64": {
+      "standard": 1492132909,
+      "mbx": 1492135635
+    },
+    "linux-arm64": {
+      "standard": 1492135103,
+      "mbx": 1492135730
+    },
+    "windows-x64": {
+      "standard": 1492135209,
+      "mbx": 1492135845
+    },
+    "windows-arm64": {
+      "standard": 1492135306,
+      "mbx": 1492135959
+    },
+    "macos-arm64": {
+      "standard": 1492135522,
+      "mbx": 1492136155
+    },
+    "macos-x64": {
+      "standard": 1492135420,
+      "mbx": 1492136068
+    }
+  },
+  "bazel": [],
+  "writer": "cm",
+  "enabled": {
+    "cache_write": [],
+    "cache_delete": [],
+    "artifact_delete": []
+  }
+}

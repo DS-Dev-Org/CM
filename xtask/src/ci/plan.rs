@@ -156,8 +156,8 @@ impl Options {
     fn write_cache(&self, line: &str, latest: Option<&str>) -> bool {
         match self.trigger {
             Trigger::Push => line == "main" || Some(line) == latest,
-            Trigger::Warmup => true,
-            Trigger::Manual => self.write,
+            Trigger::Warmup => line == "main",
+            Trigger::Manual => false,
             Trigger::Tag | Trigger::Backfill | Trigger::MbxUpgrade => false,
         }
     }
@@ -472,7 +472,7 @@ mod tests {
             (Warmup, "main", false, true),
             (MbxUpgrade, "main", false, false),
             (Manual, "main", false, false),
-            (Manual, "main", true, true),
+            (Manual, "main", true, false),
         ] {
             let options = Options {
                 trigger,

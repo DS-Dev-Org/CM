@@ -135,7 +135,7 @@ pub(super) fn prepare(
     };
     Ok(
         json!({"manifest":manifest,"candidate":identity, "route":route, "quick":{"id":quick,"attempt":run["run_attempt"],
-        "status":run["status"], "conclusion":run["conclusion"]}, "targets":selected,
+        "status":run["status"], "conclusion":run["conclusion"], "merge_sha":source.sha}, "targets":selected,
         "worker_heads":heads, "dispatch":dispatch, "plans":plans}),
     )
 }
@@ -232,12 +232,16 @@ mod tests {
         let python = if cfg!(windows) { "python" } else { "python3" };
         for script in [
             "test_monitor.py",
+            "test_cost.py",
+            "test_performance.py",
+            "test_author_deps.py",
             "test_environment.py",
             "test_catalog.py",
             "test_coordination.py",
             "test_flow.py",
             "test_delivery.py",
             "test_execution.py",
+            "test_storage.py",
         ] {
             capture(command(root, python).args(["-I", "-B", &format!("xtask/src/ci/{script}")]))
                 .unwrap();

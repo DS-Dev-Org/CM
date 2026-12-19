@@ -20,6 +20,33 @@ import json
 
 
 class Execution(unittest.TestCase):
+    def test_author_inputs_and_release_cannot_inherit_clean_cli(self):
+        base = dict(platform="linux-x64", purpose="pr", reuse="auto", line="main")
+        keys = {"rust": "a" * 64, "cli": "b" * 64}
+        history = {key: [self.good(name, key)] for name, key in keys.items()}
+
+        def check(plan, changed, expected):
+            policy = execution.author_validation(plan, dict(author_inputs=changed))
+            task = dict(plan=plan, policy=dict(inherit=True), author_validation=policy)
+            with patch.object(execution, "requests", return_value=keys):
+                result = execution.decision(task, {}, history, self.now)
+            self.assertEqual(result["missing"], expected)
+            self.assertEqual(set(result["hits"]), keys.keys() - set(expected))
+            return policy
+
+        self.assertFalse(check(base, [], [])["cold_required"])
+        for reason in ("sdk", "dependency", "template", "tool"):
+            self.assertEqual(check(base, [reason], ["cli"])["inputs"], [reason])
+            check(dict(base, platform="linux-arm64"), [reason], [])
+        paired = check(base, ["cache", "template"], ["cli", "rust"])
+        self.assertEqual(paired["comparison"], ["auto", "cold"])
+        self.assertTrue(paired["cold_required"])
+        self.assertTrue(check(dict(base, line="release/0.1"), [], ["cli", "rust"])["cold_required"])
+        for mode in ("auto", "retest", "rebuild", "clean", "cold"):
+            policy = check(dict(base, purpose="manual", reuse=mode), [], [] if mode == "auto" else ["cli", "rust"])
+            self.assertEqual(policy["cold_required"], mode == "cold")
+        self.assertTrue(all(r[0]["status"] == "passed" for r in history.values()))
+
     def test_retest_must_have_real_execution_on_the_third_machine(self):
         source = snapshot(image="20261216.100.1")
         plan = dict(environment=source["identity"], platform="windows-x64", pipeline="standard")

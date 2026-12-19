@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 
+import readiness
+
 
 def require(value, message):
     if not value:
@@ -63,11 +65,26 @@ def cancel_target(run, repository, actor, number, control, attempt, include_olde
     return pair == (control, attempt) or (include_older and pair < (control, attempt))
 
 
+def resource_failure(message, *, unassigned=False):
+    if unassigned:
+        return "no-runner"
+    lower = message.lower()
+    for label, signs in (
+        ("disk-full", ("no space left on device", "enospc", "disk full", "not enough space on the disk")),
+        ("memory-error", ("out of memory", "oom-kill", "oom_kill", "cannot allocate memory")),
+        ("sigkill", ("sigkill", "signal: 9", "signal 9")),
+        ("exit-137", ("exit code 137", "exit status 137")),
+    ):
+        if any(s in lower for s in signs):
+            return label
+    return None
+
+
 def infrastructure(conclusion, message):
     if conclusion != "failure":
         return None
     lower = message.lower()
-    if any(s in lower for s in ("assertion", "test result: failed", "test timeout", "could not compile",
+    if resource_failure(message) or any(s in lower for s in ("assertion", "test result: failed", "test timeout", "could not compile",
             "error[e", "out of memory", "oom", "sigkill", "exit code 137", "cancelled")):
         return None
     for name, signals in (
@@ -106,7 +123,9 @@ def validate_report(plan, run, report):
     require(report["pipeline"] == ("sccache" if plan["pipeline"] == "standard" else "mbx"), "流水线")
     require(sha256(report["manifest_sha256"]), "程序清单")
     programs = report["programs"]
-    require(("host" in programs or plan.get("role") == "produce") and all(sha256(v["sha256"]) and sha256(v["fingerprint"])
+    workspace = (readiness.workspace(plan) and report.get("workspace_only") is True
+                 and plan["units"].keys() == programs.keys())
+    require(("host" in programs or plan.get("role") == "produce" or workspace) and all(sha256(v["sha256"]) and sha256(v["fingerprint"])
             for v in programs.values()), "编译输入或二进制摘要")
     counts = report["compile_counts"]
     require(counts.keys() == programs.keys(), "实际编译清单")
@@ -159,6 +178,16 @@ def decision(batch, current, quick, results):
         return "stale"
     if quick["id"] != batch["quick"]["id"] or quick["run_attempt"] != batch["quick"]["attempt"]:
         return "stale"
+    if "merge_sha" in batch["quick"]:
+        # pull_requests 会反映更新后的基线，实际执行的可复用工作流仍绑定原合并提交。
+        source = candidate["source"]
+        merge = batch["quick"]["merge_sha"]
+        path = f"{source['repository']}/.github/workflows/cm-quick.yml@{merge}"
+        reference = f"refs/pull/{source['pr']}/merge"
+        if (source["sha"] != merge or not any(
+                row.get("sha") == merge and row.get("ref") == reference and row.get("path") == path
+                for row in (quick.get("referenced_workflows") or []))):
+            return "stale"
     if quick["status"] != "completed":
         return "pending"
     if quick["conclusion"] != "success":

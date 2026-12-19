@@ -60,6 +60,30 @@ jobs:
           repositories: ${{ steps.repositories.outputs.names }}
           permission-actions: write
           permission-contents: read
+      - name: 核对是否已启用存储预留
+        id: policy
+        if: github.ref == 'refs/heads/main' && github.workflow_ref == 'DS-Dev-Org/CM/.github/workflows/cm-build.yml@refs/heads/main'
+        run: python3 -I -B xtask/src/ci/storage_control.py enabled
+      - name: 只读盘点获准写入的构建库
+        if: steps.policy.outputs.storage == 'true'
+        env:
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+        run: python3 -I -B xtask/src/ci/storage_control.py inspect
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: storage-reserve
+        if: steps.policy.outputs.storage == 'true'
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: CM
+          permission-actions: write
+          permission-contents: read
+      - name: 在主仓登记本批预留
+        if: steps.storage-reserve.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.storage-reserve.outputs.token }}
+        run: python3 -I -B xtask/src/ci/storage_control.py reserve
       - name: 核对模板并派发
         env:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
@@ -109,6 +133,16 @@ jobs:
         if: steps.wait5.outputs.pending == 'true'
         run: exit 1
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: storage-settle
+        if: "!cancelled() && steps.storage-reserve.outcome == 'success'"
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: CM
+          permission-actions: write
+          permission-contents: read
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         if: "!cancelled() && steps.dispatch-token.outcome == 'success'"
         id: report-token
         with:
@@ -123,6 +157,17 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.report-token.outputs.token }}
         run: cargo xtask ci report
+      - name: 只读复核本批实际写入
+        if: "!cancelled() && steps.storage-settle.outcome == 'success' && steps.report-token.outcome == 'success'"
+        id: observed
+        env:
+          GH_TOKEN: ${{ steps.report-token.outputs.token }}
+        run: python3 -I -B xtask/src/ci/storage_control.py observe
+      - name: 向主仓提交核对结果
+        if: "!cancelled() && steps.observed.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ steps.storage-settle.outputs.token }}
+        run: python3 -I -B xtask/src/ci/storage_control.py settle
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.dispatch-token.outcome == 'success' }}
         with:

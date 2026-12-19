@@ -119,6 +119,15 @@ fn mark(name:&str){std::fs::OpenOptions::new().create_new(true).write(true).open
         data = json.loads(Path("probe/result.json").read_bytes())
         self.assertEqual(data["counts"], dict(passed=1, failed=2, timeout=1, abort=1, ignored=1, filtered=0, unrun=0))
         self.assertTrue(all(Path(f).is_file() for f in ["one", "two", "aborted", "timeout", "pass"]))
+        for marker in ["one", "two", "aborted", "timeout", "pass"]:
+            Path(marker).unlink()
+        self.assertNotEqual(nextest.run(TOOL, "workspace", "local", Path("reuse"), ["--locked", "--workspace"]), 0)
+        reused = json.loads(Path("reuse/result.json").read_bytes())
+        self.assertEqual(reused["metadata_exit"], 0)
+        self.assertEqual(reused["listed_binaries"], 1)
+        for field in ("selection", "targets", "counts", "exit", "starts", "retries", "list_exit"):
+            self.assertEqual(data[field], reused[field])
+        self.assertTrue(all(Path(f).is_file() for f in ["one", "two", "aborted", "timeout", "pass"]))
         docs = subprocess.run(["cargo", "test", "--locked", "--doc"], capture_output=True)
         self.assertNotEqual(docs.returncode, 0)
         self.assertIn(b"assertion", docs.stdout + docs.stderr)
