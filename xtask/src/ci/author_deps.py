@@ -15,7 +15,8 @@ def selection(target, cases, env):
     if any(cases.get(("cargo-cm::author",case)) != "selected" for case in CASES):
         return "not-selected"
     plan = json.loads(env.get("CM_PLAN") or "{}")
-    if env.get("CM_TEST_COLD","").lower() == "true" or plan.get("reuse") in ("cold","clean"):
+    if (env.get("CM_TEST_COLD","").lower() == "true" or plan.get("reuse") in ("cold","clean")
+            or plan.get("line","").startswith("release/")):
         return "cold"
     if env.get("CM_CI_AUTHOR_DEPS") == "off" or not env.get("CM_TEST_METER"):
         return "disabled"

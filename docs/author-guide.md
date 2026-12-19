@@ -1,5 +1,9 @@
 # 作者指南
 
+修改 SDK、宏、模板、作者工具或依赖时，CI 会为 Linux x64 选中 CLI 验收。它在全新 Rust 容器里从候选源码安装 `cargo-cm`，生成 hello，先运行成功用例，再改错期望值并检查测试确实失败。恢复源码并打包后，才引入校验过的 Host 安装该包并核对工具列表。容器不挂载工作区编译缓存。改动命中多个平台时，原有平台检查也保留。
+
+有 nextest 和无 nextest 的案例各用独立源码、编译目录、临时 home 和归档。日常测试可以复用通过核验的依赖。手动选择 `cold` 时从空目录开始，选择 `clean` 时可以恢复依赖源码。这两种模式均禁用作者预编译副本。详见[作者验收与缓存](ci-performance.md#作者冷验收)。
+
 使用 `codex-modloader` SDK 在 Rust 代码中声明贡献。`cargo cm pack` 生成清单，SDK 在加载时自动向 `cm/register` 发送同一份贡献数组。CM 在加载前校验清单，进入原生代码后逐项核对注册内容。原生 mod 在宿主进程内执行，只安装可信代码。
 
 [扩展点和模块表](extensions.md) · [ABI 参考](abi.md) · [清单参考](manifest.md) · [测试 mod](../tests/mods/example-tool/src/lib.rs)

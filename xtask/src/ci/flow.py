@@ -73,6 +73,7 @@ def reserve(api, batch):
                 policy=policy,
                 units=expected(plan, batch["manifest"]),
                 steps=readiness.steps(batch["manifest"]["units"]),
+                author_validation=execution.author_validation(plan, batch.get("route", {})),
                 candidate=batch["candidate"],
                 scripts=execution.sources(plan, batch["manifest"], consumed),
                 consumed=consumed,

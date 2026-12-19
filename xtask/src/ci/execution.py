@@ -187,9 +187,24 @@ def recheck(task, hits, snapshots):
     return changes
 
 
+def author_validation(plan, route):
+    """只从受信路由记录触发输入。冷容器随 Linux CLI 执行，独立冷批次须另有执行证据。"""
+    inputs = sorted(set(route.get("author_inputs", ())))
+    mode = plan["reuse"]
+    release = plan.get("line", "").startswith("release/")
+    pair = "cache" in inputs
+    forced = set()
+    if release or mode != "auto" or pair:
+        forced.add("rust")
+    if plan["platform"] == "linux-x64" and (inputs or release or mode != "auto"):
+        forced.add("cli")
+    return dict(inputs=inputs, mode=mode, release=release, force=sorted(forced),
+                comparison=["auto", "cold"] if pair else [], cold_required=release or pair or mode == "cold")
+
+
 def decision(task, programs, history, now=None):
     keys = requests(task, programs)
-    force = () if task["policy"]["inherit"] else keys
+    force = task.get("author_validation", {}).get("force", ()) if task["policy"]["inherit"] else keys
     hits, missing = select(keys, history, now or datetime.now(timezone.utc), force=force)
     if task.get("environment_policy", {}).get("enabled"):
         for name, (hit,) in list(hits.items()):

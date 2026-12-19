@@ -24,7 +24,40 @@ pub(super) struct Target {
 pub(super) struct Route {
     pub targets: Vec<Target>,
     pub reasons: BTreeSet<&'static str>,
+    pub author_inputs: BTreeSet<&'static str>,
     pub excluded: BTreeMap<&'static str, BTreeSet<&'static str>>,
+}
+
+fn author_input(path: &str) -> Option<&'static str> {
+    if path.starts_with("templates/mod/") {
+        Some("template")
+    } else if path.starts_with("crates/cargo-cm/src/")
+        || matches!(path, "crates/cargo-cm/Cargo.toml" | "crates/cargo-cm/build.rs")
+    {
+        Some("tool")
+    } else if path.starts_with("crates/codex-modloader/")
+        || path.starts_with("crates/codex-modloader-abi/")
+        || path.starts_with("crates/codex-modloader-macros/")
+    {
+        Some("sdk")
+    } else if matches!(
+        path,
+        "Cargo.lock" | "Cargo.toml" | "rust-toolchain.toml" | "crates/cm-runtime/Cargo.toml"
+    ) || path.starts_with(".cargo/")
+    {
+        Some("dependency")
+    } else if matches!(
+        path,
+        "xtask/src/ci/author_deps.py"
+            | "xtask/src/ci/cache.rs"
+            | "xtask/src/ci/standard.yml"
+            | "xtask/src/ci/test-worker.yml"
+            | "xtask/src/ci/worker.yml"
+    ) {
+        Some("cache")
+    } else {
+        None
+    }
 }
 
 fn scope(path: &str) -> (&'static str, &'static [&'static str]) {
@@ -124,7 +157,12 @@ fn scope(path: &str) -> (&'static str, &'static [&'static str]) {
 pub(super) fn classify(diff: &[u8]) -> Route {
     let mut tasks = BTreeMap::<_, BTreeSet<_>>::new();
     let mut reasons = BTreeSet::new();
+    let mut author_inputs = BTreeSet::new();
     for file in diff.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        if let Some(kind) = std::str::from_utf8(file).ok().and_then(author_input) {
+            author_inputs.insert(kind);
+            tasks.entry("linux-x64").or_default().insert("cli");
+        }
         let (area, suites) = std::str::from_utf8(file).map_or(("unknown", FULL), scope);
         reasons.insert(area);
         for platform in PLATFORMS {
@@ -152,6 +190,7 @@ pub(super) fn classify(diff: &[u8]) -> Route {
         .collect();
     Route {
         reasons,
+        author_inputs,
         excluded,
         targets: tasks
             .into_iter()
@@ -192,6 +231,33 @@ mod tests {
             .iter()
             .map(|t| t.platform)
             .collect()
+    }
+
+    #[test]
+    fn author_inputs_add_the_clean_cli_without_narrowing_other_routes() {
+        for (path, kind) in [
+            ("templates/mod/src/lib.rs", "template"),
+            ("crates/cargo-cm/src/new.rs", "tool"),
+            ("crates/codex-modloader-macros/src/lib.rs", "sdk"),
+            ("crates/codex-modloader/src/lib.rs", "sdk"),
+            ("Cargo.lock", "dependency"),
+            ("xtask/src/ci/author_deps.py", "cache"),
+        ] {
+            let route = classify(path.as_bytes());
+            assert_eq!(route.author_inputs, BTreeSet::from([kind]));
+            let linux = route.targets.iter().find(|t| t.platform == "linux-x64");
+            assert!(linux.unwrap().suites.contains("cli"));
+            if matches!(kind, "template" | "tool") {
+                assert_eq!(route.targets.len(), 1);
+                assert_eq!(route.targets[0].suites, BTreeSet::from(["cli"]));
+            } else {
+                assert_eq!(route.targets.len(), 6);
+            }
+        }
+        let moved = classify(b"templates/mod/Cargo.toml.in\0tests/windows-arm64/old.py\0");
+        assert_eq!(moved.targets.len(), 2);
+        assert_eq!(moved.author_inputs, BTreeSet::from(["template"]));
+        assert!(classify(b"docs/author-guide.md").author_inputs.is_empty());
     }
 
     #[test]

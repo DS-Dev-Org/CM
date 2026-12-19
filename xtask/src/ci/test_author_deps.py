@@ -36,6 +36,8 @@ class Preparation(unittest.TestCase):
                 self.assertEqual(deps.selection(platform,cases,dict(env,CM_PLAN=plan)),
                                  "cold" if mode in ("clean","cold") else "prepare")
             self.assertEqual(deps.selection(platform,cases,dict(env,CM_TEST_COLD="true")), "cold")
+            release = json.dumps(dict(reuse="auto", line="release/0.1"))
+            self.assertEqual(deps.selection(platform, cases, dict(env, CM_PLAN=release)), "cold")
             self.assertEqual(deps.selection(platform,cases,dict(env,CM_CI_AUTHOR_DEPS="off")), "disabled")
         cases["cargo-cm::author","template_without_nextest"] = "ignored"
         self.assertEqual(deps.selection("linux-x64",cases,env),"not-selected")
