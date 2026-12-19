@@ -192,18 +192,20 @@ pub(in crate::ci) fn expected(root: &Path, revision: &str) -> Result<Value> {
     let mut execution = Files::new();
     let mut author = Files::new();
     for (path, value) in &tree.files {
+        // xtask 的集成测试在运行时读取这些脚本、导入模块、策略和回放夹具。
+        let test_input = path.starts_with("xtask/src/ci/")
+            && (path.ends_with(".py") || path.ends_with(".json"));
         if matches!(
             path.as_str(),
             "Cargo.toml"
                 | "upstream.toml"
                 | ".config/nextest.toml"
-                | "xtask/src/ci/nextest.py"
                 | "xtask/src/ci/rust_tests.rs"
                 | "xtask/src/ci/tools.rs"
-                | "xtask/src/ci/smoke.py"
                 | "examples/mods/translate/mod.toml"
                 | "examples/mods/translate/src/lib.rs"
-        ) || path.starts_with("integration/codex/tests/") && path.ends_with(".py")
+        ) || test_input
+            || path.starts_with("integration/codex/tests/") && path.ends_with(".py")
         {
             execution.insert(path.clone(), value.clone());
         }
@@ -234,6 +236,9 @@ mod tests {
             ("one/build.rs", r#"fn main() { panic!("must not run"); }"#),
             ("one/src/lib.rs", "const OLD: usize = 1;"),
             ("one/tests/separate.rs", "#[test] fn ok(){}"),
+            ("xtask/src/ci/test_flow.py", "assert False"),
+            ("xtask/src/ci/fixtures/input.json", "{}"),
+            ("docs/test_flow.py", "assert True"),
             ("crates/cm-codex/Cargo.toml", "[package]\nname='cm-codex'"),
             ("crates/cm-codex/src/lib.rs", "fn real(){}"),
         ] {
@@ -256,7 +261,12 @@ mod tests {
         ]);
         let commit = String::from_utf8(git(&["rev-parse", "HEAD"]).stdout).unwrap();
         fs::write(root.join("one/src/lib.rs"), "changed").unwrap();
+        fs::write(root.join("xtask/src/ci/test_flow.py"), "changed").unwrap();
         let result = expected(root, commit.trim()).unwrap();
+        let scripts = &result["execution"];
+        assert_eq!(scripts["xtask/src/ci/test_flow.py"], sha(b"assert False"));
+        assert_eq!(scripts["xtask/src/ci/fixtures/input.json"], sha(b"{}"));
+        assert!(scripts.get("docs/test_flow.py").is_none());
         let targets = &result["units"];
         assert_eq!(targets.as_object().unwrap().len(), 3);
         let lib = &targets["test-one-lib-one"];

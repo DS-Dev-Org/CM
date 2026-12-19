@@ -156,6 +156,37 @@ class Execution(unittest.TestCase):
         self.assertEqual(execution.select(self.keys, state["executions"], self.now)[0], {})
         self.assertEqual(execution.select(self.keys, self.history, self.now, force=self.keys)[0], {})
 
+    def test_runtime_scripts_invalidate_rust_with_identical_programs(self):
+        # #48 的 50517022124 曾沿用 #47 的 17320074960。程序没变，两份断言都变了。
+        before = {
+            "xtask/src/ci/test_author_deps.py": "9128b0dbecf1416ff3ad8439fd7b769bda1d2f134bbdded3ce143003b4ae30c0",
+            "xtask/src/ci/test_flow.py": "4374bc3e0b1a3bf9cd004d712ec64e5c32bfb9a03dfe557eb25cdf3ace7f9c4d",
+        }
+        after = {
+            "xtask/src/ci/test_author_deps.py": "d47f3b7e2dfed3d129e912671ab7411fa6b552bdac1db0d35ec1786e834ec7bc",
+            "xtask/src/ci/test_flow.py": "e1769189b6b95282b973549e35b9ba6c27a599d0f4cf6d864bcb0e524faf5a50",
+        }
+        plan = dict(stages=["test"], platform="linux-x64", environment={},
+                    worker=dict(sha256="c" * 64), toolchain="1.95.0")
+        programs = {"host":dict(sha256="1"*64), "test-xtask-bin-xtask":dict(sha256="2"*64)}
+
+        def keys(files):
+            scripts = execution.sources(plan, dict(execution=files))
+            scripts["budget"] = "unchanged"
+            return execution.requests(dict(plan=plan, policy=dict(scope="same"), scripts=scripts), programs)
+
+        original = keys(before)
+        history = {key: [self.good(name, key)] for name, key in original.items()}
+        self.assertEqual(keys(dict(reversed(list(before.items())))), original)
+        self.assertEqual(keys({**before, "docs/test_flow.py": "d"*64}), original)
+        variants = [before | {k: v} for k, v in after.items()]
+        for changed in [after, *variants, {}, before | {"xtask/src/ci/fixtures/input.json": "a"*64},
+                        before | {"xtask/src/ci/flow.py": "b"*64}]:
+            hits, missing = execution.select(keys(changed), history, self.now)
+            self.assertEqual(set(hits), {"budget"})
+            self.assertEqual(missing, {"rust": 1})
+        self.assertFalse(execution.select(original, history, self.now)[1])
+
     def test_execution_changes_do_not_change_other_scopes(self):
         item = dict(
             plan=dict(

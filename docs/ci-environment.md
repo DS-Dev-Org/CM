@@ -1,5 +1,9 @@
 # CI 环境维护
 
+Rust 验收会通过 xtask 启动 Python 测试。这些测试还读取同目录的模块、策略和回放数据。调度器从锁定的 Git 提交提取 `xtask/src/ci/` 下的 Python 和 JSON 文件，按路径及内容核对 Rust 执行输入。新增、修改和删除都会使旧 Rust 通过记录失效。未改变编译输入时仍可恢复原程序。各 Host 套件继续按自己的输入核验。
+
+例如 #48 仅调整了两份回放脚本和文档。Linux x64 的 [50517022124](https://github.com/DS-Dev-Org/CM-build-linux-x64/actions/runs/50517022124) 实跑了 CLI，Rust 沿用上一批的报告 17320074960。迁移时保留这份报告及原计划。核对脚本摘要后，应在新批次执行 Rust 用例并登记新的来源。
+
 作业准备好工具链后，`cargo xtask ci` 在 `cache-report.json` 中保存一次 `environments.worker`。Linux 的 Ubuntu 冒烟另存 `environments.native-smoke`。同一个作业的程序和套件共用一份，不用另一台机器的探测值填空。
 
 | 目标 | runner 与执行方式 | 选择字段和单次探测成本 |

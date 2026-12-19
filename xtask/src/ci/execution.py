@@ -36,10 +36,10 @@ def sources(plan, manifest, consumed=None):
                 if k
                 in (
                     ".config/nextest.toml",
-                    "xtask/src/ci/nextest.py",
                     "xtask/src/ci/rust_tests.rs",
                     "xtask/src/ci/tools.rs",
                 )
+                or (k.startswith("xtask/src/ci/") and k.endswith((".py", ".json")))
             }
         )
     if "smoke" not in plan["stages"]:
