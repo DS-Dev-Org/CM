@@ -1,8 +1,10 @@
 """受信标准预热。只给已获预留的本地 sccache 补充生成项目的编译依赖。"""
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -60,9 +62,14 @@ def prepare(checkout, report, env, size):
     child = {k:env[k] for k in allowed if k in env}
     child.update(CARGO_INCREMENTAL="0", RUSTC_WRAPPER=str(tool), SCCACHE_DIR=str(cache),
                  SCCACHE_CACHE_SIZE=size, SCCACHE_IDLE_TIMEOUT="0")
-    with tempfile.TemporaryDirectory(prefix="cm-author-warmup-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cm-author-warmup-") as tmp, ExitStack() as cleanup:
         root = Path(tmp)
+        # 只固定预热的编译路径。独占创建成功后才登记清理，绝不沿用已有产物。
+        target = checkout / "target/ci-author-warmup"
+        target.mkdir(mode=0o700)
+        cleanup.callback(shutil.rmtree, target)
         project = generate(root, cli, child, checkout / "crates/codex-modloader")
+        child["CARGO_TARGET_DIR"] = str(target)
 
         def server(*args):
             output = subprocess.PIPE if args[0] == "--show-stats" else subprocess.DEVNULL

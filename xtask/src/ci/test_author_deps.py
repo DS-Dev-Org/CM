@@ -108,6 +108,7 @@ class TrustedPreparation(unittest.TestCase):
             path.write_bytes(b"tool")
         self.cache = self.checkout / "target/ci-sccache"
         self.cache.mkdir()
+        self.target = self.checkout / "target/ci-author-warmup"
         self.proof = dict(size=4, sha256=hashlib.sha256(b"tool").hexdigest())
         self.report = dict(programs={"aux-cargo-cm":self.proof})
         self.env = dict(CM_AUTHOR_SCCACHE=str(self.tool), RUSTUP_TOOLCHAIN="1.95.0", CARGO_BUILD_JOBS="4",
@@ -125,7 +126,7 @@ class TrustedPreparation(unittest.TestCase):
         self.assertEqual((env["CARGO_NET_OFFLINE"], env["CARGO_BUILD_JOBS"]), ("true", "4"))
         self.assertEqual((env["SCCACHE_DIR"],env["RUSTC_WRAPPER"]), (str(self.cache),str(self.tool)))
         self.assertEqual(env["CARGO_INCREMENTAL"],"0")
-        self.assertEqual(env["CARGO_TARGET_DIR"],str(self.project_root/"seed") if self.calls else str(cwd/"seed"))
+        self.assertEqual(env["CARGO_TARGET_DIR"], str(cwd/"seed" if args[1] == "cm" else self.target))
         self.calls.append(args[1:])
         output = b""
         if args[1] == "cm":
@@ -135,6 +136,7 @@ class TrustedPreparation(unittest.TestCase):
         elif args[1] == "generate-lockfile":
             (cwd/"Cargo.lock").write_bytes(b"lock")
         elif args[1] == "build":
+            (self.target/"compiled").touch(exist_ok=False)
             if self.case == "failure":
                 raise subprocess.CalledProcessError(17, args)
             sdk = Path(env["CM_SDK_PATH"])
@@ -158,6 +160,22 @@ class TrustedPreparation(unittest.TestCase):
                           "--message-format=json-render-diagnostics"],
                          ["--show-stats","--stats-format","json"], ["--stop-server"]])
         self.assertFalse(self.project_root.exists())
+        self.assertFalse(self.target.exists())
+
+    def test_fixed_build_path_is_fresh_and_exclusive(self):
+        self.run_isolated()
+        first = self.project_root
+        self.run_isolated()
+        self.assertNotEqual(first, self.project_root)
+        self.assertFalse(first.exists() or self.project_root.exists() or self.target.exists())
+        self.calls.clear()
+        self.target.mkdir()
+        marker = self.target/"owner"
+        marker.write_bytes(b"other job")
+        with self.assertRaises(FileExistsError):
+            self.run_isolated()
+        self.assertFalse(self.calls)
+        self.assertEqual(marker.read_bytes(), b"other job")
 
     def test_bad_cli_or_failed_build_never_yields_a_snapshot(self):
         self.cli.write_bytes(b"fake")
@@ -172,6 +190,7 @@ class TrustedPreparation(unittest.TestCase):
             self.assertEqual(self.calls[-1],["--stop-server"])
             self.assertEqual(sum(cmd[0]=="build" for cmd in self.calls),1)
             self.assertFalse(self.project_root.exists())
+            self.assertFalse(self.target.exists())
 
     def test_no_credit_for_missing_measurements_or_failed_writes(self):
         for key, value in (("cache_read_errors",1), ("cache_write_errors",1), ("cache_timeouts",1),
