@@ -37,6 +37,7 @@ def sources(plan, manifest, consumed=None):
                 in (
                     ".config/nextest.toml",
                     "xtask/src/ci/nextest.py",
+                    "xtask/src/ci/author_deps.py",
                     "xtask/src/ci/rust_tests.rs",
                     "xtask/src/ci/tools.rs",
                 )

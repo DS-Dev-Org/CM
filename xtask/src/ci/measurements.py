@@ -14,7 +14,7 @@ FIXTURE = {"prepare","generate","copy","archive","load"}
 def traces(folder):
     rows, windows, cases = defaultdict(list), defaultdict(list), defaultdict(list)
     jobs = set()
-    pattern = re.compile(r"(?:author-(cargo|nextest|portable)|fixture)-[0-9]+\.csv")
+    pattern = re.compile(r"(?:author-(cargo|nextest|portable|prepare)|fixture)-[0-9]+\.csv")
     for file in sorted(Path(folder).glob("*.csv")):
         match = pattern.fullmatch(file.name)
         if not match or file.is_symlink() or not file.is_file() or file.stat().st_size > 2**20:

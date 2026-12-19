@@ -233,6 +233,7 @@ mod tests {
             "test_monitor.py",
             "test_cost.py",
             "test_performance.py",
+            "test_author_deps.py",
             "test_environment.py",
             "test_catalog.py",
             "test_coordination.py",

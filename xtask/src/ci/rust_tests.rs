@@ -82,6 +82,9 @@ fn scope(
     if let Some(temp) = &scratch {
         cmd.envs([("TEMP", temp.path()), ("TMP", temp.path())]);
     }
+    // 临时作者项目在仓库外。显式带入锁定版本，避免 rustup 在该目录选中用户默认工具链。
+    // Rosetta 在下面继续覆盖为对应的 x64 工具链。
+    cmd.env("RUSTUP_TOOLCHAIN", build::upstream_toolchain(root)?);
     tools::test_environment(root, platform, &mut cmd)?;
     let status = cmd.status()?;
     *record = serde_json::from_slice(&fs::read(result)?)?;
