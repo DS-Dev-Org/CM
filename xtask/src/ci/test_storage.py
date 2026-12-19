@@ -44,6 +44,27 @@ def ledger(data, kind="cache", rid=LINUX, policy=POLICY):
 
 
 class Inventory(unittest.TestCase):
+    def test_optional_metrics_expiry_never_authorizes_cleanup(self):
+        data = snapshot()
+        names = ["cm-diagnostic-worker-90-1","cm-timings-worker-90-1","cm-performance-worker-90-1",
+                 "cm-linux-x64","cm-test-report-90-1","release-v1","cm-native-90-1","cm-host-90-1"]
+        rows = [dict(artifact(i+1,name=name), expires_at="2027-06-01T00:00:00Z")
+                for i,name in enumerate(names)]
+        box(data)["artifact"] = [dict(count=len(rows),rows=rows)]
+        objects = ledger(data, "artifact")["objects"]
+        for row, days in zip(objects,(7,14,90,14,30,None,1,30),strict=True):
+            actual = (inv.utc(row["expires"])-inv.utc(NOW)).days
+            self.assertEqual(actual,days if days is not None else (inv.utc(rows[5]["expires_at"])-inv.utc(NOW)).days)
+        args = storage.arguments(["list"])
+        view = storage.describe_scope(args, POLICY, data)
+        scoped = next(r for r in view["ledgers"] if r["repo"]["id"]==LINUX and r["ledger"]=="artifact")
+        self.assertTrue(all(r["protected"] and not r.get("reason") for r in scoped["objects"]))
+        rows[2]["expires_at"] = "2026-12-19T09:22:26Z"
+        self.assertEqual(ledger(data,"artifact")["objects"][2]["expires"],"2026-12-19T09:22:26+00:00")
+        repo = inv.registry(POLICY)[POLICY["controller_id"]]
+        self.assertEqual(inv.artifact_kind(repo, "cm-performance-controller-1-2"), "performance")
+        self.assertEqual(inv.artifact_kind(repo, names[0]), "unknown")
+
     def test_recorded_totals_and_independent_ledgers(self):
         # 2026-12-18 09:22 UTC。保留实测的每库对象数和总字节，用等量的脱敏记录回放。
         records = [

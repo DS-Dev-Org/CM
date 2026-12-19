@@ -18,7 +18,8 @@ POLICY = Path(__file__).with_name("storage-policy.json")
 PLATFORMS = {f"{system}-{cpu}" for system in ("linux", "windows", "macos") for cpu in ("x64", "arm64")}
 LEDGERS = {"cache": ("caches", "actions_caches"), "artifact": ("artifacts", "artifacts")}
 RETENTION = {"host": 30, "tests": 14, "fixtures": 14, "native": 1, "units": 7,
-             "evidence": 30, "delivery": 14, "cache-report": 90}
+             "evidence": 30, "delivery": 14, "cache-report": 90,
+             "diagnostic": 7, "timings": 14, "performance": 90}
 
 
 def check(ok, message):
@@ -151,6 +152,9 @@ def cache_kind(repo, key):
 
 
 def artifact_kind(repo, name):
+    match = re.fullmatch(r"cm-(performance|timings|diagnostic)-(worker|controller|linux-x64|windows-x64)-\d+-\d+", name)
+    if match and (match[2] == "worker") == (repo["backend"] != "controller"):
+        return match[1]
     if name in ("cache-report", "cm-cache-standard", "cm-cache-mbx"):
         return "cache-report"
     if repo["backend"] == "controller" and name in ("cm-storage-evidence", "cm-coordination"):

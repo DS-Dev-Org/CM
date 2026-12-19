@@ -10,6 +10,7 @@ import comparison
 import measurements
 import performance
 import resources
+import retention
 
 
 def pair(i, seconds, **values):
@@ -20,6 +21,29 @@ def pair(i, seconds, **values):
 
 
 class Performance(unittest.TestCase):
+    def test_bounded_summary_and_failure_diagnostic_are_separate(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            key = "not-a-credential"
+            report = dict(platform="linux-x64",pipeline="standard",run_id=123,attempt=1,sha="a"*40,
+                          steps={"compile":{"status":"passed"}},measurements={})
+            row = performance.document(report,"worker")
+            row["compilation"]["timelines"] = [dict(secret=key)]
+            row["resources"] = {"compile":dict(env=key)}
+            saved = retention.keep(report,row,root)
+            self.assertEqual(saved,(root/"summary.json").stat().st_size)
+            self.assertFalse((root/"diagnostic.json").exists())
+            report["steps"]["compile"].update(status="failed", error=key)
+            retention.keep(report,row,root)
+            self.assertIn("compile",json.loads((root/"diagnostic.json").read_bytes())["failed"])
+            state = dict(batch=dict(dispatch=report,candidate=dict(source=dict(sha="b"*40))),
+                         results=[{"plan":{},"performance":row}])
+            retention.controller(state, root/"control")
+            control = json.loads((root/"control/summary.json").read_bytes())
+            self.assertEqual(control["source"], "b"*40)
+            self.assertEqual(control["rows"], [dict(json.loads((root/"summary.json").read_bytes()),role="accept")])
+            self.assertNotIn(key,"".join(f.read_text() for f in root.rglob("*.json")))
+
     def test_linker_observation_excludes_gaps_and_counts_overlap_once(self):
         times = [(0, {2}), (.05, {2,3}), (.1, {2,3}), (.15, {4}), (.2, set()), (.25, {4})]
         result = resources.link_intervals(times, 50)

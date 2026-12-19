@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from comparison import target, compare
 from measurements import compile_cost, cache_cost
+import retention
 from timeline import intervals, timestamp
 
 
@@ -114,6 +115,12 @@ def document(report, entry, steps=None):
     measured = windows["rust"]["seconds"] if ran else None
     origin = {key:report.get(key) for key in ("run_id","attempt","sha","request")}
     compilation = compile_cost(report)
+    for record in rust:
+        data = record.get("author_dependencies",{})
+        if data.get("status") == "prepared":
+            compilation["author_preparation"] = retention.numbers(data, (
+                "generated_seconds","compile_seconds","copy_verify_seconds","verify_seconds",
+                "units","files","bytes","copied_bytes"))
     if "compiler_runs" in report and (not report["compiler_runs"] or
                                       any("timing" in r for r in report["compiler_runs"])):
         compilation["timelines"] = [dict(invocation=r["id"], link=r.get("link_observation"),
@@ -172,10 +179,14 @@ def render(row):
     charts = compilation.get("timelines")
     timing = ("缺测" if charts is None else "本次未生成" if not charts else
               f"已取得 {sum('sha256' in c for c in charts)}/{len(charts)} 份")
+    prep = compilation.get("author_preparation")
+    author = (f"\n作者依赖生成 {seconds(prep['generated_seconds'])}，"
+              f"编译 {seconds(prep['compile_seconds'])}，复制及校验 {seconds(prep['copy_verify_seconds'])}，"
+              f"复核 {seconds(prep['verify_seconds'])}，复制 {value(prep['copied_bytes'])} 字节。") if prep else ""
     return "\n".join((
         f"#### Rust · {row['entry']} · {row['platform']} · {row['pipeline']}",
         f"逻辑 CPU / Cargo jobs · {parallel or '缺测'}",
-        f"编译时间线 · {timing}",
+        f"编译时间线 · {timing}{author}",
         f"实跑阶段观测 {seconds(row['rust_seconds'])}，独立 Host 编译 {seconds(compilation['host']['seconds'])}。"
         f"目标 {row['goal']}%，性能 {row['performance']}，成本 {row['cost']}。",
         f"工作区启动 {value(compilation['workspace']['starts'])}，恢复程序 {compilation['restored']}。"
@@ -226,6 +237,7 @@ def main(argv):
     else:
         report = json.loads(path.read_bytes())
     row = document(report, entry)
+    retention.keep(report, row)
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             emit([row], f)

@@ -15,6 +15,7 @@ import time
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import author_deps
 from environment import execution_inputs
 from measurements import traces
 from timeline import intervals
@@ -207,7 +208,7 @@ def quick_inputs(directory, args, result):
     return ["--cargo-metadata", str(metadata)]
 
 
-def listed_author(data):
+def author_tool(data):
     target = data["rust-suites"].get("cargo-cm::author")
     if not target:
         return None
@@ -217,8 +218,13 @@ def listed_author(data):
     for row in helpers:
         if (row["name"] == "cargo-cm" and row["kind"] == "bin-exe" and row["build-platform"] == "target"
                 and Path(row["path"]) == Path(binary)):
-            return checksum(Path(meta["target-directory"]) / binary)
+            return (Path(meta["target-directory"]) / binary).resolve()
     return None
+
+
+def listed_author(data):
+    path = author_tool(data)
+    return checksum(path) if path else None
 
 
 def run(tool, scope, platform, dest, args):
@@ -264,21 +270,34 @@ def execute(tool, scope, platform, dest, args, tmp):
             common.extend(["--binaries-metadata", str(manifest)])
         else:
             common.extend(args)
-        result["run_started_ms"] = time.time_ns() // 1_000_000
-        start = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="cm-timing-") as trace:
+            env = dict(os.environ, CM_TEST_TRACES=trace)
+            env.pop("CM_AUTHOR_PROJECTS",None)
+            mode = author_deps.selection(platform, expected, env)
+            result["author_dependencies"] = dict(status=mode)
+            if mode == "prepare":
+                tool_path = Path(env["CM_AUTHOR_BIN"]) if env.get("CM_AUTHOR_BIN") else author_tool(data)
+                if tool_path is None or not tool_path.is_absolute() or not tool_path.is_file():
+                    raise ValueError("author tool missing")
+                prepared = tmp / "authors"
+                result["author_dependencies"] = author_deps.prepare(prepared, tool_path, Path(trace))
+                env["CM_AUTHOR_PROJECTS"] = str(prepared)
+            result["run_started_ms"] = time.time_ns() // 1_000_000
+            start = time.monotonic()
             with subprocess.Popen([*base, "run", "--retries", "0", "--no-fail-fast", *common],
-                                  env=dict(os.environ, CM_TEST_TRACES=trace)) as proc:
+                                  env=env) as proc:
                 result["starts"] = 1
                 (dest / "result.json").write_text(json.dumps(result), encoding="utf-8")
                 result["exit"] = proc.wait()
+            result["wall_seconds"] = time.monotonic() - start
             result["trace"] = traces(trace)
+            if mode == "prepare" and result["exit"] == 0:
+                author_deps.verify(prepared, result["author_dependencies"])
         result["retries"] = 0
-        result["wall_seconds"] = time.monotonic() - start
         raw = junit.read_bytes()
         output.write_bytes(raw)
         result.update(parse(raw, expected, platform.startswith("windows-")))
-    except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, ET.ParseError, subprocess.CalledProcessError) as exc:
         result["error"] = f"{type(exc).__name__} during list/run/JUnit validation"
         print(exc, file=sys.stderr)
     result["evidence"] = evidence(result)

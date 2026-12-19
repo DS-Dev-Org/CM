@@ -15,6 +15,7 @@ from coordination import PROBES
 from cost import summarize
 from timeline import job_times
 import performance
+import retention
 import measurements
 from contract import contract
 from review import binding, cancel_target, decision, infrastructure, matches, require, resource_failure, retry_allowed
@@ -344,6 +345,7 @@ def seconds(value):
 
 
 def final_summary(state, result):
+    retention.controller(state)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         print(f"## CM Acceptance · {result}", file=output)
         flow.environment_audit.emit(state.get("flow", {}), output)
@@ -543,6 +545,7 @@ def manual(data):
     state.update(decision="failure" if failed else "success", concluded_at=time.time(), clock="controller-observation")
     state["cost"] = summarize([state])
     persist(state)
+    retention.controller(state)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as output:
         flow.environment_audit.emit(work, output)
         for entry in state["results"]:

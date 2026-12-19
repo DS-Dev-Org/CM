@@ -2,6 +2,7 @@
 import base64
 from collections import defaultdict
 import json
+import re
 import urllib.request
 
 from catalog import CM
@@ -59,16 +60,28 @@ def latest(api):
 def pinned(api, sha):
     """从控制端的不可变提交取回规则；调用方仍须与计划绑定的摘要一致。"""
     blob = api(f"repos/{CM}/contents/{compatibility.PATH}?ref={sha}")
-    require(blob["encoding"] == "base64" and blob["type"] == "file" and blob["size"] <= 65536,
+    require(blob["encoding"] == "base64" and blob["type"] == "file" and blob["size"] <= compatibility.MAX_RULE_BYTES,
             "无法确认现行规则")
     data = compatibility.parse(base64.b64decode(blob["content"]))
     return data, compatibility.metadata(data, sha)
 
 
 def public(path):
-    # 构建库没有调度令牌。只读取固定公开仓库的调度规则或当前撤销状态。
+    # 构建库没有调度令牌。撤销状态仍从默认分支实时查询。
     with urllib.request.urlopen("https://api.github.com/" + path, timeout=15) as reply:
         return json.loads(reply.read(256 * 1024))
+
+
+def restore_rules(api, sha):
+    """只为匿名恢复读取调度提交的公开原文件，仍由调用方逐单元核对计划摘要。"""
+    if api is not public:
+        return pinned(api, sha)
+    require(isinstance(sha, str) and re.fullmatch("[a-f0-9]{40}", sha), "规则来源提交无效")
+    url = f"https://raw.githubusercontent.com/{CM}/{sha}/{compatibility.PATH}"
+    with urllib.request.urlopen(url, timeout=15) as reply:
+        require(reply.status == 200 and reply.geturl() == url, "无法确认调度规则来源")
+        data = compatibility.parse(reply.read(compatibility.MAX_RULE_BYTES + 1))
+    return data, compatibility.metadata(data, sha)
 
 
 def rejected(data, refs):

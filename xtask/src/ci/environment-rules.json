@@ -1,5 +1,72 @@
 {
-  "version": 2,
+  "version": 3,
   "enabled": true,
-  "exceptions": []
+  "exceptions": [
+    {
+      "id": "python-patch-linux-x64",
+      "stage": "host-smoke",
+      "tool": "python",
+      "platform": "linux-x64",
+      "arch": "x86_64",
+      "from": ["0.0.0", "255.255.255"],
+      "to": ["0.0.0", "255.255.255"],
+      "evidence": "xtask/src/ci/test_execution.py#PythonSmoke · CM 50468025519/1 · 50468665202/1 + 50469781675/1",
+      "status": "active"
+    },
+    {
+      "id": "python-patch-linux-arm64",
+      "stage": "host-smoke",
+      "tool": "python",
+      "platform": "linux-arm64",
+      "arch": "aarch64",
+      "from": ["0.0.0", "255.255.255"],
+      "to": ["0.0.0", "255.255.255"],
+      "evidence": "xtask/src/ci/test_execution.py#PythonSmoke · CM 50468025519/1 · 50468665202/1 + 50469781675/1",
+      "status": "active"
+    },
+    {
+      "id": "python-patch-windows-x64",
+      "stage": "host-smoke",
+      "tool": "python",
+      "platform": "windows-x64",
+      "arch": "x86_64",
+      "from": ["0.0.0", "255.255.255"],
+      "to": ["0.0.0", "255.255.255"],
+      "evidence": "xtask/src/ci/test_execution.py#PythonSmoke · CM 50468025519/1 · 50468665202/1 + 50469781675/1",
+      "status": "active"
+    },
+    {
+      "id": "python-patch-windows-arm64",
+      "stage": "host-smoke",
+      "tool": "python",
+      "platform": "windows-arm64",
+      "arch": "aarch64",
+      "from": ["0.0.0", "255.255.255"],
+      "to": ["0.0.0", "255.255.255"],
+      "evidence": "xtask/src/ci/test_execution.py#PythonSmoke · CM 50468025519/1 · 50468665202/1 + 50469781675/1",
+      "status": "active"
+    },
+    {
+      "id": "python-patch-macos-x64",
+      "stage": "host-smoke",
+      "tool": "python",
+      "platform": "macos-x64",
+      "arch": "x86_64",
+      "from": ["0.0.0", "255.255.255"],
+      "to": ["0.0.0", "255.255.255"],
+      "evidence": "xtask/src/ci/test_execution.py#PythonSmoke · CM 50468025519/1 · 50468665202/1 + 50469781675/1",
+      "status": "active"
+    },
+    {
+      "id": "python-patch-macos-arm64",
+      "stage": "host-smoke",
+      "tool": "python",
+      "platform": "macos-arm64",
+      "arch": "aarch64",
+      "from": ["0.0.0", "255.255.255"],
+      "to": ["0.0.0", "255.255.255"],
+      "evidence": "xtask/src/ci/test_execution.py#PythonSmoke · CM 50468025519/1 · 50468665202/1 + 50469781675/1",
+      "status": "active"
+    }
+  ]
 }
