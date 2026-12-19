@@ -293,6 +293,9 @@ def execute(tool, scope, platform, dest, args, tmp):
             result["trace"] = traces(trace)
             if mode == "prepare" and result["exit"] == 0:
                 author_deps.verify(prepared, result["author_dependencies"])
+                if scope == "worker" and platform == "linux-x64":
+                    from author_snapshot_study import measure
+                    result["author_snapshot_study"] = measure(prepared, tool_path)
         result["retries"] = 0
         raw = junit.read_bytes()
         output.write_bytes(raw)
