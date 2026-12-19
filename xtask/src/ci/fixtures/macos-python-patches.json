@@ -1,0 +1,71 @@
+{
+  "plan": {
+    "platform": "macos-arm64",
+    "pipeline": "standard",
+    "source": {
+      "sha": "3d829f50a9cf2b0995400061bd5e3a9f366952ba"
+    },
+    "environment": {
+      "container": null,
+      "host": "aarch64-apple-darwin",
+      "runner": "macos-26",
+      "target": "aarch64-apple-darwin"
+    },
+    "dispatch": {
+      "attempt": 1,
+      "run_id": 50468025519,
+      "sha": "8beeb2752e8ba748561a624bd041dfb36cf890ef"
+    }
+  },
+  "identity": {
+    "arch": "aarch64",
+    "build": "native",
+    "container": null,
+    "execution": "native",
+    "host": "aarch64-apple-darwin",
+    "host_arch": "aarch64",
+    "pipeline": "standard",
+    "platform": "macos-arm64",
+    "runner": "macos-26",
+    "series": "26",
+    "stage": "worker",
+    "system": "macos",
+    "target": "aarch64-apple-darwin"
+  },
+  "runs": [
+    {
+      "origin": {
+        "repository": "DS-Dev-Org/CM-build-macos-arm64",
+        "platform": "macos-arm64",
+        "run": 50468665202,
+        "attempt": 1,
+        "id": 17302092787,
+        "digest": "sha256:eedc4709b006f0af0f220645d44988ea1dcde4f38c009f88fd9e3e3d78b46636"
+      },
+      "image": "20261207.0551.1",
+      "python": "3.15.2",
+      "suites": [
+        "translation"
+      ]
+    },
+    {
+      "origin": {
+        "repository": "DS-Dev-Org/CM-build-macos-arm64",
+        "platform": "macos-arm64",
+        "run": 50469781675,
+        "attempt": 1,
+        "id": 17302223068,
+        "digest": "sha256:93e065bd0ed081ac52dd3d4109d5ce2ea6371f7a84ef9dc483a75498ce7a12c7"
+      },
+      "image": "20261215.0569.1",
+      "python": "3.15.3",
+      "suites": [
+        "budget",
+        "cli",
+        "extensions",
+        "resume",
+        "tools"
+      ]
+    }
+  ]
+}

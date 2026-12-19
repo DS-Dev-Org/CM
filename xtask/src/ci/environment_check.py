@@ -32,7 +32,7 @@ def restore(plan, target, units, staged, rules, api=lineage.public):
             legacy = plan["units"][key] == previous or packet.get("plan", {}).get("schema") == 2
             if not bound and not legacy and not fetched:
                 # 候选可以修改自己的规则文件。实际判定只允许计划签发者绑定的版本。
-                rules, basis = lineage.pinned(api, plan["dispatch"]["sha"])
+                rules, basis = lineage.restore_rules(api, plan["dispatch"]["sha"])
                 fetched = True
                 bound = plan["units"][key] == compat.seal(basis, key, old["digest"], source or target)
             prior = source or (target if bound else None)

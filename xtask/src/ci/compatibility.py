@@ -5,9 +5,10 @@ import re
 import subprocess
 
 import environment
-from review import digest, require
+from review import digest, require, required_suites
 
 PATH = "xtask/src/ci/environment-rules.json"
+MAX_RULE_BYTES = 64 * 1024
 SYSTEM = {
     "windows": {"msvc", "linker", "windows_sdk"},
     "macos": {"xcode", "clang", "apple_sdk", "linker"},
@@ -27,7 +28,7 @@ def parse(raw):
         require(len(obj) == len(items), "规则字段重复")
         return obj
 
-    require(len(raw) <= 65536, "环境规则过大")
+    require(len(raw) <= MAX_RULE_BYTES, "环境规则过大")
     data = json.loads(raw, object_pairs_hook=exact)
     require(type(data) is dict and data.keys() == {"version", "enabled", "exceptions"}
             and type(data["version"]) is int and data["version"] > 0
@@ -70,7 +71,7 @@ def proposal(sha):
     size = subprocess.run(["git", "cat-file", "-s", ref], capture_output=True, check=False)
     if size.returncode:
         return None
-    if int(size.stdout) > 65536:
+    if int(size.stdout) > MAX_RULE_BYTES:
         return {"rejected": "size"}
     try:
         raw = subprocess.check_output(["git", "cat-file", "blob", ref], stderr=subprocess.DEVNULL)
@@ -83,10 +84,19 @@ def exception(data, identity, phase, tool, delta):
     if delta["reason"] != "different" or not all(
             re.fullmatch(environment.VERSION, str(delta[k])) for k in ("from", "to")):
         return None
+    stages = {phase}
+    if tool == "python":
+        # 主仓逐对核对，不从反向或中间版本推导。组名不是可派发的套件。
+        suites = required_suites({"platform": identity["platform"], "suites": ["cli", "extensions", "model-io"]})
+        series = environment.python_series(delta["from"])
+        if (not data["enabled"] or phase not in suites or not series
+                or series != environment.python_series(delta["to"])):
+            return None
+        stages.add("host-smoke")
     matches = []
     for row in data["exceptions"]:
-        if (identity["platform"], identity["arch"], phase, tool) != (
-                row["platform"], row["arch"], row["stage"], row["tool"]):
+        if (row["stage"] not in stages or (identity["platform"], identity["arch"], tool) !=
+                (row["platform"], row["arch"], row["tool"])):
             continue
         if all(number(row[k][0]) <= number(delta[k]) <= number(row[k][1]) for k in ("from", "to")):
             matches.append(row)
