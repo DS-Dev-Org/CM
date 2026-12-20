@@ -474,8 +474,8 @@ def exchange(api, caller, action, **fields):
         require(len(ids) == 1, "协调派发未确认，禁止重复登记")
         rid = ids[0]
     # 生产和正式构建并发时，排队可能长于协调作业本身。始终等待同一编号。
-    # 49602888771 在两批正式构建重叠时花了 1514 秒才完成。给排队和实际执行分开计时。
-    deadline = time.monotonic() + 30 * 60
+    # 50674873740 排队 1941 秒才启动。排队和实际执行分开计时。
+    deadline = time.monotonic() + 45 * 60
     started = False
     while time.monotonic() < deadline:
         run = api(f"{BASE}/runs/{rid}")

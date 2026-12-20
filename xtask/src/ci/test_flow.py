@@ -1350,19 +1350,17 @@ class Flow(unittest.TestCase):
                 get.assert_called_once()
 
     def test_busy_queue_waits_for_original_run_without_reissuing(self):
-        sent = []
-        clock = [0]
         caller = batch(1)["dispatch"]
 
         def poll(path, body=None):
             if body is not None:
                 sent.append(body["inputs"]["plan"])
-                return dict(workflow_run_id=49602888771)
+                return dict(workflow_run_id=run_id)
             if path.endswith("/artifacts"):
                 return dict(artifacts=[{}])
-            self.assertTrue(path.endswith("/49602888771"))
-            phase = "queued" if clock[0] < 1500 else "in_progress" if clock[0] < 1514 else "completed"
-            return dict(id=49602888771, status=phase, conclusion="success", head_sha=caller["sha"])
+            self.assertTrue(path.endswith(f"/{run_id}"))
+            phase = "queued" if clock[0] < start else "in_progress" if clock[0] < finish else "completed"
+            return dict(id=run_id, status=phase, conclusion="success", head_sha=caller["sha"])
 
         def sleep(seconds):
             clock[0] += seconds
@@ -1370,12 +1368,28 @@ class Flow(unittest.TestCase):
         def ack(*args):
             return dict(ticket=reservation.unpack(sent[0])["ticket"], format=2)
 
-        with patch.object(reservation.time, "monotonic", side_effect=lambda: clock[0]), patch.object(
-            reservation.time, "sleep", side_effect=sleep
-        ), patch.object(reservation, "receipt", side_effect=ack):
-            reservation.exchange(poll, caller, "leave", control=caller)
-        self.assertEqual(len(sent), 1)
-        self.assertGreaterEqual(clock[0], 1514)
+        for run_id, start, finish, timeout in (
+            (49602888771, 1500, 1514, None),
+            (50673563268, 1845, 1864, None),
+            (50674873740, 1941, 1955, None),
+            (81, 2701, 2720, 2700),
+            (82, 30, 391, 390),
+        ):
+            sent, clock = [], [0]
+            with (
+                self.subTest(run=run_id),
+                patch.object(reservation.time, "monotonic", side_effect=lambda: clock[0]),
+                patch.object(reservation.time, "sleep", side_effect=sleep),
+                patch.object(reservation, "receipt", side_effect=ack),
+            ):
+                if timeout is None:
+                    reservation.exchange(poll, caller, "leave", control=caller)
+                    self.assertGreaterEqual(clock[0], finish)
+                else:
+                    with self.assertRaisesRegex(TimeoutError, "等待登记超时"):
+                        reservation.exchange(poll, caller, "leave", control=caller)
+                    self.assertEqual(clock[0], timeout)
+                self.assertEqual(len(sent), 1)
 
     def test_late_experiment_failure_preserves_the_standard_verdict(self):
         standard, trial = batch(1), self.mbx(batch(1))
