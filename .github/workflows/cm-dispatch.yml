@@ -67,6 +67,11 @@ jobs:
           repositories: ${{ steps.repositories.outputs.names }}
           permission-actions: write
           permission-contents: read
+      - name: 按物理库核对下一检查点前的缓存风险
+        if: inputs.trigger == 'warmup'
+        env:
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+        run: python3 -I -B xtask/src/ci/warmup.py
       - name: 核对是否已启用存储预留
         id: policy
         if: github.ref == 'refs/heads/main' && github.workflow_ref == 'DS-Dev-Org/CM/.github/workflows/cm-build.yml@refs/heads/main'
@@ -183,6 +188,7 @@ jobs:
           path: |
             target/ci-cache-results.json
             target/ci-main-results.json
+            target/ci-warmup.json
           if-no-files-found: error
           retention-days: 90
           overwrite: true

@@ -9,6 +9,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from storage_inventory import CM, POLICY, check, load, registry
+import warmup
 
 BASE = Path(__file__).with_name("fixtures") / "lane-baseline.json"
 MODES = ("auto", "retest", "rebuild", "clean", "cold")
@@ -32,7 +33,7 @@ def inventory(xtask):
     check(len(bindings) == len(registered) == len(data["workers"]) == 12, "构建库清单不完整")
     report = dict(baseline=data["controller"], scope=data["scope"], suites=data["suites"],
                   sha=os.environ["GITHUB_SHA"], run=os.environ["GITHUB_RUN_ID"],
-                  attempt=os.environ["GITHUB_RUN_ATTEMPT"], workers=[])
+                  attempt=os.environ["GITHUB_RUN_ATTEMPT"], workers=[], budgets=warmup.inventory_replay())
     rows = ["## 双路计划核对", "", f"冻结入口 {data['controller']}，测试范围 {data['scope']}。仅列计划，不派发。",
             "", "|平台|流水线|原 main|原 ci-test|候选入口差异|原测试选中 / 忽略|手动模式|包用途|",
             "|---|---|---|---|---|---:|---|---|"]

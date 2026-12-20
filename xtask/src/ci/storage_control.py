@@ -25,10 +25,9 @@ def control(env):
 
 
 def selected(policy, env):
-    # 普通标准 main 走共享编译与独立交付，不需要工作流缓存写入资格。
+    # 两路普通 main 均走共享编译。只有按库选中的受信预热可申请写入。
     if (env.get("GITHUB_REF") != "refs/heads/main" or env.get("GITHUB_RUN_ATTEMPT") != "1"
-            or policy["writer"] != "cm" or env.get("CM_CI_TRIGGER") not in ("", "warmup")
-            or env["KIND"] == "standard" and not env.get("CM_CI_TRIGGER")):
+            or policy["writer"] != "cm" or env.get("CM_CI_TRIGGER") != "warmup"):
         return []
     return [repo for rid, repo in registry(policy).items()
             if rid in policy["enabled"]["cache_write"] and repo["backend"] == env["KIND"]]
@@ -47,14 +46,21 @@ def cache_inventory(policy, repo, read=api):
 
 
 def acquire(policy, env):
+    import warmup
+    warm = load(warmup.OUTPUT)
+    check(warm["caller"] == control(env), "预热计划来自其他批次")
     requests = []
     for repo in selected(policy, env):
+        decision = warm["decisions"][repo["platform"]]
+        if decision["action"] != "compile":
+            continue
         plan = json.loads(subprocess.check_output(
             ["cargo", "xtask", "ci", "dispatch-plan", repo["platform"], repo["backend"],
              "--trigger", env.get("CM_CI_TRIGGER") or "push"]))
         ledger = cache_inventory(policy, repo)
+        check(decision["plan"] == digest(plan) and decision["repo"] == repo["id"], "保活计划已变化")
         if not ledger["errors"]:
-            requests.append(dict(plan=plan, ledger=ledger))
+            requests.append(dict(plan=plan, ledger=ledger, warmup=decision))
     return requests
 
 
@@ -114,7 +120,19 @@ def apply(state, policy, msg):
                   and row["bytes"] == sum(o["bytes"] for o in row["objects"])
                   and len({o["id"] for o in row["objects"]}) == row["count"] == row["reported"],
                   "预留请求与盘点不符")
-            reserve(state, policy, row, plan, caller)
+            if "warmup" in item:
+                from datetime import datetime, timezone
+                import warmup
+                decision = warmup.assess(policy, row, plan, datetime.now(timezone.utc),
+                                         load(warmup.SAMPLES).get(str(rid), {}))
+                if decision != item["warmup"] or decision["action"] != "compile":
+                    continue
+                ticket = reserve(state, policy, row, plan, caller)
+                if ticket:
+                    ticket["ceiling"] = min(ticket["ceiling"], decision["upper"])
+                    ticket["parts"] = ["sccache" if k == "compiler" else k for k in decision["parts"]]
+            else:
+                reserve(state, policy, row, plan, caller)
         else:
             check(msg["action"] == "storage-settle" and item["ticket"]["caller"] == caller, "非本批次预留")
             settle(state, **item)

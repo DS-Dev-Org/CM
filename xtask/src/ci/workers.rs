@@ -436,9 +436,35 @@ pub(super) struct Dispatch {
     pub(super) runs: Vec<WorkerRun>,
 }
 
+fn read_json(
+    mut read: impl FnMut() -> Result<Vec<u8>>,
+    mut pause: impl FnMut(Duration),
+) -> Result<Value> {
+    let mut delays = [2, 5, 10, 20].into_iter();
+    loop {
+        match read() {
+            Ok(bytes) => return Ok(serde_json::from_slice(&bytes)?),
+            Err(error) => {
+                let detail = error.to_string();
+                let transient = [408, 429, 500, 502, 503, 504].iter().any(|status| {
+                    detail == format!("gh: HTTP {status}")
+                        || detail.ends_with(&format!(" (HTTP {status})"))
+                });
+                let Some(delay) = delays.next().filter(|_| transient) else {
+                    return Err(error);
+                };
+                eprintln!("GitHub GET 暂时不可用，{delay} 秒后重新读取同一资源");
+                pause(Duration::from_secs(delay));
+            }
+        }
+    }
+}
+
 pub(super) fn api(root: &Path, endpoint: &str) -> Result<Value> {
-    let response = capture(command(root, "gh").args(["api", endpoint]))?;
-    Ok(serde_json::from_slice(&response.stdout)?)
+    read_json(
+        || Ok(capture(command(root, "gh").args(["api", endpoint]))?.stdout),
+        std::thread::sleep,
+    )
 }
 
 pub(super) fn trigger(root: &Path, repo: &str, reference: &str, plan: &Value) -> Result<u64> {
@@ -533,6 +559,20 @@ pub(super) fn dispatch(
     };
     fs::create_dir_all(root.join("target"))?;
     let shared = push::prepare(root, &dispatch, &plans, kind, platform.is_none())?;
+    let warmup: Value = if dispatch.trigger == "warmup" && platform.is_none() {
+        let schedule: Value =
+            serde_json::from_slice(&fs::read(root.join("target/ci-warmup.json"))?)?;
+        let caller = &schedule["caller"];
+        if caller["sha"] != dispatch.sha
+            || caller["attempt"] != 1
+            || caller["run_id"] != env::var("GITHUB_RUN_ID")?.parse::<u64>()?
+        {
+            return Err("预热计划与当前批次不符".into());
+        }
+        schedule
+    } else {
+        Value::Null
+    };
     let grants = root.join("target/storage-grants.json");
     let grants = if grants.is_file() && platform.is_none() {
         serde_json::from_slice::<Value>(&fs::read(grants)?)?
@@ -555,6 +595,19 @@ pub(super) fn dispatch(
             continue;
         }
         let grant = &grants[platform.name];
+        if !warmup.is_null() {
+            let choice = &warmup["decisions"][platform.name];
+            if choice["repo"] != mapping::repository_id(platform, kind)? {
+                return Err("保活记录物理库不符".into());
+            }
+            match choice["action"].as_str() {
+                Some("skip") => continue,
+                Some("keep") => plan["cache"]["write"] = json!(false),
+                Some("compile") if grant.is_null() => continue,
+                Some("compile") if grant["caller"] == warmup["caller"] => {}
+                _ => return Err("预热选择与存储预留不符".into()),
+            }
+        }
         if plan["cache"]["write"] == true
             && grant["caller"]["sha"] == dispatch.sha
             && grant["caller"]["run_id"]
@@ -586,7 +639,7 @@ pub(super) fn dispatch(
     if platform.is_some() && dispatch.runs[0].id.is_none() {
         return Err("构建库派发失败".into());
     }
-    Ok(())
+    save_state(root, &dispatch)
 }
 
 pub(super) fn release_version(version: &str) -> bool {
@@ -729,6 +782,42 @@ pub(super) fn report(root: &Path) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_rereads_the_same_get_only_on_transient_status() {
+        let mut calls = 0;
+        let value = read_json(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    return Err("gh: HTTP 503".into());
+                }
+                Ok(br#"{"id":42}"#.to_vec())
+            },
+            |delay| assert_eq!(delay.as_secs(), 2),
+        )
+        .unwrap();
+        assert_eq!(value["id"], 42);
+        assert_eq!(calls, 2);
+        for (error, expected) in [
+            ("gh: HTTP 503", 5),
+            ("gh: Service unavailable (HTTP 502)", 5),
+            ("gh: Forbidden (HTTP 403)", 1),
+            ("gh: HTTP 404", 1),
+        ] {
+            let mut count = 0;
+            let result = read_json(
+                || {
+                    count += 1;
+                    Err(error.into())
+                },
+                |_| {},
+            );
+            assert!(result.is_err());
+            assert_eq!(count, expected);
+        }
+        assert!(read_json(|| Ok(b"bad json".to_vec()), |_| panic!()).is_err());
+    }
 
     #[test]
     fn every_bootstrap_uses_its_own_runner_budget() {
