@@ -60,7 +60,10 @@ def verify(raw, env, registered):
     require(@PURPOSE@, "purpose")
     require(mode in ("auto", "retest", "rebuild", "clean", "cold"), "reuse")
     require(purpose != "mbx-upgrade" or p["pipeline"] == "mbx", "purpose.pipeline")
-    require(mode not in ("auto","retest") or (p["pipeline"] == "standard" and purpose != "compare"), "reuse")
+    if purpose in ("compare", "mbx-upgrade"):
+        require(not split and mode in ("rebuild", "cold")
+                and stages == ["setup", "compile", "test", "smoke", "report"]
+                and suites == fixed["full"], "forced execution")
     line = "main"
     if purpose == "pr":
         require(type(src["pr"]) is int and src["pr"] > 0 and sha(src["base_sha"])

@@ -33,6 +33,20 @@ new = deepcopy(original)
 new.update(purpose="protocol", stages=["report"], suites=[], reuse="cold")
 new["source"].update(pr=None, head_sha=None, base_sha=None, base_ref=None)
 assert check(new) == new
+for mode in ("auto", "retest", "rebuild", "clean", "cold"):
+    manual = dict(new, purpose="manual", stages=original["stages"], suites=original["suites"], reuse=mode)
+    assert check(manual) == manual
+    for purpose in ("compare", "mbx-upgrade"):
+        forced = dict(manual, purpose=purpose, suites=["cli", "extensions", "model-io"])
+        for trial in [forced, dict(forced, suites=["cli"]), dict(forced, cache=dict(forced["cache"], write=True))]:
+            allowed = (purpose == "compare" or trial["pipeline"] == "mbx") and (
+                mode in ("rebuild", "cold") and trial == forced)
+            try:
+                verify(json.dumps(trial), env, lambda _: set(forced["suites"]))
+            except ValueError:
+                assert not allowed, trial
+            else:
+                assert allowed, trial
 for path, value in [
     ("schema", 1), ("schema", 3), ("platform", "other"), ("pipeline", "other"),
     ("purpose", "push"), ("worker.repository", "other/CM-build"),

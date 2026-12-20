@@ -23,6 +23,7 @@ pub(super) struct Selection {
     sha: String,
     platforms: Vec<String>,
     pipeline: Kind,
+    bindings: Vec<Value>,
     stages: Vec<String>,
     suites: Vec<String>,
     reuse: Reuse,
@@ -122,9 +123,11 @@ impl Selection {
             _ if stages.iter().any(|s| s == "smoke") => csv(&super::route::FULL.join(",")),
             _ => vec![],
         };
+        let platforms = csv(get("--platforms").unwrap_or("linux-x64"));
         let selected = Self {
             sha: resolver(get("--ref").ok_or("必须指定 --ref")?)?,
-            platforms: csv(get("--platforms").unwrap_or("linux-x64")),
+            bindings: workers::mapping::manual(&platforms, pipeline)?,
+            platforms,
             pipeline,
             stages,
             suites,
@@ -137,6 +140,9 @@ impl Selection {
     fn validate(&self) -> Result {
         if self.platforms.is_empty() {
             return Err("手动测试至少选择一个目标".into());
+        }
+        if self.bindings != workers::mapping::manual(&self.platforms, self.pipeline)? {
+            return Err("构建库、工具摘要或测试执行范围已变更".into());
         }
         for (index, name) in self.platforms.iter().enumerate() {
             Platform::find(name)?;
@@ -212,9 +218,9 @@ pub(super) fn queue(root: &Path) -> Result {
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    if selected.pipeline == Kind::Standard
-        && matches!(selected.reuse, Reuse::Auto | Reuse::Retest)
+    if matches!(selected.reuse, Reuse::Auto | Reuse::Retest)
         && selected.stages.iter().any(|s| s == "test")
+        && !selected.stages.iter().any(|s| s == "package")
         && selected.sha == dispatch.sha
     {
         use std::process::Stdio;
@@ -273,7 +279,33 @@ mod tests {
         assert_eq!(task.reuse, Reuse::Retest);
         assert_eq!(task.suites, ["cli"]);
         assert_eq!(task.stages, ["setup", "compile", "test", "smoke", "report"]);
-        assert!(parse("--ref main --pipeline mbx --reuse retest").is_err());
+        let mbx = parse("--ref main --pipeline mbx --reuse retest").unwrap();
+        assert_eq!(mbx.reuse, Reuse::Retest);
+        assert_eq!(mbx.pipeline, Kind::Mbx);
+    }
+
+    #[test]
+    fn locked_target_cannot_change_worker_architecture_tools_or_rights() {
+        let original = parse("--ref main --platforms linux-x64,windows-x64").unwrap();
+        let single = parse("--ref main --platforms linux-x64 --pipeline mbx").unwrap();
+        assert_eq!(single.bindings.len(), 1);
+        assert_eq!(single.bindings[0]["cache"], "mbx");
+        assert_eq!(original.bindings[0]["cache"], "sccache");
+        assert_eq!(original.bindings[1]["cache"], "sccache");
+        for (key, value) in [
+            ("project", json!("another")),
+            ("task", json!("tag")),
+            ("builder", json!("bazel")),
+            ("repository_id", single.bindings[0]["repository_id"].clone()),
+            ("tool_identity_sha256", json!("0".repeat(64))),
+            ("environment", original.bindings[1]["environment"].clone()),
+            ("roles", json!(["dispatch"])),
+            ("cache_write", json!(true)),
+        ] {
+            let mut changed = original.clone();
+            changed.bindings[0][key] = value;
+            assert!(changed.validate().is_err(), "{key}");
+        }
     }
 
     #[test]
@@ -378,7 +410,7 @@ mod tests {
             "--reuse cold --rebuild",
             "--stages test --suites model-io",
             "--stages package,test",
-            "--pipeline mbx --reuse auto",
+            "--pipeline blaze --reuse auto",
             "--suites unknown",
             "--purpose push",
         ] {

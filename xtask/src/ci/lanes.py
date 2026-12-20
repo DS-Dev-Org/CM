@@ -27,8 +27,9 @@ def selection(data, platform):
 
 def inventory(xtask):
     data = load(BASE)
+    bindings = {row["repository_id"]:row for row in json.loads(os.environ["CM_LANE_BINDINGS"])}
     registered = {k:v for k,v in registry(load(POLICY)).items() if v["backend"] in ("standard", "mbx")}
-    check(len(registered) == len(data["workers"]) == 12, "构建库清单不完整")
+    check(len(bindings) == len(registered) == len(data["workers"]) == 12, "构建库清单不完整")
     report = dict(baseline=data["controller"], scope=data["scope"], suites=data["suites"],
                   sha=os.environ["GITHUB_SHA"], run=os.environ["GITHUB_RUN_ID"],
                   attempt=os.environ["GITHUB_RUN_ATTEMPT"], workers=[])
@@ -37,8 +38,10 @@ def inventory(xtask):
             "|---|---|---|---|---|---:|---|---|"]
     for platform, kind, rid, main, production, test, readonly in data["workers"]:
         repo = registered.pop(rid)
+        binding = bindings.pop(rid)
         check((platform, kind) == (repo["platform"], repo["backend"]), "构建库身份不符")
-        entry = dict(repo, original={}, current={}, changes=[], tests=data["tests"][platform], modes={})
+        entry = dict(repo, original={}, current={}, changes=[], tests=data["tests"][platform],
+                     modes={}, binding=binding)
         selection(data, platform)
         for branch, sha, template in (("main",main,production), ("ci-test",test,readonly)):
             args = [xtask, "ci", "render-shell", CM, platform, kind]
@@ -50,6 +53,14 @@ def inventory(xtask):
             entry["current"][branch] = digest
             if digest != template:
                 entry["changes"].append(branch)
+        tool = json.dumps(binding["tool"], separators=(",", ":")).encode()
+        check(binding["tool_identity_sha256"] == hashlib.sha256(tool).hexdigest()
+              and binding["project"] == CM and binding["task"] == "manual"
+              and binding["builder"] == "cargo" and binding["cache"] == ("mbx" if kind == "mbx" else "sccache")
+              and binding["pipeline"] == kind and binding["platform"] == platform
+              and binding["path"] == data["entry"] and binding["branch"] == "ci-test"
+              and binding["repository"] == repo["name"] and binding["cache_write"] is False
+              and binding["template_sha256"] == entry["current"]["ci-test"], "手动目标绑定不符")
         entry["original"].update(push="shared" if kind == "standard" else "full",
                                  manual=list(MODES if kind == "standard" else MODES[2:]),
                                  package="正式" if kind == "standard" else "实验", summary="both")
@@ -63,9 +74,6 @@ def inventory(xtask):
                 path.write_text(json.dumps(dict(request, reuse=mode)))
                 cmd = [xtask, "ci", "dispatch-plan", platform, kind, "--test", path]
                 result = subprocess.run(cmd, capture_output=True, check=False)
-                if result.returncode and kind == "mbx" and mode in ("auto","retest") and (
-                        "mbx 和对照任务必须实际编译" in result.stderr.decode()):
-                    continue
                 result.check_returncode()
                 plan = json.loads(result.stdout)
                 check(plan["worker"] == dict(repository=repo["name"], branch="ci-test", sha=test,
@@ -76,6 +84,8 @@ def inventory(xtask):
                 entry["environment"] = plan["environment"]
                 entry["toolchain"] = plan["toolchain"]
                 entry["version"] = plan["mbx"]["version"] if plan["mbx"] else plan["sccache_version"]
+                check(binding["environment"] == entry["environment"]
+                      and binding["tool"]["version"] == entry["version"], "工具或架构漂移")
         report["workers"].append(entry)
         rows.append(f"|{platform}|{kind}|{main[:8]}|{test[:8]}|{', '.join(entry['changes']) or '无'}|"
                     f"{entry['tests']['selected']} / {entry['tests']['ignored']}|"

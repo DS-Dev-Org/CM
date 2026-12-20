@@ -21,7 +21,7 @@ on:
         description: 逗号分隔的套件，留空使用阶段默认值
         type: string
       reuse:
-        description: mbx 对照选择实际编译模式
+        description: 两路均可自动补缺、实跑测试、重编、仅用依赖或完全冷构建
         type: choice
         options: [auto, retest, rebuild, clean, cold]
 

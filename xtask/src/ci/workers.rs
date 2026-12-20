@@ -5,6 +5,7 @@
 
 mod linux;
 pub(super) mod manage;
+pub(super) mod mapping;
 mod push;
 
 use std::env;
@@ -188,6 +189,7 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
         "platform": platform.name,
         "pipeline": kind,
         "environment": platform.test_environment(),
+        "full": super::route::FULL,
         "generation": super::CACHE_GENERATION,
         "paths": platform.dependency_paths(),
         "sccache_version": (kind == Kind::Standard).then_some(super::SCCACHE_VERSION),
