@@ -1,0 +1,92 @@
+"""快检只生成计划，比较冻结入口和当前模板。调度仍须重新读取并核验线上入口。"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from storage_inventory import CM, POLICY, check, load, registry
+
+BASE = Path(__file__).with_name("fixtures") / "lane-baseline.json"
+MODES = ("auto", "retest", "rebuild", "clean", "cold")
+
+
+def selection(data, platform):
+    index = data["platforms"].index(platform)
+    result = [(binary, case, {"s":"selected", "i":"ignored"}[flags[index]])
+              for binary, case, flags in data["cases"] if flags[index] != "-"]
+    counts = data["tests"][platform]
+    check(len({(b, c) for b, c, _ in result}) == len(result)
+          and all(sum(state == key for _, _, state in result) == counts[key]
+                  for key in ("selected", "ignored")), "原始测试范围不符")
+    return result
+
+
+def inventory(xtask):
+    data = load(BASE)
+    registered = {k:v for k,v in registry(load(POLICY)).items() if v["backend"] in ("standard", "mbx")}
+    check(len(registered) == len(data["workers"]) == 12, "构建库清单不完整")
+    report = dict(baseline=data["controller"], scope=data["scope"], suites=data["suites"],
+                  sha=os.environ["GITHUB_SHA"], run=os.environ["GITHUB_RUN_ID"],
+                  attempt=os.environ["GITHUB_RUN_ATTEMPT"], workers=[])
+    rows = ["## 双路计划核对", "", f"冻结入口 {data['controller']}，测试范围 {data['scope']}。仅列计划，不派发。",
+            "", "|平台|流水线|原 main|原 ci-test|候选入口差异|原测试选中 / 忽略|手动模式|包用途|",
+            "|---|---|---|---|---|---:|---|---|"]
+    for platform, kind, rid, main, production, test, readonly in data["workers"]:
+        repo = registered.pop(rid)
+        check((platform, kind) == (repo["platform"], repo["backend"]), "构建库身份不符")
+        entry = dict(repo, original={}, current={}, changes=[], tests=data["tests"][platform], modes={})
+        selection(data, platform)
+        for branch, sha, template in (("main",main,production), ("ci-test",test,readonly)):
+            args = [xtask, "ci", "render-shell", CM, platform, kind]
+            if branch == "ci-test":
+                args.append("--test")
+            rendered = subprocess.check_output(args)
+            digest = hashlib.sha256(rendered).hexdigest()
+            entry["original"][branch] = dict(sha=sha, sha256=template)
+            entry["current"][branch] = digest
+            if digest != template:
+                entry["changes"].append(branch)
+        entry["original"].update(push="shared" if kind == "standard" else "full",
+                                 manual=list(MODES if kind == "standard" else MODES[2:]),
+                                 package="正式" if kind == "standard" else "实验", summary="both")
+        request = dict(purpose="manual", source=dict(repository=CM, sha=report["sha"], pr=None,
+                       base_ref=None, base_sha=None, head_sha=None),
+                       dispatch=dict(sha=report["sha"],run_id=int(report["run"]),attempt=int(report["attempt"])),
+                       stages=["setup","compile","test","smoke","report"], suites=data["suites"], worker_sha=test)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"request.json"
+            for mode in MODES:
+                path.write_text(json.dumps(dict(request, reuse=mode)))
+                cmd = [xtask, "ci", "dispatch-plan", platform, kind, "--test", path]
+                result = subprocess.run(cmd, capture_output=True, check=False)
+                if result.returncode and kind == "mbx" and mode in ("auto","retest") and (
+                        "mbx 和对照任务必须实际编译" in result.stderr.decode()):
+                    continue
+                result.check_returncode()
+                plan = json.loads(result.stdout)
+                check(plan["worker"] == dict(repository=repo["name"], branch="ci-test", sha=test,
+                      sha256=entry["current"]["ci-test"], path=data["entry"]) and plan["reuse"] == mode
+                      and plan["cache"]["write"] is False and plan["suites"] == data["suites"]
+                      and plan["pipeline"] == kind and plan["platform"] == platform, "手动计划不匹配")
+                entry["modes"][mode] = hashlib.sha256(result.stdout).hexdigest()
+                entry["environment"] = plan["environment"]
+                entry["toolchain"] = plan["toolchain"]
+                entry["version"] = plan["mbx"]["version"] if plan["mbx"] else plan["sccache_version"]
+        report["workers"].append(entry)
+        rows.append(f"|{platform}|{kind}|{main[:8]}|{test[:8]}|{', '.join(entry['changes']) or '无'}|"
+                    f"{entry['tests']['selected']} / {entry['tests']['ignored']}|"
+                    f"{', '.join(entry['modes'])}|{entry['original']['package']}|")
+    check(not registered, "遗漏已登记目标")
+    summary = "\n".join(rows)
+    print(summary)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+        print(summary, file=stream)
+    Path("target/ci-lanes.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    inventory(sys.argv[1])
