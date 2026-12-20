@@ -1,5 +1,6 @@
 """使用已锁定的事件与调度接口。不会发起网络请求。"""
 from copy import deepcopy
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -10,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import coordination
 import paired
 import pair_ledger as ledger
+import pair_metrics as metrics
 import reservation
 from review import digest
 
@@ -117,6 +119,98 @@ class Events(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ledger.authorize({**push,**bad},message)
         self.assertEqual(len({ledger.event("push",10), ledger.event("manual",10),ledger.event("push",11)}),3)
+
+
+class Metrics(unittest.TestCase):
+    def setUp(self):
+        self.item = dict(sha="a"*40, parent="b"*40, kind="push", mode="rebuild", created=100)
+        facts = {k:"fixed" for k in ("profile","triple","features","recipe","rustc","upstream/Cargo.lock")}
+        self.plan = dict(purpose="compare", pipeline="standard", source=dict(sha=self.item["sha"]),
+                         reuse="rebuild", platform="windows-x64", worker=dict(repository="standard"),
+                         toolchain="fixed", sccache_version="fixed", suites=["cli"])
+        counts = dict(compile_requests=20,cache_hits={"counts":{"Rust":20}},cache_misses={"counts":{"Rust":0}})
+        self.report = dict(compile_counts={"host":1},programs={"host":{"action":"compiled"}},
+                  compiler_runs=[dict(driver="cargo",exit=0)],sccache=dict(stats=counts),
+                  rust_tests=[dict(selection=[["unit","one","selected"]],cases_ms=[["unit","one",120,100]],
+                                   starts=1,exit=0,retries=0,failures=[])],
+                  suites=dict(cli=dict(action="executed",status="passed",starts=1)),
+                  build_inputs=dict(host=dict(inputs=facts)),environments=dict(worker=dict(
+                      identity=dict(arch="x86_64",execution="native"),tools={},audit={})),
+                  steps=dict(test=dict(seconds=2),smoke=dict(seconds=1)),
+                  measurements=dict(compile=dict(resources=dict(peak=dict(tree_rss_bytes=4096)))))
+        self.entry = dict(plan=self.plan, report=self.report, verified=True, digest="sha256:"+"a"*64,
+                          attempts=[dict(id=20,attempt=1,url="url",conclusion="success",
+                                         seconds=dict(queue=10,job=40,total=50))],
+                          pair_cache=dict(sha=self.item["parent"]), pair_spans=[["prepare",1,10],["build",7,21]])
+
+    def test_overlap_and_measurement_boundaries(self):
+        sample = metrics.row(self.item,self.entry)
+        self.assertFalse(sample["errors"])
+        self.assertEqual((sample["cost"],sample["overlap"],sample["misses"]),(20,3,0))
+        self.assertEqual(sample["hits"],20)
+        self.assertEqual(metrics.row(self.item,dict(self.entry,pair_cache=None))["errors"],["unproven-parent"])
+        self.assertIn("unproven-parent", metrics.row(self.item,dict(self.entry,pair_cache=dict(sha="z"*40)))["errors"])
+        self.assertIn("program-reuse", metrics.row(self.item,dict(self.entry,report=dict(
+            self.report,compile_counts={"host":0})))["errors"])
+        fake = dict(self.report,compiler_runs=[dict(driver="other",exit=0)])
+        self.assertIn("executor",metrics.row(self.item,dict(self.entry,report=fake))["errors"])
+        stale = deepcopy(self.entry)
+        stale["report"]["rust_tests"][0]["cases_ms"] = []
+        self.assertIn("test-coverage",metrics.row(self.item,stale)["errors"])
+        self.assertIn("smoke-coverage",metrics.row(self.item,dict(self.entry,report=dict(self.report,suites={})))["errors"])
+        missed = deepcopy(self.entry)
+        missed.update(verified=False)
+        missed["attempts"][0].update(conclusion="cancelled",resource_failure="no-runner")
+        self.assertEqual(metrics.row(self.item,missed)["errors"],["no-runner"])
+        del missed["attempts"][0]["resource_failure"]
+        self.assertEqual(metrics.row(self.item,missed)["errors"],["cancelled"])
+        cold = dict(self.item,mode="cold")
+        dirty = dict(self.report,cache_policy=dict(reason="cold start",dependencies="skipped"),restore={})
+        entry = dict(self.entry,plan=dict(self.plan,reuse="cold"), report=dirty,pair_cache=None)
+        self.assertIn("warm-input",metrics.row(cold,entry)["errors"])
+        dirty["sccache"] = dict(stats=dict(compile_requests=10,cache_hits=dict(counts={})))
+        self.assertFalse(metrics.row(cold,entry)["errors"])
+
+    def test_last_five_compare_the_same_pairs_and_keep_exclusions(self):
+        history = []
+        for n in range(1,8):
+            results = {}
+            for key in ledger.TARGETS:
+                platform,lane = key.split("/")
+                data = dict(metrics.row(self.item,self.entry),platform=platform,lane=lane,origin=[key,n,1],
+                            cost=(100 if lane=="standard" else 70)+n-3)
+                if lane=="mbx" and n==6:
+                    data["environment"] = "other"
+                if lane=="mbx" and n==7:
+                    data["errors"] = ["cancelled"]
+                results[key] = data
+            history.extend(metrics.pairs(str(n),dict(self.item,created=n),results))
+        first = history[0]
+        subset = [r for r in history if r["platform"]==first["platform"]]
+        report = metrics.summarize(subset[:4]+[first])
+        group = report["groups"][first["group"]]
+        self.assertEqual(group["missing"],1)
+        self.assertIsNone(group["reduction"])
+        report = metrics.summarize(history+[first])
+        self.assertEqual(len(report["history"]),43)
+        self.assertEqual(len(report["groups"]),6)
+        self.assertEqual(sum("duplicate" in r["excluded"] for r in report["history"]),1)
+        for group in report["groups"].values():
+            self.assertEqual(group["events"],["1","2","3","4","5"])
+            self.assertEqual(group["medians"],dict(standard=100,mbx=70))
+            self.assertEqual(group["reduction"],0.3)
+        out = StringIO()
+        metrics.render(report,out)
+        for name in ("30.0%", "duplicate", "cancelled", "mismatch-environment"):
+            self.assertIn(name,out.getvalue())
+        samples = deepcopy(subset[:5])
+        for sample in samples:
+            sample["standard"]["cost"] = 0
+        self.assertIsNone(metrics.summarize(samples)["groups"][first["group"]]["reduction"])
+        samples.append(dict(samples[-1],event="9",created=9,
+                            standard=dict(first["standard"],origin=["other",501,1]),
+                            mbx=dict(first["mbx"],origin=["other-mbx",502,1])))
+        self.assertEqual(metrics.summarize(samples)["groups"][first["group"]]["events"],["2","3","4","5","9"])
 
 
 if __name__ == "__main__":

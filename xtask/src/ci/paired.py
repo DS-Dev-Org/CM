@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flow
 import monitor
 import pair_ledger as ledger
+import pair_metrics
 import reservation
 from review import digest, require
 from storage_inventory import CM, POLICY, load, registry, utc
@@ -172,6 +173,9 @@ def run(action, env):
                     return pending(env)
                 time.sleep(90)
         resolved = plans(api, item, item["owner"] or caller)
+        state["manifest"] = json.loads(subprocess.check_output(
+            ["cargo","xtask","ci","source-inputs",item["sha"]]))
+        require(state["manifest"]["sha"] == item["sha"], "强制样本源码清单不符")
         state["results"] = dispatch(item, resolved,
             lambda plans, nonce:update("claim", plans=plans, nonce=nonce),
             lambda plans, nonce, runs:update("bind", plans=plans, nonce=nonce, runs=runs),
@@ -180,7 +184,8 @@ def run(action, env):
     while True:
         for row in state["results"].values():
             if "verified" not in row:
-                monitor.collect(api, row, reservation.ACTOR)
+                monitor.collect(api, row, reservation.ACTOR,
+                                dict(plans=[row["plan"]], manifest=state["manifest"]))
                 require(len(row["attempts"]) == 1 and row["attempts"][0]["attempt"] == 1,
                         "强制样本必须独立且只执行一次")
         persist(state)
@@ -190,10 +195,17 @@ def run(action, env):
             return pending(env)
         time.sleep(60)
     runs = {k:v["attempts"][0]["id"] for k,v in state["results"].items()}
-    status = {k:dict(verified=v["verified"], conclusion=v["attempts"][0].get("conclusion"),
-                     artifact=v.get("artifact_id"), digest=v.get("digest")) for k,v in state["results"].items()}
+    status = {k:dict(pair_metrics.row(item, v), verified=v["verified"]) for k,v in state["results"].items()}
     state["event"] = update("finish", runs=runs, results=status)
     persist(state)
+    saved = reservation.latest(api).get("pairs", {}).get("events", {})
+    require(saved.get(key) == state["event"], "对照回执尚未核实，禁止推算历史")
+    history = [sample for event_id, source in saved.items() if source["phase"] == "completed"
+               for sample in pair_metrics.pairs(event_id, source, source["results"])]
+    report = pair_metrics.summarize(history)
+    RESULT.with_name("ci-pair-comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+        pair_metrics.render(report, out)
     require(all(r["verified"] for r in status.values()), "对照有缺项或失败，禁止自动重跑")
 
 

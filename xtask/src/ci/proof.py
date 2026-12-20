@@ -236,9 +236,11 @@ def verify_results(api, plan, run, actor, jobs, batch):
     validate_report(plan, run, report)
     if plan["schema"] == 3:
         return checked_split(api,plan,run,jobs,batch,report,rows,item,datetime.now(timezone.utc))
-    if plan["purpose"] == "pr":
+    if plan["purpose"] in ("pr", "compare"):
         require(batch and batch.get("manifest") and plan in batch["plans"], "缺少受信任源码清单")
         witness.verify(plan, run, jobs, report, batch["manifest"])
+        if plan["purpose"] == "compare":
+            report = with_container_audit(api, plan, jobs[0], report)
     now = datetime.now(timezone.utc)
     check_upload(report, rows, run, now)
     if plan["platform"].startswith("linux-") and "smoke" in plan["stages"]:

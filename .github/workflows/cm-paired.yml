@@ -85,6 +85,8 @@ jobs:
         if: always() && hashFiles('target/ci-paired.json') != ''
         with:
           name: cm-paired-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/ci-paired.json
+          path: |
+            target/ci-paired.json
+            target/ci-pair-comparison.json
           retention-days: 90
           if-no-files-found: error
