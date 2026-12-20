@@ -155,7 +155,8 @@ def windows_arm64_queue():
         assert len(record["attempts"]) == 1 and "verified" not in record
     for now in (0,30,82,210,261):
         poll(pending, entry, now)
-    reject(lambda:poll(pending,deepcopy(entry),1800))
+    poll(pending, deepcopy(entry), 2699)
+    reject(lambda:poll(pending,deepcopy(entry),2700))
     title = f"CM test windows-arm64 50630815104-1 {sha} PR56 accept {key} 1"
     for bad in (dict(run_attempt=2),dict(id=rid+1),dict(status="completed"),dict(actor=dict(id=1)),
                 dict(display_title=title.replace("PR56","PR55")),dict(display_title=title[:-1]+"2")):

@@ -252,6 +252,15 @@ class Delivery(unittest.TestCase):
                 push.observed(deepcopy(current), dict(run, **delta))
         for _ in range(5):
             self.assertFalse(push.observed(current, run))
+        start = current["title_first_seen"]
+        placeholder = dict(run, display_title=f"CM {plan['platform']} sccache")
+        for elapsed in (2008, 2011, 2699):
+            with patch.object(push.time, "time", return_value=start + elapsed):
+                self.assertFalse(push.observed(deepcopy(current), placeholder))
+                with self.assertRaisesRegex(ValueError, "标题"):
+                    push.observed(deepcopy(current), dict(placeholder, status="completed"))
+        with patch.object(push.time, "time", return_value=start + 2700), self.assertRaisesRegex(ValueError, "标题"):
+            push.observed(deepcopy(current), placeholder)
         with self.assertRaisesRegex(ValueError,"标题"):
             push.observed(deepcopy(current),dict(run,display_title="CM test unrelated"))
         self.assertFalse(push.observed(current, dict(run, status="in_progress")))

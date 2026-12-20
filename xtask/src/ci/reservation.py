@@ -19,7 +19,7 @@ from contract import contract
 import compatibility
 import queries
 from proof import decode, exact
-from review import digest, require
+from review import RUN_QUEUE_TIMEOUT_SECONDS, digest, require
 
 ACTOR = 367684286
 PATH = ".github/workflows/cm-coordinate.yml"
@@ -475,7 +475,7 @@ def exchange(api, caller, action, **fields):
         rid = ids[0]
     # 生产和正式构建并发时，排队可能长于协调作业本身。始终等待同一编号。
     # 50674873740 排队 1941 秒才启动。排队和实际执行分开计时。
-    deadline = time.monotonic() + 45 * 60
+    deadline = time.monotonic() + RUN_QUEUE_TIMEOUT_SECONDS
     started = False
     while time.monotonic() < deadline:
         run = api(f"{BASE}/runs/{rid}")

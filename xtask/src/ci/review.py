@@ -5,6 +5,8 @@ import re
 
 import readiness
 
+RUN_QUEUE_TIMEOUT_SECONDS = 45 * 60
+
 
 def require(value, message):
     if not value:
@@ -35,7 +37,7 @@ def awaiting_title(plan, attempt, run, now):
             or run.get("display_title") not in titles or attempt.get("title_confirmed")):
         return False
     started = attempt.setdefault("title_first_seen",now)
-    if not 0 <= now - started < 30*60:
+    if not 0 <= now - started < RUN_QUEUE_TIMEOUT_SECONDS:
         return False
     if run["status"] == "queued":
         return not attempt.get("title_running_checks")
