@@ -285,7 +285,10 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
     let delivery = if production {
         use sha2::{Digest, Sha256};
         let mut fixed = policy.clone();
-        fixed["recipe"] = json!(format!("{:x}", Sha256::digest(include_bytes!("delivery.py"))));
+        fixed["recipe"] = json!(format!(
+            "{:x}",
+            Sha256::digest(include_bytes!("delivery.py"))
+        ));
         let (prelude, _) = check
             .split_once("          if __name__ == \"__main__\":")
             .ok_or("校验入口缺失")?;
@@ -803,7 +806,10 @@ mod tests {
                     assert_eq!(timeout(jobs), expected);
                     let (_, delivery) = jobs.split_once("\n  delivery:\n").unwrap();
                     assert_eq!(timeout(delivery), "20");
-                    assert_eq!(delivery.contains("path: release/cm-"), kind == Kind::Standard);
+                    assert_eq!(
+                        delivery.contains("path: release/cm-"),
+                        kind == Kind::Standard
+                    );
                     assert!(delivery.contains("name: cache-report"));
                     assert!(!delivery.contains("@OFFICIAL_PACKAGE@"));
                 }
