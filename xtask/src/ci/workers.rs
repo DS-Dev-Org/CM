@@ -518,6 +518,40 @@ fn dispatch_body(reference: &str, plan: &Value) -> Result<Value> {
     }))
 }
 
+fn warmup_dispatch(
+    schedule: &Value,
+    platform: &Platform,
+    kind: Kind,
+    grant: &Value,
+    plan: &mut Value,
+) -> Result<bool> {
+    let choice = &schedule["decisions"][platform.name];
+    if choice["repo"] != mapping::repository_id(platform, kind)?
+        || plan["trigger"] != "warmup"
+        || plan["stages"] != json!(["setup", "compile"])
+    {
+        return Err("保活记录物理库或阶段不符".into());
+    }
+    match choice["action"].as_str() {
+        Some("skip") => Ok(false),
+        Some("keep") => {
+            plan["cache"]["write"] = json!(false);
+            Ok(true)
+        }
+        Some("compile") if grant.is_null() => Ok(false),
+        Some("compile")
+            if grant["caller"] == schedule["caller"]
+                && grant["repo"] == choice["repo"]
+                && grant["plan"] == choice["plan"]
+                && grant["ceiling"].as_u64().is_some_and(|n| n > 0)
+                && plan["cache"]["write"] == true =>
+        {
+            Ok(true)
+        }
+        _ => Err("预热选择与存储预留不符".into()),
+    }
+}
+
 pub(super) fn dispatch(
     root: &Path,
     kind: Kind,
@@ -595,18 +629,8 @@ pub(super) fn dispatch(
             continue;
         }
         let grant = &grants[platform.name];
-        if !warmup.is_null() {
-            let choice = &warmup["decisions"][platform.name];
-            if choice["repo"] != mapping::repository_id(platform, kind)? {
-                return Err("保活记录物理库不符".into());
-            }
-            match choice["action"].as_str() {
-                Some("skip") => continue,
-                Some("keep") => plan["cache"]["write"] = json!(false),
-                Some("compile") if grant.is_null() => continue,
-                Some("compile") if grant["caller"] == warmup["caller"] => {}
-                _ => return Err("预热选择与存储预留不符".into()),
-            }
+        if !warmup.is_null() && !warmup_dispatch(&warmup, platform, kind, grant, &mut plan)? {
+            continue;
         }
         if plan["cache"]["write"] == true
             && grant["caller"]["sha"] == dispatch.sha
@@ -782,6 +806,37 @@ pub(super) fn report(root: &Path) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warmup_dispatch_requires_a_matching_reservation_only_for_compile() {
+        for platform in PLATFORMS {
+            for kind in [Kind::Standard, Kind::Mbx] {
+                let repo = mapping::repository_id(platform, kind).unwrap();
+                let grant = json!({"repo": repo, "caller": {"run_id": 1}, "plan": "a", "ceiling": 1});
+                let mut schedule = json!({"caller": grant["caller"], "decisions": {}});
+                schedule["decisions"][platform.name] =
+                    json!({"repo": repo, "plan": "a", "action": "skip"});
+                let mut plan = json!({
+                    "trigger": "warmup", "stages": ["setup", "compile"], "cache": {"write": true}
+                });
+                let select = |s: &Value, g: &Value, p: &mut Value| -> Result<bool> {
+                    warmup_dispatch(s, platform, kind, g, p)
+                };
+                assert!(!select(&schedule, &grant, &mut plan).unwrap());
+                schedule["decisions"][platform.name]["action"] = json!("compile");
+                assert!(!select(&schedule, &Value::Null, &mut plan).unwrap());
+                assert!(select(&schedule, &grant, &mut plan).unwrap());
+                let mut other = grant.clone();
+                other["repo"] = json!(0);
+                assert!(select(&schedule, &other, &mut plan).is_err());
+                schedule["decisions"][platform.name]["action"] = json!("keep");
+                assert!(select(&schedule, &Value::Null, &mut plan).unwrap());
+                assert_eq!(plan["cache"]["write"], false);
+                plan["stages"] = json!(["setup", "compile", "test"]);
+                assert!(select(&schedule, &grant, &mut plan).is_err());
+            }
+        }
+    }
 
     #[test]
     fn preflight_rereads_the_same_get_only_on_transient_status() {

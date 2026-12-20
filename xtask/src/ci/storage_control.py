@@ -120,7 +120,8 @@ def apply(state, policy, msg):
                   and row["bytes"] == sum(o["bytes"] for o in row["objects"])
                   and len({o["id"] for o in row["objects"]}) == row["count"] == row["reported"],
                   "预留请求与盘点不符")
-            if "warmup" in item:
+            if plan.get("trigger") == "warmup":
+                check("warmup" in item, "预热预留缺少已核验的保活选择")
                 from datetime import datetime, timezone
                 import warmup
                 decision = warmup.assess(policy, row, plan, datetime.now(timezone.utc),

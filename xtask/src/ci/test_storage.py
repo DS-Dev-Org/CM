@@ -556,7 +556,14 @@ class Fence(unittest.TestCase):
         return self.db["storage"][str(LINUX)]
 
     def claim(self, rid):
-        return self.act("reserve", rid, dict(ledger=ledger(self.data), plan=self.plan))
+        choice = dict(action="compile",upper=inv.BUDGET,parts=["deps"])
+        with patch.object(warmup,"assess",return_value=choice):
+            return self.act("reserve", rid, dict(ledger=ledger(self.data), plan=self.plan,warmup=choice))
+
+    def test_missing_decision_cannot_reserve_space(self):
+        with self.assertRaisesRegex(ValueError,"保活选择"):
+            self.act("reserve",40,dict(ledger=ledger(self.data),plan=self.plan))
+        self.assertFalse(self.db.get("storage"))
 
     def test_compilers_continue_reading_under_exclusive_reservation(self):
         import storage_refs
