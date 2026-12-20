@@ -41,11 +41,11 @@ def artifact(rows, run, kind, now):
     return item
 
 
-def decode(data, item, name):
+def decode(data, item, name, *, limit=8 << 20):
     require(len(data) == item["size_in_bytes"] and
             "sha256:" + hashlib.sha256(data).hexdigest() == item["digest"], "工件传输摘要")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        require(archive.namelist() == [name] and archive.getinfo(name).file_size <= 8 << 20, "工件清单")
+        require(archive.namelist() == [name] and archive.getinfo(name).file_size <= limit, "工件清单")
         return json.loads(archive.read(name), object_pairs_hook=exact)
 
 

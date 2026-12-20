@@ -24,6 +24,7 @@ from review import digest, require
 ACTOR = 367684286
 PATH = ".github/workflows/cm-coordinate.yml"
 BASE = f"repos/{CM}/actions"
+SNAPSHOT_LIMIT = 32 << 20
 
 
 def read(path, *, binary=False):
@@ -44,6 +45,12 @@ def trusted(run):
     )
 
 
+def snapshot_bytes(snapshot):
+    data = json.dumps(snapshot, separators=(",", ":")).encode()
+    require(len(data) <= SNAPSHOT_LIMIT, "协调快照超过读取上限，停止发布")
+    return data
+
+
 def receipt(api, run, item):
     require(
         trusted(run)
@@ -53,7 +60,8 @@ def receipt(api, run, item):
         and item["workflow_run"]["head_sha"] == run["head_sha"],
         "非协调作业的记录",
     )
-    row = decode(api(f"{BASE}/artifacts/{item['id']}/zip", binary=True), item, "reservation.json")
+    row = decode(api(f"{BASE}/artifacts/{item['id']}/zip", binary=True), item, "reservation.json",
+                 limit=SNAPSHOT_LIMIT)
     require(
         row["run"] == run["id"]
         and run["display_title"] == "CM reserve " + row["ticket"]
@@ -522,4 +530,4 @@ if __name__ == "__main__":
     )
     path = Path("target/reservation.json")
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps(snapshot, separators=(",", ":")), encoding="utf-8")
+    path.write_bytes(snapshot_bytes(snapshot))

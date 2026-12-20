@@ -1124,6 +1124,43 @@ class Flow(unittest.TestCase):
         self.assertEqual(reads,[10,11,12,9,10,11,12])
         self.assertEqual(len(self.jobs),12)
 
+    def test_trusted_snapshot_read_and_write_share_a_bound(self):
+        repo = dict(full_name=CM)
+        run = dict(id=50651660930, repository=repo, head_repository=repo, head_branch="main",
+                   event="workflow_dispatch", actor=dict(id=reservation.ACTOR), path=reservation.PATH,
+                   run_attempt=1, head_sha="a"*40, display_title="CM reserve " + "b"*64)
+        state = dict(empty(), revision=1968, audit=[""])
+        snapshot = dict(format=2, run=run["id"], sha=run["head_sha"], ticket="b"*64,
+                        state=state, digest=digest(state))
+        # 17375879653 的解压字节数。用等长样本保留原始账本和审计记录。
+        state["audit"][0] = "x" * (8_445_859 - len(reservation.snapshot_bytes(snapshot)))
+        snapshot["digest"] = digest(state)
+        raw = reservation.snapshot_bytes(snapshot)
+        self.assertEqual(len(raw),8_445_859)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf,"w",compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("reservation.json",raw)
+        data = buf.getvalue()
+        item = dict(name="cm-coordination", id=17375879653, workflow_run=dict(id=run["id"],head_sha=run["head_sha"]),
+                    expired=False, size_in_bytes=len(data), digest="sha256:"+hashlib.sha256(data).hexdigest())
+        def read(path, binary):
+            self.assertTrue(binary)
+            self.assertEqual(path,reservation.BASE+"/artifacts/17375879653/zip")
+            return data
+        self.assertEqual(reservation.SNAPSHOT_LIMIT,32 << 20)
+        self.assertEqual(reservation.receipt(read,run,item),snapshot)
+        with self.assertRaisesRegex(ValueError,"工件清单"):
+            reservation.decode(data,item,"reservation.json")
+        with self.assertRaisesRegex(ValueError,"非协调"):
+            reservation.receipt(read,dict(run,head_branch="ci-test"),item)
+        with self.assertRaisesRegex(ValueError,"传输摘要"):
+            reservation.receipt(read,run,dict(item,digest="sha256:"+"0"*64))
+        with patch.object(reservation,"SNAPSHOT_LIMIT",len(raw)-1):
+            with self.assertRaisesRegex(ValueError,"工件清单"):
+                reservation.receipt(read,run,item)
+            with self.assertRaisesRegex(ValueError,"停止发布"):
+                reservation.snapshot_bytes(snapshot)
+
     def test_latest_uses_write_time_across_pages_and_isolates_forked_history(self):
         base = self.now
         rows = [
