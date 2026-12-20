@@ -83,7 +83,7 @@ pub use plan::lock as mod_lock;
 pub(crate) use store::{mod_install, profile};
 use trust as provenance;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LoadError {
     pub rule: LoadRule,
     pub file: Option<Box<str>>,
