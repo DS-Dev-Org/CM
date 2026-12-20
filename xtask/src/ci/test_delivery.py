@@ -250,7 +250,10 @@ class Delivery(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 push.observed(deepcopy(current), dict(run, **delta))
-        self.assertFalse(push.observed(current, run))
+        for _ in range(5):
+            self.assertFalse(push.observed(current, run))
+        with self.assertRaisesRegex(ValueError,"标题"):
+            push.observed(deepcopy(current),dict(run,display_title="CM test unrelated"))
         self.assertFalse(push.observed(current, dict(run, status="in_progress")))
         with self.assertRaisesRegex(ValueError, "标题"):
             push.observed(deepcopy(current), run)

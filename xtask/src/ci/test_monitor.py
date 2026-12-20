@@ -132,6 +132,43 @@ def failed_quick():
     assert decision(docs,candidate,dict(quick,conclusion="failure"),[]) == "failure"
 
 
+def windows_arm64_queue():
+    # 50632926406 的派发身份和最终标题。临时标题、等待区间与错配均为受控输入。
+    rid = 50632926406
+    sha = "b12eb2029d65d5519ee8de7ff3c461153f2fda8f"
+    key = "f1a68e2550d7b31e08ffa5ab559bb57905a21f546c0fa14b25740cb982c9ddf1"
+    name = CM + "-build-windows-arm64"
+    target = dict(worker,repository=name,sha="951d72b96d0bca4e24dbdd2a96109db536adb8aa")
+    actual = dict(plan,schema=3,platform="windows-arm64",worker=target,
+                  dispatch=dict(control,run_id=50630815104),source=dict(source,pr=56,sha=sha),
+                  role="accept",request=key,generation=1)
+    pending = run(rid,50630815104,actor=dict(id=367684286),status="queued",head_sha=target["sha"],
+                  repository=dict(full_name=name),head_repository=dict(full_name=name),
+                  display_title="CM test windows-arm64 standard")
+    entry = dict(plan=actual,attempts=[dict(id=rid,attempt=1)])
+    def poll(row, record, now):
+        def read(path):
+            assert path == f"repos/{name}/actions/runs/{rid}"
+            return row
+        with patch("monitor.time.time",return_value=now):
+            collect(read,record,367684286)
+        assert len(record["attempts"]) == 1 and "verified" not in record
+    for now in (0,30,82,210,261):
+        poll(pending, entry, now)
+    reject(lambda:poll(pending,deepcopy(entry),1800))
+    title = f"CM test windows-arm64 50630815104-1 {sha} PR56 accept {key} 1"
+    for bad in (dict(run_attempt=2),dict(id=rid+1),dict(status="completed"),dict(actor=dict(id=1)),
+                dict(display_title=title.replace("PR56","PR55")),dict(display_title=title[:-1]+"2")):
+        reject(lambda:poll(dict(pending,**bad),deepcopy(entry),262))
+    running = dict(pending,status="in_progress")
+    poll(running,entry,263)
+    poll(running,entry,301)
+    reject(lambda:poll(running,deepcopy(entry),330))
+    poll(dict(running,display_title=title),entry,330)
+    assert entry["attempts"][0]["title_confirmed"]
+    reject(lambda:poll(pending,entry,331))
+
+
 def retry():
     from review import resource_failure
     for text, expected in [
@@ -362,6 +399,7 @@ def shared_cost():
 shared_cost()
 simulate()
 failed_quick()
+windows_arm64_queue()
 retry()
 native_jobs()
 evidence()
