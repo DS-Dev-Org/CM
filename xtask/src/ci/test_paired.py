@@ -198,6 +198,42 @@ class Metrics(unittest.TestCase):
         dirty["sccache"] = dict(stats=dict(compile_requests=10,cache_hits=dict(counts={})))
         self.assertFalse(metrics.row(cold,entry)["errors"])
 
+    def test_cold_mbx_uses_local_tool_without_cache_restore(self):
+        # 50637714300 的原始步骤、作业和工具输出。保留零命中，禁止用成功状态推断缓存读取。
+        name = "DS-Dev-Org/CM-build-linux-x64-mbx"
+        job = dict(id=156250635726,run_id=50637714300,run_attempt=1,name="verify",steps=[
+            dict(name="Run actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7",conclusion="skipped"),
+            dict(name="Run jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6",conclusion="success")])
+        log = (b"2026-12-20T14:32:29.5682145Z   backend: local\r\n"
+               b"2026-12-20T14:32:29.5683393Z   save-on-workflow-dispatch: false\r\n")
+        plan = dict(self.plan,reuse="cold",pipeline="mbx",worker=dict(repository=name),mbx=dict(version="2.1.0"))
+        def read(data):
+            def get(path,binary=False):
+                self.assertTrue(binary)
+                self.assertEqual(path,f"repos/{name}/actions/jobs/156250635726/logs")
+                return data
+            return metrics.local_mbx(get,plan,job)
+        local = read(log)
+        self.assertEqual(local["job"],job["id"])
+        for bad in (log+log, log.replace(b"local",b"github"), log.replace(b"false",b"true"),
+                    log+b"2026-12-20T14:32:30Z Cache restored successfully\n"):
+            self.assertIsNone(read(bad))
+        job["steps"][0]["conclusion"] = "success"
+        self.assertIsNone(read(log))
+        report = dict(self.report,compiler_runs=[dict(driver="mbx",exit=0)],restore={},
+            cache_policy=dict(reason="cold start",dependencies="skipped",compiler="success"),
+            mbx=dict(version="2.1.0",cache_key="",cache_hit=None,cache_save_eligible=None,cache_save_reason="",
+                     compilations=dict(hits=0,misses=8,bypasses=238)))
+        attempt = dict(self.entry["attempts"][0],id=job["run_id"])
+        entry = dict(self.entry,attempts=[attempt],plan=plan,report=report,pair_cache=None,local_mbx=local)
+        cold = dict(self.item,mode="cold")
+        self.assertFalse(metrics.row(cold,entry)["errors"])
+        for invalid in (None,dict(local,run=1),dict(local,attempt=2),dict(local,repository="other")):
+            self.assertIn("warm-input",metrics.row(cold,dict(entry,local_mbx=invalid))["errors"])
+        for key, value in (("cache_hit",True),("cache_key","old"),("cache_save_eligible",True)):
+            changed = dict(report,mbx={**report["mbx"],key:value})
+            self.assertIn("warm-input",metrics.row(cold,dict(entry,report=changed))["errors"])
+
     def test_last_five_compare_the_same_pairs_and_keep_exclusions(self):
         history = []
         for n in range(1,8):

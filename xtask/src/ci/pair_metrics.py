@@ -61,6 +61,37 @@ def cache_origin(api, plan, report, job, actor):
                 runner=job["id"], repository=repo)
 
 
+def local_mbx(api, plan, job):
+    """冷测仍要启动 mbx。只凭步骤成功不能证明本地后端和零恢复。"""
+    if plan["pipeline"] != "mbx" or plan["reuse"] != "cold":
+        return None
+    restore = [s["conclusion"] for s in job["steps"] if s["name"].startswith("Run actions/cache/restore@")]
+    tools = [s["conclusion"] for s in job["steps"] if s["name"].startswith("Run jdx/mr-boxington-action@")]
+    if job["name"] != "verify" or restore != ["skipped"] or tools != ["success"]:
+        return None
+    repo = plan["worker"]["repository"]
+    log = api(f"repos/{repo}/actions/jobs/{job['id']}/logs", binary=True)
+    def values(field):
+        return re.findall(rb"(?m)^\S+   " + field + rb": ([^\r\n]+)\r?$", log)
+    if (values(b"backend") != [b"local"] or values(b"save-on-workflow-dispatch") != [b"false"]
+            or re.search(rb"(?m)^\S+ (?:Cache restored successfully|Restored mbx cache from )", log)):
+        return None
+    return dict(backend="local", repository=repo, job=job["id"], run=job["run_id"], attempt=job["run_attempt"])
+
+
+def cold_compiler(plan, report, entry, attempt):
+    outcome = report["cache_policy"].get("compiler")
+    if plan["pipeline"] == "standard":
+        return outcome == "skipped"
+    local = entry.get("local_mbx")
+    tool = report["mbx"]
+    return (outcome == "success" and bool(local) and local["backend"] == "local"
+            and local["repository"] == plan["worker"]["repository"]
+            and local["run"] == attempt["id"] and local["attempt"] == attempt["attempt"]
+            and tool.get("cache_key") == "" and tool.get("cache_hit",True) is None
+            and tool.get("cache_save_eligible",True) is None and tool.get("cache_save_reason") == "")
+
+
 def row(item, entry):
     plan = entry["plan"]
     attempt, = entry["attempts"]
@@ -105,7 +136,7 @@ def row(item, entry):
     if item["mode"] == "rebuild" and (not cache or cache["sha"] != item["parent"]):
         errors.append("unproven-parent")
     if item["mode"] == "cold" and (cache or hits or report["cache_policy"]["reason"] != "cold start"
-            or report["cache_policy"]["dependencies"] != "skipped" or report["cache_policy"].get("compiler") != "skipped"
+            or report["cache_policy"]["dependencies"] != "skipped" or not cold_compiler(plan,report,entry,attempt)
             or any(v.get("status") in ("exact","prefix") for v in report["restore"].values())
             or report.get("mbx",{}).get("cache_hit")):
         errors.append("warm-input")
@@ -143,7 +174,7 @@ def row(item, entry):
                 hits=hits, misses=misses, bypasses=bypasses, requests=len(invocations),
                 tests=len(cases), suites=sorted(suites), queue=timings["queue"], runner=timings["job"],
                 total=timings["total"], transfers=entry.get("performance",{}).get("transfers",{}),
-                staging=report.get("transfers",{}),
+                staging=report.get("transfers",{}), local_mbx=entry.get("local_mbx"),
                 test_seconds=sum(report["steps"][k]["seconds"] for k in ("test","smoke")),
                 package_seconds=report["steps"].get("package",{}).get("seconds"),
                 peak_bytes=report["measurements"]["compile"]["resources"].get("peak",{}).get("tree_rss_bytes"))
