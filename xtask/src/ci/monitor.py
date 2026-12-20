@@ -514,6 +514,16 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
     return state
 
 
+def current_experiment(batch):
+    number = batch["candidate"]["source"]["pr"]
+    if number is None:
+        return True
+    require(all(plan["pipeline"] == "mbx" and plan["purpose"] == "pr" for plan in batch["plans"]),
+            "追加验收不能进入标准检查")
+    actual = subprocess.check_output([os.environ["CM_COORDINATOR_XTASK"], "ci", "preflight", str(number)])
+    return json.loads(actual) == batch["candidate"]
+
+
 def manual(data):
     batch=data["batch"]
     actor=data["actor"]
@@ -527,10 +537,18 @@ def manual(data):
     work=state["flow"]
     try:
         while True:
+            if not current_experiment(batch):
+                state.update(decision="stale", results=work["results"])
+                persist(state)
+                raise ValueError("追加实验已过时，保留原批次")
             ready=flow.advance(api,batch,work,actor,enqueue,collect)
             state["results"]=work["results"]
             persist(state)
             if ready:
+                if not current_experiment(batch):
+                    state.update(decision="stale")
+                    persist(state)
+                    raise ValueError("实验完成时 PR 基线或批准已变更")
                 break
             if time.monotonic()>=deadline:
                 with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as output:

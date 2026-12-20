@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: CM 分支、完整标签引用或 SHA
+        description: CM 分支、完整标签引用、SHA 或同仓维护者的 refs/pull/编号/merge（仅 mbx）
         type: string
         required: true
       platforms:
@@ -27,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 cache-mode: read
 
 jobs:
@@ -73,6 +74,7 @@ jobs:
           repositories: CM,${{ needs.resolve.outputs.repositories }}
           permission-actions: write
           permission-contents: read
+          permission-pull-requests: ${{ startsWith(inputs.source, 'refs/pull/') && 'read' || '' }}
       - name: 核对已锁定的手动验收批次
         id: manual1
         env:
@@ -90,6 +92,7 @@ jobs:
           repositories: CM,${{ needs.resolve.outputs.repositories }}
           permission-actions: write
           permission-contents: read
+          permission-pull-requests: ${{ startsWith(inputs.source, 'refs/pull/') && 'read' || '' }}
       - name: 核对已锁定的手动验收批次
         id: manual2
         if: steps.manual1.outputs.pending == 'true'
@@ -108,6 +111,7 @@ jobs:
           repositories: CM,${{ needs.resolve.outputs.repositories }}
           permission-actions: write
           permission-contents: read
+          permission-pull-requests: ${{ startsWith(inputs.source, 'refs/pull/') && 'read' || '' }}
       - name: 核对已锁定的手动验收批次
         id: manual3
         if: steps.manual2.outputs.pending == 'true'
@@ -126,6 +130,7 @@ jobs:
           repositories: CM,${{ needs.resolve.outputs.repositories }}
           permission-actions: write
           permission-contents: read
+          permission-pull-requests: ${{ startsWith(inputs.source, 'refs/pull/') && 'read' || '' }}
       - name: 核对已锁定的手动验收批次
         id: manual4
         if: steps.manual3.outputs.pending == 'true'

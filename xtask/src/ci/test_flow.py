@@ -76,6 +76,17 @@ def batch(number):
 
 
 class Flow(unittest.TestCase):
+    def test_optional_pr_requires_the_original_merge_and_cannot_replace_standard(self):
+        item = self.mbx(batch(1))
+        candidate = item["candidate"]
+        moved = dict(candidate, source=dict(candidate["source"], base_sha="3"*40))
+        with patch.dict(monitor.os.environ, CM_COORDINATOR_XTASK="trusted"), \
+             patch.object(monitor.subprocess, "check_output", side_effect=[json.dumps(candidate),json.dumps(moved)]):
+            self.assertTrue(monitor.current_experiment(item))
+            self.assertFalse(monitor.current_experiment(item))
+            with self.assertRaisesRegex(ValueError, "标准检查"):
+                monitor.current_experiment(batch(1))
+
     def test_independent_receipts_do_not_change_when_experiment_arrives(self):
         env = dict(GITHUB_REPOSITORY=CM, GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push",
                    GITHUB_WORKFLOW_SHA="a"*40, GITHUB_SHA="a"*40, GITHUB_RUN_ID="21", GITHUB_RUN_ATTEMPT="1")
