@@ -1,0 +1,33 @@
+name: 跟进独立配对运行
+description: 仅对已锁定的输入使用授权构建库
+inputs:
+  client-id:
+    required: true
+    description: 调度 App ID
+  private-key:
+    required: true
+    description: 调度 App 私钥
+  repositories:
+    required: true
+    description: 从可信配置读取的构建库
+outputs:
+  pending:
+    description: 是否还有已登记的任务需要跟进
+    value: ${{ steps.wait.outputs.pending }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+      id: controller
+      with:
+        client-id: ${{ inputs.client-id }}
+        private-key: ${{ inputs.private-key }}
+        owner: ${{ github.repository_owner }}
+        repositories: CM,${{ inputs.repositories }}
+        permission-actions: write
+        permission-contents: read
+    - id: wait
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.controller.outputs.token }}
+      run: python3 -I -B xtask/src/ci/paired.py measure

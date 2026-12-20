@@ -12,6 +12,27 @@ permissions:
   contents: read
 
 jobs:
+  count:
+    if: github.repository == 'DS-Dev-Org/CM' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        id: controller
+        with:
+          client-id: ${{ vars.CM_BUILD_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
+          repositories: CM
+          permission-actions: write
+          permission-contents: read
+      - name: 登记一次真实 main 推送
+        env:
+          GH_TOKEN: ${{ steps.controller.outputs.token }}
+        run: python3 -I -B xtask/src/ci/paired.py count
+
   build:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/cm-dispatch.yml

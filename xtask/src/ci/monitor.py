@@ -218,7 +218,9 @@ def collect(api, entry, actor, batch=None):
                     zipfile.BadZipFile, subprocess.SubprocessError):
                 # 本平台仍失败，不得据此补编、重试或取消其他平台。
                 entry["error"] = "失败报告或来源核验失败"
-        if plan.get("schema")!=3 and run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
+        if (plan.get("schema") != 3 and plan["pipeline"] == "standard"
+                and plan["purpose"] not in ("compare", "mbx-upgrade")
+                and run["run_attempt"] == 1 and retry_allowed(entry["attempts"])):
             entry["attempts"].append(enqueue(api, plan))
             return
         entry["verified"] = False

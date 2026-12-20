@@ -120,6 +120,10 @@ def latest(api):
 
 def operation(db, msg, now):
     command = msg["action"]
+    if command.startswith("pair-"):
+        import pair_ledger
+        pair_ledger.commit(db.data, msg, now)
+        return
     if command in ("storage-reserve", "storage-settle"):
         import storage_control
         storage_control.apply(db.data, storage_control.load(storage_control.POLICY), msg)
@@ -495,10 +499,16 @@ if __name__ == "__main__":
             ".github/workflows/cm-acceptance.yml",
             ".github/workflows/cm-cleanup.yml",
             ".github/workflows/cm-build.yml",
+            ".github/workflows/cm-paired.yml",
             ".github/workflows/cm-test.yml",
         ),
         "不接受候选作业的协调请求",
     )
+    if msg["action"].startswith("pair-"):
+        import pair_ledger
+        pair_ledger.authorize(controller, msg)
+    else:
+        require(controller["path"] != ".github/workflows/cm-paired.yml", "对照作业不能写日常记录")
     if msg["action"].startswith("storage-"):
         require(controller["path"] == ".github/workflows/cm-build.yml"
                 and controller["event"] in ("push", "workflow_dispatch", "schedule")
