@@ -121,7 +121,7 @@ impl LoadError {
 
     pub fn input(code: &str, owner: &str, message: &str) -> Self {
         let mut error = Self::new("preflight", false, message);
-        error.code = code.into();
+        error.code = code.to_owned();
         error.rule = LoadRule::from_code(code);
         error.field = Some(
             message
