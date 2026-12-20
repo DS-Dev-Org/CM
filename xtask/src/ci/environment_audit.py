@@ -54,6 +54,31 @@ def measurements(work):
     return actual, list(runs.values()), stats
 
 
+def reuse_counts(work, actual):
+    """只统计本批最终验明、且原始生产不在本批的单元。时间没有同条件基线时留空。"""
+    rows = []
+    for job in work["results"]:
+        if not job.get("verified"):
+            continue
+        plan = job["plan"]
+        def outside(records):
+            origins = {}
+            for name, record in records.items():
+                src = record["origin"]
+                if (src["repository"], src["run"], src["attempt"]) not in actual:
+                    origins[name] = {k:src.get(k) for k in ("repository","run","attempt","id","digest")}
+            return origins
+        programs = job.get("programs", {})
+        reused = outside(programs)
+        hits = outside(job.get("choice", {}).get("hits", {}))
+        rows.append(dict(platform=plan["platform"], pipeline=plan["pipeline"], programs=reused, tests=hits,
+                         host_avoided=int("host" in reused), executions_avoided=len(hits),
+                         reuse_rate=len(reused)/len(programs) if programs else None,
+                         compiler_cache="not-applicable" if programs and len(reused)==len(programs) else "see-production",
+                         estimated_seconds=None, estimate_reason="no-matched-baseline"))
+    return rows
+
+
 def document(work):
     actual, runs, stats = measurements(work)
     rows = []
@@ -107,7 +132,7 @@ def document(work):
     observations = [r for r in rows if "comparison" in r]
     if basis["enabled"]:
         gate(observations)
-    data = dict(version=1, policy=basis, totals=dict(stats), runs=runs, decisions=rows,
+    data = dict(version=1, policy=basis, totals=dict(stats), runs=runs, decisions=rows, reuse=reuse_counts(work,actual),
                 unexplained=[r["name"] for r in observations if r["comparison"]["unexplained"]],
                 fallback=work["fallback"], revoked=work.get("revoked", []))
     return dict(data, digest=digest(data))
@@ -119,6 +144,9 @@ def emit(work, out):
         return
     require(data["digest"] == digest({k: v for k, v in data.items() if k != "digest"}), "环境摘要不一致")
     print("### CI 环境核验", file=out)
+    for row in data.get("reuse", []):
+        print(f"* {row['platform']} · {row['pipeline']} · 避免 Host 构建 {row['host_avoided']} 次，"
+              f"执行 {row['executions_avoided']} 次。编译缓存 {row['compiler_cache']}，缺同条件基线，节省秒数未知。",file=out)
     print("编译 compiled · 实跑 starts · 继承 inherited · 整批回退 whole", file=out)
     print("<pre>", file=out)
     for key in ("policy", "totals", "runs", "decisions", "fallback", "revoked", "unexplained", "digest"):

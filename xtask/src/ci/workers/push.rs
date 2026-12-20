@@ -19,7 +19,10 @@ const OUTPUT: &str = "target/ci-main-results.json";
 
 fn ordinary(s: &Dispatch, kind: Kind, whole: bool, event: &str, reference: &str) -> bool {
     whole
-        && kind == Kind::Standard
+        && matches!(
+            (kind, s.pipeline.as_str()),
+            (Kind::Standard, "sccache") | (Kind::Mbx, "mbx")
+        )
         && s.trigger == "push"
         && s.reference == "main"
         && event == "push"
@@ -71,7 +74,7 @@ pub(super) fn prepare(
         .iter()
         .map(|(p, _)| p.name.to_owned())
         .collect::<Vec<_>>();
-    let heads = manage::production_heads(root, &names)?;
+    let heads = manage::production_heads(root, kind, &names)?;
     let mut tasks = vec![];
     let mut templates = json!({});
     for (name, worker_sha) in names.iter().zip(heads) {
@@ -171,6 +174,10 @@ mod tests {
         let main = "refs/heads/main";
         assert!(ordinary(&s, Kind::Standard, true, "push", main));
         assert!(!ordinary(&s, Kind::Mbx, true, "push", main));
+        s.pipeline = "mbx".into();
+        assert!(ordinary(&s, Kind::Mbx, true, "push", main));
+        assert!(!ordinary(&s, Kind::Standard, true, "push", main));
+        s.pipeline = "sccache".into();
         assert!(!ordinary(&s, Kind::Standard, false, "push", main));
         for branch in ["refs/heads/release/v1", "refs/tags/v1.2.3"] {
             assert!(!ordinary(&s, Kind::Standard, true, "push", branch));

@@ -79,6 +79,93 @@ class Delivery(unittest.TestCase):
     def make(self):
         return push.packet(self.entry, self.now, None)
 
+    def experimental(self):
+        entry = deepcopy(self.entry)
+        base = entry["plan"]
+        base.update(pipeline="mbx", sccache_version=None,
+                    mbx=dict(version=Path(__file__).with_name("mbx-version.txt").read_text().strip(),
+                             generation="g1", toolchain=base["toolchain"]))
+        repo = base["worker"]["repository"] + "-mbx"
+        base["worker"]["repository"] = repo
+        for row in [entry["programs"]["host"], *entry["choice"]["hits"].values()]:
+            row["origin"].update(pipeline="mbx", repository=repo)
+            row["origin"]["worker"]["repository"] = repo
+        return entry
+
+    def test_experiment_keeps_only_verification_and_is_never_a_delivery(self):
+        entry = self.experimental()
+        plan = push.packet(entry, self.now, None)
+        with self.assertRaises(ValueError):
+            delivery.check(plan, self.fixed, contract)
+        with self.assertRaises(ValueError):
+            delivery.check(self.make(), delivery.policy(plan), contract)
+        self.assertEqual(delivery.index(plan)[0], "experiments")
+        self.assertEqual(delivery.index(self.make())[0], "packages")
+        for target in [entry["programs"]["host"], entry["choice"]["hits"]["cli"]]:
+            target["origin"]["pipeline"] = "standard"
+            with self.assertRaises(ValueError):
+                push.packet(entry, self.now, None)
+            target["origin"]["pipeline"] = "mbx"
+        for change in [dict(purpose="tag"), dict(purpose="backfill"), dict(sign=True),
+                       dict(experiment=dict(plan["experiment"], recipe="0"*64))]:
+            forged = dict(plan, **change)
+            forged["request"] = delivery.identity({k:v for k,v in forged.items() if k != "request"})
+            with self.assertRaises(ValueError):
+                delivery.check(forged, delivery.policy(plan), contract)
+        checkout = Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "33").mkdir()
+            (root / "33/host.bin").write_bytes(self.contents)
+            report = delivery.package(plan, checkout, root, root / "out", 53, 1)
+            self.assertFalse(list((root / "out").iterdir()))
+            self.assertEqual(report["test_starts"], 0)
+            self.assertEqual(report["compile_counts"], {"host":0})
+            self.assertEqual(report["experiment"]["purpose"], "verification-only")
+            self.assertEqual(report["experiment"]["host"], sha256(self.contents).hexdigest())
+            self.assertEqual(report["experiment"]["platform"], "linux-x64")
+            another = delivery.package(plan, checkout, root, root / "other", 55, 1)
+            self.assertEqual(another["package_sha256"], report["package_sha256"])
+            for name in ("Cargo.toml", *delivery.DOCUMENTS):
+                (root / name).write_bytes((checkout / name).read_bytes())
+            (root / "NOTICE").write_text("new notice", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "实验包输入"):
+                delivery.package(plan, root, root, root / "changed", 56, 1)
+            changed = delivery.experiment(root, plan["platform"], report["host_sha256"], plan["experiment"]["recipe"])
+            self.assertNotEqual(delivery.index(plan), delivery.index(dict(plan, experiment=changed)))
+
+    def test_experiment_content_hit_across_commits_and_standard_sha_binding(self):
+        entry = self.experimental()
+        old = push.packet(entry, self.now, None)
+        for row in (entry, self.entry):
+            row["plan"]["source"]["sha"] = row["plan"]["dispatch"]["sha"] = "a" * 40
+        current = push.packet(entry, self.now, None)
+        standard = self.make()
+        self.assertNotEqual(delivery.index(standard), delivery.index(dict(standard, source=old["source"])))
+        self.assertEqual(delivery.index(current), delivery.index(old))
+        table, key = delivery.index(old)
+        meta = dict(id=101, expires=(self.now+timedelta(days=1)).isoformat(),
+                    verification=dict(experiment=old["experiment"], pipeline="mbx", sha=old["source"]["sha"],
+                                      run_id=50, package_sha256="2"*64, request=old["request"]))
+        prior = dict(plan=old, verified=True, repository=old["worker"]["repository"], id=50, package=meta)
+        work = dict(results=[entry], pending={table:{key:prior}}, productions={})
+        state = dict(flow=work, deliveries={})
+        def api(path):
+            return dict(id=50) if path.endswith("/runs/50") else dict(total_count=1,
+                       artifacts=[dict(id=101, expired=False)])
+        with patch.object(push.flow, "advance", return_value=True), patch.object(push, "matches", return_value=True), \
+             patch.object(push, "verify_package", return_value=meta), patch.object(push.flow, "start") as start:
+            self.assertTrue(push.advance(api, dict(plans=[current]), state, lambda:self.now))
+            start.assert_not_called()
+        summary = push.trial_report(work, entry, state["deliveries"]["linux-x64"])
+        self.assertTrue(summary["reused"])
+        self.assertEqual(summary["package_sha"], old["source"]["sha"])
+        self.assertEqual(summary["sha"], current["source"]["sha"])
+        self.assertIsNone(summary["mbx"]["compilations"])
+        self.assertIsNone(push.existing(api, work, standard, self.now))
+        changed = dict(current, experiment=dict(current["experiment"], version="other"))
+        self.assertIsNone(push.existing(api, work, changed, self.now))
+
     def test_all_standard_targets_require_the_full_acceptance_scope(self):
         for system in ("linux", "macos", "windows"):
             for arch in ("x64", "arm64"):

@@ -18,6 +18,22 @@ def check(plan, actual=env):
 
 
 assert check(original) == original
+import tempfile
+with tempfile.TemporaryDirectory() as temp:
+    root, cargo = Path(temp) / "cm", Path(temp) / "cargo"
+    cold = gate["cold_paths"]
+    for path in (root,cargo):
+        path.mkdir()
+        args = (dict(original,reuse="cold"),dict(CM_TEST_COLD="true"),root,cargo)
+        assert cold(*args)["restore"] is False
+        (path / "old").write_bytes(b"stale")
+        try:
+            cold(*args)
+        except ValueError as error:
+            assert "cold." in str(error)
+        else:
+            raise AssertionError("cold input was not empty")
+        (path / "old").unlink()
 units = {"host":"b"*64}
 production = gate["split_plan"](original,"produce","a"*64,1,"c"*64,units)
 assert check(production) == production
@@ -33,6 +49,20 @@ new = deepcopy(original)
 new.update(purpose="protocol", stages=["report"], suites=[], reuse="cold")
 new["source"].update(pr=None, head_sha=None, base_sha=None, base_ref=None)
 assert check(new) == new
+for mode in ("auto", "retest", "rebuild", "clean", "cold"):
+    manual = dict(new, purpose="manual", stages=original["stages"], suites=original["suites"], reuse=mode)
+    assert check(manual) == manual
+    for purpose in ("compare", "mbx-upgrade"):
+        forced = dict(manual, purpose=purpose, suites=["cli", "extensions", "model-io"])
+        for trial in [forced, dict(forced, suites=["cli"]), dict(forced, cache=dict(forced["cache"], write=True))]:
+            allowed = (purpose == "compare" or trial["pipeline"] == "mbx") and (
+                mode in ("rebuild", "cold") and trial == forced)
+            try:
+                verify(json.dumps(trial), env, lambda _: set(forced["suites"]))
+            except ValueError:
+                assert not allowed, trial
+            else:
+                assert allowed, trial
 for path, value in [
     ("schema", 1), ("schema", 3), ("platform", "other"), ("pipeline", "other"),
     ("purpose", "push"), ("worker.repository", "other/CM-build"),
@@ -204,6 +234,10 @@ def exercise_fallbacks():
         result = policy({"reuse":mode},calls.append)
         assert result["deps"] == dependencies and result["compiler"] == compiler
         assert bool(calls) == (dependencies == "true")
+        producer = dict(production, reuse=mode)
+        assert policy(producer, calls.append)["compiler"] == compiler
+        accepted = policy(dict(producer, role="accept"), calls.append)
+        assert accepted["compiler"] == "false" and accepted["deps"] == dependencies
     def failed(path):
         raise TimeoutError()
     assert policy({"reuse":"auto"},failed)["deps"] == "false"

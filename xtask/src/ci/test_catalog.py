@@ -96,6 +96,10 @@ class Records(unittest.TestCase):
         )
         self.assertTrue(manual["read"])
         self.assertFalse(manual["publish"] or manual["cache_write"] or manual["inherit"])
+        selected = policy(push, purpose="manual", dispatch=dict(self.plan["dispatch"], sha=push["source"]["sha"]))
+        self.assertTrue(selected["inherit"] and selected["read"])
+        self.assertFalse(selected["publish"] or selected["cache_write"])
+        self.assertFalse(policy(push, purpose="manual")["inherit"])
         self.assertEqual(main["scope"], self.policy["scope"])
         for other in (
             dict(self.current, head_repo="other/CM", approval={"review_id": 1}),

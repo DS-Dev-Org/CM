@@ -63,7 +63,7 @@ def prepare(policy, payload, env, checkout):
         return decision
 
     def evaluate(snapshot):
-        proposals, upper = measure(plan, report, env, keys, checkout, snapshot)
+        proposals, upper = measure(plan, report, env, keys, checkout, snapshot, ticket.get("parts"))
         return decide(proposals, upper, bool(proposals) or upper is None)
 
     if plan["trigger"] == "warmup":
@@ -89,11 +89,11 @@ def prepare(policy, payload, env, checkout):
     return after
 
 
-def measure(plan, report, env, keys, checkout, snapshot):
+def measure(plan, report, env, keys, checkout, snapshot, parts=None):
     cache = plan["cache"]
     proposals, upper = {}, 0
     for part in ("sccache", "deps"):
-        if not cache.get(part):
+        if not cache.get(part) or (parts is not None and part not in parts):
             continue
         if part == "sccache":
             path = cache[part]["dir"]

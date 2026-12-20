@@ -48,10 +48,7 @@ mod tests {
             for backend in [Kind::Standard, Kind::Mbx] {
                 let test = render_test(REPOSITORY, p, backend).unwrap();
                 let main = render(REPOSITORY, p, backend).unwrap();
-                for (rendered, expected) in [
-                    (&test, 1),
-                    (&main, if backend == Kind::Standard { 2 } else { 1 }),
-                ] {
+                for (rendered, expected) in [(&test, 1), (&main, 2)] {
                     assert!(!rendered.contains("hashFiles("));
                     let mut charts = 0;
                     for step in rendered
@@ -106,7 +103,7 @@ mod tests {
                     } else {
                         (workflow.as_str(), None)
                     };
-                    if kind == Kind::Standard && !test {
+                    if !test {
                         let (verify, rest) = shared
                             .expect("缺少普通推送验收")
                             .split_once("\n  verify-native:\n")

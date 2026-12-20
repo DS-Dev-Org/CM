@@ -297,6 +297,7 @@ class Ledger:
         self.revoke(p, "failed", now, cause=cause, conclusion=observation["conclusion"])
         if (
             not p["subscribers"]
+            or p["plan"]["pipeline"] == "mbx"
             or generation != 1
             or cause not in RETRY
             or not self.budget(p["subscribers"], token)

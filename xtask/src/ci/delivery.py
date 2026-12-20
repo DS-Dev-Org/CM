@@ -1,13 +1,44 @@
-"""只允许普通 main 的标准推送交付当前提交，打包入口不启动恢复的程序。"""
+"""标准推送交付当前提交。实验只保留内容清单与回执。两路均不启动恢复的程序。"""
 
+from contextlib import contextmanager
+import gzip
 import hashlib
 import json
 import re
 import tarfile
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
 DOCUMENTS = ("LICENSE-APACHE", "LICENSE-MIT", "LICENSE-MPL", "NOTICE")
+
+
+def experiment(checkout, platform, host, recipe):
+    """当前配方不嵌入 Git SHA。Host 内嵌信息的变化已体现在文件摘要中。"""
+    documents = {}
+    for name in DOCUMENTS:
+        path = checkout / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("实验包输入路径不符")
+        documents[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    version = tomllib.loads((checkout / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    return dict(purpose="verification-only", platform=platform, version=version, recipe=recipe,
+                host=host, documents=documents, embedded={})
+
+
+def index(plan):
+    if plan["pipeline"] == "standard":
+        return "packages", identity({k:v for k,v in plan.items() if k not in ("dispatch", "request")})
+    if plan["pipeline"] == "mbx":
+        return "experiments", identity([plan["worker"]["repository"], plan["scope"], plan["experiment"]])
+    raise ValueError("未知的打包流水线")
+
+
+def policy(plan):
+    pipeline, platform = plan["pipeline"], plan["platform"]
+    repo = f"DS-Dev-Org/CM-build-{platform}" + ("-mbx" if pipeline == "mbx" else "")
+    return dict(source="DS-Dev-Org/CM", platform=platform, repository=repo, pipeline=pipeline,
+                recipe=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
 
 def identity(value):
@@ -32,17 +63,27 @@ def check(plan, fixed, contract):
         and plan["purpose"] == "push"
         and plan["reuse"] == "auto"
         and plan["line"] == "main"
-        and plan["pipeline"] == "standard"
+        and plan["pipeline"] == fixed.get("pipeline", "standard")
         and not plan["suites"]
         and plan["carry"] is None
         and plan["cache"]["write"] is False
-        and plan["mbx"] is None
     )
     base = dict(plan)
+    if plan["pipeline"] == "mbx":
+        meta = base.pop("experiment")
+        ensure(plan["worker"]["repository"].endswith("-mbx") and plan["sccache_version"] is None
+               and isinstance(plan["mbx"], dict) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", plan["mbx"]["version"])
+               and set(meta) == {"purpose","platform","version","recipe","host","documents","embedded"}
+               and meta["purpose"] == "verification-only" and meta["platform"] == plan["platform"]
+               and meta["host"] == plan["origins"][0]["programs"]["host"]["sha256"]
+               and meta["recipe"] == fixed["recipe"] and meta["version"] and meta["embedded"] == {}
+               and set(meta["documents"]) == set(DOCUMENTS)
+               and all(re.fullmatch("[a-f0-9]{64}", h) for h in [meta["recipe"], *meta["documents"].values()]))
+    else:
+        ensure(plan["pipeline"] == "standard" and plan["mbx"] is None
+               and not plan["worker"]["repository"].endswith("-mbx"))
     proof = base.pop("evidence")
-    ensure(
-        identity({k: v for k, v in base.items() if k != "request"} | {"evidence": proof}) == plan["request"]
-    )
+    ensure(identity({k:v for k,v in plan.items() if k != "request"}) == plan["request"])
     # 交付计划额外要求闭合的执行范围。恢复部分复用同一严格的第三版来源检查。
     contract(dict(base, stages=["setup", "compile", "test", "report"]))
     src = plan["source"]
@@ -120,6 +161,17 @@ def verify_reports(plan, query, actor, now):
             raise ValueError("原始验收报告已失效")
 
 
+@contextmanager
+def archive(out, trial):
+    if not trial:
+        with tarfile.open(out, "x:gz") as tar:
+            yield tar
+        return
+    with out.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as compressed, \
+            tarfile.open(fileobj=compressed, mode="w") as tar:
+        yield tar
+
+
 def package(plan, checkout, verified, output, run, attempt):
     (origin,) = plan["origins"]
     host = verified / str(origin["id"]) / "host.bin"
@@ -129,11 +181,14 @@ def package(plan, checkout, verified, output, run, attempt):
     with host.open("rb") as handle:
         if hashlib.file_digest(handle, "sha256").hexdigest() != metadata["sha256"]:
             raise ValueError("Host 摘要不同")
-    output.mkdir()
     target = plan["platform"]
+    trial = plan["pipeline"] == "mbx"
+    if trial and experiment(checkout, target, metadata["sha256"], plan["experiment"]["recipe"]) != plan["experiment"]:
+        raise ValueError("实验包输入与计划不符")
+    output.mkdir()
     out = output / f"cm-{target}.tar.gz"
     binary = "cm.exe" if target.startswith("windows-") else "cm"
-    with tarfile.open(out, "x:gz") as tar:
+    with archive(out, trial) as tar:
         for name, path in [(binary, host), *((v, checkout / v) for v in DOCUMENTS)]:
             if path.is_symlink() or not path.is_file():
                 raise ValueError("打包输入路径不符")
@@ -144,12 +199,12 @@ def package(plan, checkout, verified, output, run, attempt):
                 tar.addfile(entry, stream)
     with out.open("rb") as stream:
         package_sha = hashlib.file_digest(stream, "sha256").hexdigest()
-    return dict(
+    report = dict(
         sha=plan["source"]["sha"],
         platform=target,
         trigger="push",
         line="main",
-        pipeline="sccache",
+        pipeline="mbx" if trial else "sccache",
         request=plan["request"],
         worker=plan["worker"],
         dispatch=plan["dispatch"],
@@ -169,3 +224,7 @@ def package(plan, checkout, verified, output, run, attempt):
             "package": {"status": "passed"},
         },
     )
+    if trial:
+        out.unlink()
+        report.update(experiment=plan["experiment"], mbx={"version":plan["mbx"]["version"]})
+    return report

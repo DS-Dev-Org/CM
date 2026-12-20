@@ -120,13 +120,12 @@ impl Request {
             return Err("非 PR 测试不得携带 PR 身份".into());
         }
         if self.purpose == Purpose::Push
-            && (kind != Kind::Standard
-                || self.reuse != Reuse::Auto
+            && (self.reuse != Reuse::Auto
                 || self.source.sha != self.dispatch.sha
                 || self.stages != ["setup", "compile", "test", "smoke", "report"]
                 || self.suites != super::super::route::FULL)
         {
-            return Err("仅允许普通 main 推送在标准库核验完整必需范围".into());
+            return Err("普通 main 推送必须核验当前提交的完整必需范围".into());
         }
         if self.purpose == Purpose::Protocol {
             if self.stages != ["report"] || !self.suites.is_empty() || self.reuse != Reuse::Cold {
@@ -137,10 +136,12 @@ impl Request {
         if self.purpose == Purpose::MbxUpgrade && kind != Kind::Mbx {
             return Err("升级检查只能进入 mbx 库".into());
         }
-        if (kind == Kind::Mbx || self.purpose == Purpose::Compare)
-            && matches!(self.reuse, Reuse::Auto | Reuse::Retest)
+        if matches!(self.purpose, Purpose::Compare | Purpose::MbxUpgrade)
+            && (!matches!(self.reuse, Reuse::Rebuild | Reuse::Cold)
+                || self.stages != ["setup", "compile", "test", "smoke", "report"]
+                || self.suites != super::super::route::FULL)
         {
-            return Err("mbx 和对照任务必须实际编译".into());
+            return Err("升级和对照必须独立重编，实跑全部必需测试".into());
         }
         let Some((last, selected)) = self.stages.split_last() else {
             return Err("缺少 stages".into());
@@ -202,7 +203,7 @@ pub(in crate::ci) fn read_only_entry(plan: &Value) -> bool {
                 plan["schema"] == 3
                     && plan["purpose"] == "push"
                     && plan["line"] == "main"
-                    && plan["pipeline"] == "standard"
+                    && matches!(plan["pipeline"].as_str(), Some("standard" | "mbx"))
                     && plan["reuse"] == "auto"
                     && plan["source"]["pr"].is_null()
                     && plan["source"]["repository"] == REPOSITORY
@@ -222,6 +223,13 @@ pub(in crate::ci) fn make(
     request.check(kind)?;
     let line = request.line();
     let (toolchain, cache, mbx) = cache_inputs(root, &request.source.sha, platform, kind, line)?;
+    if request.purpose != Purpose::MbxUpgrade
+        && mbx
+            .as_ref()
+            .is_some_and(|tool| tool.version != crate::ci::MBX_VERSION.trim())
+    {
+        return Err("仅升级计划可以更换已锁定的 mbx 版本".into());
+    }
     let work = kind.worker(REPOSITORY.split_once('/').unwrap().0, platform);
     let (branch, template) = if request.purpose == Purpose::Push {
         (
@@ -289,6 +297,31 @@ pub(in crate::ci) mod tests {
             } else {
                 Reuse::Auto
             },
+        }
+    }
+
+    #[test]
+    fn forced_runs_require_an_independent_build_and_every_required_suite() {
+        use Reuse::*;
+        let repo = crate::ci::plan_fixture();
+        for kind in [Kind::Standard, Kind::Mbx] {
+            let mut request = example(repo.path(), kind);
+            request.source.pr = None;
+            request.source.base_ref = None;
+            request.source.head_sha = None;
+            request.source.base_sha = None;
+            for purpose in [Purpose::Compare, Purpose::MbxUpgrade] {
+                request.purpose = purpose;
+                for mode in [Auto, Retest, Rebuild, Clean, Cold] {
+                    request.reuse = mode;
+                    request.suites = ["cli", "extensions", "model-io"].map(String::from).to_vec();
+                    let allowed = (purpose == Purpose::Compare || kind == Kind::Mbx)
+                        && matches!(mode, Rebuild | Cold);
+                    assert_eq!(request.check(kind).is_ok(), allowed);
+                    request.suites.pop();
+                    assert!(request.check(kind).is_err());
+                }
+            }
         }
     }
 

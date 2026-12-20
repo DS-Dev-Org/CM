@@ -5,6 +5,7 @@
 
 mod linux;
 pub(super) mod manage;
+pub(super) mod mapping;
 mod push;
 
 use std::env;
@@ -140,7 +141,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         .replace("@RUNNER@", platform.runner)
         .replace("@PLATFORM@", platform.name)
         .replace("@HOST@", platform.host);
-    if source != plan::candidate::REPOSITORY || kind != Kind::Standard {
+    if source != plan::candidate::REPOSITORY {
         return Ok(legacy);
     }
     let shared = render_split(source, platform, kind, true)?;
@@ -188,6 +189,7 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
         "platform": platform.name,
         "pipeline": kind,
         "environment": platform.test_environment(),
+        "full": super::route::FULL,
         "generation": super::CACHE_GENERATION,
         "paths": platform.dependency_paths(),
         "sccache_version": (kind == Kind::Standard).then_some(super::SCCACHE_VERSION),
@@ -281,6 +283,12 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
         )
     };
     let delivery = if production {
+        use sha2::{Digest, Sha256};
+        let mut fixed = policy.clone();
+        fixed["recipe"] = json!(format!(
+            "{:x}",
+            Sha256::digest(include_bytes!("delivery.py"))
+        ));
         let (prelude, _) = check
             .split_once("          if __name__ == \"__main__\":")
             .ok_or("校验入口缺失")?;
@@ -296,10 +304,18 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
             .collect::<Vec<_>>()
             .join("\n");
         include_str!("delivery.yml")
+            .replace(
+                "@OFFICIAL_PACKAGE@",
+                if kind == Kind::Standard {
+                    include_str!("official-package.yml").trim_end()
+                } else {
+                    ""
+                },
+            )
             .replace("@GUARD@", prelude.trim_end())
             .replace("@DELIVERY@", &helper)
             .replace("@APP_ID@", &DISPATCH_ACTOR.to_string())
-            .replace("@POLICY@", &policy.to_string())
+            .replace("@POLICY@", &fixed.to_string())
             .replace(
                 "@PYTHON@",
                 if platform.host.contains("windows") {
@@ -420,9 +436,35 @@ pub(super) struct Dispatch {
     pub(super) runs: Vec<WorkerRun>,
 }
 
+fn read_json(
+    mut read: impl FnMut() -> Result<Vec<u8>>,
+    mut pause: impl FnMut(Duration),
+) -> Result<Value> {
+    let mut delays = [2, 5, 10, 20].into_iter();
+    loop {
+        match read() {
+            Ok(bytes) => return Ok(serde_json::from_slice(&bytes)?),
+            Err(error) => {
+                let detail = error.to_string();
+                let transient = [408, 429, 500, 502, 503, 504].iter().any(|status| {
+                    detail == format!("gh: HTTP {status}")
+                        || detail.ends_with(&format!(" (HTTP {status})"))
+                });
+                let Some(delay) = delays.next().filter(|_| transient) else {
+                    return Err(error);
+                };
+                eprintln!("GitHub GET 暂时不可用，{delay} 秒后重新读取同一资源");
+                pause(Duration::from_secs(delay));
+            }
+        }
+    }
+}
+
 pub(super) fn api(root: &Path, endpoint: &str) -> Result<Value> {
-    let response = capture(command(root, "gh").args(["api", endpoint]))?;
-    Ok(serde_json::from_slice(&response.stdout)?)
+    read_json(
+        || Ok(capture(command(root, "gh").args(["api", endpoint]))?.stdout),
+        std::thread::sleep,
+    )
 }
 
 pub(super) fn trigger(root: &Path, repo: &str, reference: &str, plan: &Value) -> Result<u64> {
@@ -476,6 +518,40 @@ fn dispatch_body(reference: &str, plan: &Value) -> Result<Value> {
     }))
 }
 
+fn warmup_dispatch(
+    schedule: &Value,
+    platform: &Platform,
+    kind: Kind,
+    grant: &Value,
+    plan: &mut Value,
+) -> Result<bool> {
+    let choice = &schedule["decisions"][platform.name];
+    if choice["repo"] != mapping::repository_id(platform, kind)?
+        || plan["trigger"] != "warmup"
+        || plan["stages"] != json!(["setup", "compile"])
+    {
+        return Err("保活记录物理库或阶段不符".into());
+    }
+    match choice["action"].as_str() {
+        Some("skip") => Ok(false),
+        Some("keep") => {
+            plan["cache"]["write"] = json!(false);
+            Ok(true)
+        }
+        Some("compile") if grant.is_null() => Ok(false),
+        Some("compile")
+            if grant["caller"] == schedule["caller"]
+                && grant["repo"] == choice["repo"]
+                && grant["plan"] == choice["plan"]
+                && grant["ceiling"].as_u64().is_some_and(|n| n > 0)
+                && plan["cache"]["write"] == true =>
+        {
+            Ok(true)
+        }
+        _ => Err("预热选择与存储预留不符".into()),
+    }
+}
+
 pub(super) fn dispatch(
     root: &Path,
     kind: Kind,
@@ -517,6 +593,20 @@ pub(super) fn dispatch(
     };
     fs::create_dir_all(root.join("target"))?;
     let shared = push::prepare(root, &dispatch, &plans, kind, platform.is_none())?;
+    let warmup: Value = if dispatch.trigger == "warmup" && platform.is_none() {
+        let schedule: Value =
+            serde_json::from_slice(&fs::read(root.join("target/ci-warmup.json"))?)?;
+        let caller = &schedule["caller"];
+        if caller["sha"] != dispatch.sha
+            || caller["attempt"] != 1
+            || caller["run_id"] != env::var("GITHUB_RUN_ID")?.parse::<u64>()?
+        {
+            return Err("预热计划与当前批次不符".into());
+        }
+        schedule
+    } else {
+        Value::Null
+    };
     let grants = root.join("target/storage-grants.json");
     let grants = if grants.is_file() && platform.is_none() {
         serde_json::from_slice::<Value>(&fs::read(grants)?)?
@@ -539,6 +629,9 @@ pub(super) fn dispatch(
             continue;
         }
         let grant = &grants[platform.name];
+        if !warmup.is_null() && !warmup_dispatch(&warmup, platform, kind, grant, &mut plan)? {
+            continue;
+        }
         if plan["cache"]["write"] == true
             && grant["caller"]["sha"] == dispatch.sha
             && grant["caller"]["run_id"]
@@ -570,7 +663,7 @@ pub(super) fn dispatch(
     if platform.is_some() && dispatch.runs[0].id.is_none() {
         return Err("构建库派发失败".into());
     }
-    Ok(())
+    save_state(root, &dispatch)
 }
 
 pub(super) fn release_version(version: &str) -> bool {
@@ -715,6 +808,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn warmup_dispatch_requires_a_matching_reservation_only_for_compile() {
+        for platform in PLATFORMS {
+            for kind in [Kind::Standard, Kind::Mbx] {
+                let repo = mapping::repository_id(platform, kind).unwrap();
+                let grant =
+                    json!({"repo": repo, "caller": {"run_id": 1}, "plan": "a", "ceiling": 1});
+                let mut schedule = json!({"caller": grant["caller"], "decisions": {}});
+                schedule["decisions"][platform.name] =
+                    json!({"repo": repo, "plan": "a", "action": "skip"});
+                let mut plan = json!({
+                    "trigger": "warmup", "stages": ["setup", "compile"], "cache": {"write": true}
+                });
+                let select = |s: &Value, g: &Value, p: &mut Value| -> Result<bool> {
+                    warmup_dispatch(s, platform, kind, g, p)
+                };
+                assert!(!select(&schedule, &grant, &mut plan).unwrap());
+                schedule["decisions"][platform.name]["action"] = json!("compile");
+                assert!(!select(&schedule, &Value::Null, &mut plan).unwrap());
+                assert!(select(&schedule, &grant, &mut plan).unwrap());
+                let mut other = grant.clone();
+                other["repo"] = json!(0);
+                assert!(select(&schedule, &other, &mut plan).is_err());
+                schedule["decisions"][platform.name]["action"] = json!("keep");
+                assert!(select(&schedule, &Value::Null, &mut plan).unwrap());
+                assert_eq!(plan["cache"]["write"], false);
+                plan["stages"] = json!(["setup", "compile", "test"]);
+                assert!(select(&schedule, &grant, &mut plan).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn preflight_rereads_the_same_get_only_on_transient_status() {
+        let mut calls = 0;
+        let value = read_json(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    return Err("gh: HTTP 503".into());
+                }
+                Ok(br#"{"id":42}"#.to_vec())
+            },
+            |delay| assert_eq!(delay.as_secs(), 2),
+        )
+        .unwrap();
+        assert_eq!(value["id"], 42);
+        assert_eq!(calls, 2);
+        for (error, expected) in [
+            ("gh: HTTP 503", 5),
+            ("gh: Service unavailable (HTTP 502)", 5),
+            ("gh: Forbidden (HTTP 403)", 1),
+            ("gh: HTTP 404", 1),
+        ] {
+            let mut count = 0;
+            let result = read_json(
+                || {
+                    count += 1;
+                    Err(error.into())
+                },
+                |_| {},
+            );
+            assert!(result.is_err());
+            assert_eq!(count, expected);
+        }
+        assert!(read_json(|| Ok(b"bad json".to_vec()), |_| panic!()).is_err());
+    }
+
+    #[test]
     fn every_bootstrap_uses_its_own_runner_budget() {
         use crate::ci::plan::candidate::REPOSITORY;
         for kind in [Kind::Standard, Kind::Mbx] {
@@ -727,8 +888,7 @@ mod tests {
                         .count()
                 };
                 assert_eq!(count(&render_test(REPOSITORY, p, kind).unwrap()), jobs);
-                let layers = if kind == Kind::Standard { 2 } else { 1 };
-                assert_eq!(count(&render(REPOSITORY, p, kind).unwrap()), jobs * layers);
+                assert_eq!(count(&render(REPOSITORY, p, kind).unwrap()), jobs * 2);
             }
         }
     }
@@ -786,11 +946,17 @@ mod tests {
                 assert_eq!(timeout(&production), expected);
                 assert!(!production.contains("@TIMEOUT_MINUTES@"));
                 let shared = production.split_once("\n  verify:\n");
-                assert_eq!(shared.is_some(), kind == Kind::Standard);
+                assert!(shared.is_some());
                 if let Some((_, jobs)) = shared {
                     assert_eq!(timeout(jobs), expected);
                     let (_, delivery) = jobs.split_once("\n  delivery:\n").unwrap();
                     assert_eq!(timeout(delivery), "20");
+                    assert_eq!(
+                        delivery.contains("path: release/cm-"),
+                        kind == Kind::Standard
+                    );
+                    assert!(delivery.contains("name: cache-report"));
+                    assert!(!delivery.contains("@OFFICIAL_PACKAGE@"));
                 }
             }
         }

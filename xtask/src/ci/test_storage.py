@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import storage
 import storage_inventory as inv
+import warmup
 
 NOW = "2026-12-18T09:22:26Z"
 POLICY = inv.load(inv.POLICY)
@@ -555,7 +556,14 @@ class Fence(unittest.TestCase):
         return self.db["storage"][str(LINUX)]
 
     def claim(self, rid):
-        return self.act("reserve", rid, dict(ledger=ledger(self.data), plan=self.plan))
+        choice = dict(action="compile",upper=inv.BUDGET,parts=["deps"])
+        with patch.object(warmup,"assess",return_value=choice):
+            return self.act("reserve", rid, dict(ledger=ledger(self.data), plan=self.plan,warmup=choice))
+
+    def test_missing_decision_cannot_reserve_space(self):
+        with self.assertRaisesRegex(ValueError,"保活选择"):
+            self.act("reserve",40,dict(ledger=ledger(self.data),plan=self.plan))
+        self.assertFalse(self.db.get("storage"))
 
     def test_compilers_continue_reading_under_exclusive_reservation(self):
         import storage_refs
@@ -603,6 +611,82 @@ class Fence(unittest.TestCase):
         self.assertEqual(controller.control(env)["run_id"], 24)
         with self.assertRaisesRegex(ValueError, "正式调度"):
             controller.control(dict(env, GITHUB_EVENT_NAME="pull_request"))
+
+
+class Warmup(unittest.TestCase):
+    def setUp(self):
+        self.now = inv.utc("2026-12-21T03:13:00Z")
+        self.policy = deepcopy(POLICY)
+        self.policy["enabled"]["cache_write"] = [LINUX]
+        self.plan = dict(schema=1, sha="a"*40, trigger="warmup", line="main", stages=["setup","compile"],
+                         platform="linux-x64", pipeline="sccache", mbx=None,
+                         cache=dict(write=True, deps=dict(key="exact"), sccache=dict(key_prefix="scc-main-")))
+        self.ledger = ledger(snapshot())
+        self.samples = {}
+
+    def sample(self, upper, avoided=100):
+        return dict(inputs=warmup.inputs(self.plan), repo=LINUX, created=NOW, expires="2027-01-01T00:00:00Z",
+                    evidence=[51,52], upper=upper, avoided=avoided, transfer=20, unpack=5, verify=4, save=1)
+
+    def assess(self, reserved=0):
+        return warmup.assess(self.policy, self.ledger, self.plan, self.now, self.samples, reserved)
+
+    def test_next_run_risk_and_no_unnecessary_runner(self):
+        self.assertEqual(warmup.checkpoint(self.now), inv.utc("2026-12-24T03:13:00Z"))
+        self.assertEqual(warmup.checkpoint(warmup.checkpoint(self.now)), inv.utc("2026-12-28T03:13:00Z"))
+        self.assertEqual(self.assess()["action"], "skip")
+        for kind, key in (("dependencies","exact"), ("sccache","scc-main-1-1")):
+            self.ledger["objects"].append(dict(kind=kind, key=key, ref="refs/heads/main", id=len(key),
+                    created="2026-12-11T02:00:00Z", accessed="2026-12-20T03:13:00Z"))
+        self.assertEqual(self.assess()["reason"], "healthy")
+        older = self.ledger["objects"][1]
+        older["accessed"] = "2026-12-16T03:13:00Z"
+        self.assertEqual(self.assess()["action"], "keep")
+        self.assertEqual(self.assess()["parts"], [])
+        older["expires"] = NOW
+        self.assertEqual(self.assess()["statuses"]["compiler"]["state"], "expired")
+        self.assertEqual(self.assess()["action"], "skip")
+        self.assertEqual(older["expires"], NOW)
+        self.samples["compiler"] = self.sample(100)
+        self.assertEqual(self.assess()["action"], "compile")
+        self.plan["cache"]["sccache"]["key_prefix"] = "changed-toolchain-"
+        self.assertEqual(self.assess()["action"], "skip")
+        self.assertEqual(self.assess()["statuses"]["compiler"]["state"], "unverified")
+
+    def test_net_payoff_does_not_spend_protected_or_concurrent_bytes(self):
+        self.samples = dict(deps=self.sample(2_840_000_000), compiler=self.sample(7_050_000_000, 200),
+                            both=self.sample(9_890_000_000, 500))
+        review = self.assess()
+        self.assertEqual(review["parts"], ["compiler"])
+        self.assertEqual(review["costs"][2]["net_ms"], 170)
+        self.assertEqual(review["costs"][3]["reason"], "budget")
+        self.ledger.update(bytes=3_000_000_000, objects=[dict(id=5,kind="unknown",ref="refs/heads/main")])
+        self.assertEqual(self.assess()["parts"], ["deps"])
+        self.assertEqual(self.assess()["protected"], [5])
+        self.ledger.update(bytes=8_000_000_000)
+        self.samples["deps"] = self.sample(500_000_000)
+        self.assertEqual(self.assess(600_000_000)["action"], "skip")
+        self.assertEqual(self.assess(600_000_000)["costs"][1]["peak"], 9_100_000_000)
+        self.samples["deps"] = self.sample(None)
+        self.assertEqual(self.assess()["costs"][1]["reason"], "unbounded")
+        self.samples["deps"] = self.sample(500_000_000, 30)
+        self.assertEqual(self.assess()["costs"][1]["reason"], "no-benefit")
+        self.assertEqual(self.assess()["action"], "skip")
+        result = warmup.compare(self.ledger, 0, self.samples, compiler="mbx",
+                                inputs_digest=warmup.inputs(self.plan), now=self.now)
+        self.assertEqual([r["reason"] for r in result[2:]], ["unbounded-post-save"]*2)
+
+    def test_readonly_inventory_does_not_create_any_writes(self):
+        rows = warmup.inventory_replay()
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(sum(not row["costs"][0]["admitted"] for row in rows), 5)
+        self.assertFalse(any(r["reason"] == "eligible" for row in rows for r in row["costs"]))
+        self.samples["deps"] = self.sample(500_000_000)
+        self.policy["enabled"]["cache_write"] = []
+        self.assertEqual(self.assess()["reason"], "read-only")
+        self.plan.update(stages=["setup", "compile", "test"])
+        with self.assertRaisesRegex(ValueError, "预热"):
+            self.assess()
 
 
 class Recovery(unittest.TestCase):

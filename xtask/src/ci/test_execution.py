@@ -20,8 +20,21 @@ import json
 
 
 class Execution(unittest.TestCase):
+    def test_manual_auto_read_and_retest_write_are_separate(self):
+        plan = dict(purpose="manual", dispatch={"run_id":1,"attempt":1})
+        task = dict(plan=plan, policy=dict(inherit=True))
+        keys = {"cli":self.keys["cli"]}
+        with patch.object(execution, "requests", return_value=keys):
+            hit = execution.decision(task, {}, self.history, self.now)
+            self.assertEqual(set(hit["hits"]), {"cli"})
+            task["policy"]["inherit"] = False
+            missed = execution.decision(task, {}, self.history, self.now)
+            self.assertEqual(missed["missing"], ["cli"])
+            self.assertNotEqual(missed["keys"]["cli"], keys["cli"])
+
     def test_author_inputs_and_release_cannot_inherit_clean_cli(self):
-        base = dict(platform="linux-x64", purpose="pr", reuse="auto", line="main")
+        base = dict(platform="linux-x64", purpose="pr", reuse="auto", line="main",
+                    dispatch=dict(sha="c"*40, run_id=41, attempt=1))
         keys = {"rust": "a" * 64, "cli": "b" * 64}
         history = {key: [self.good(name, key)] for name, key in keys.items()}
 

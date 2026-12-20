@@ -102,6 +102,43 @@ class Coordination(unittest.TestCase):
         self.assertEqual(self.db.cancel(token, 1, 6, self.run, maintainer=True), 901)
         self.assertFalse(self.db.active)
 
+    def test_mbx_prs_and_main_share_only_until_last_subscription_leaves(self):
+        self.plan["pipeline"] = "mbx"
+        self.plan["worker"]["repository"] += "-mbx"
+        self.run["repository"] = self.plan["worker"]["repository"]
+        first, key = self.begin()
+        second, other = self.subscribe(2)
+        third, main = self.subscribe(3, purpose="push")
+        self.assertEqual((other, main), (key, key))
+        self.assertEqual(len(self.db.producers[key]["subscribers"]), 3)
+        standard = self.subscribe(4, pipeline="standard", worker={"repository":"DS-Dev-Org/CM-build-linux-x64"})
+        hot = self.subscribe(5, reuse="rebuild")
+        cold = self.subscribe(6, reuse="cold")
+        self.assertEqual(len({key, standard[1], hot[1], cold[1]}), 4)
+        for cid in (first, second):
+            self.db.unsubscribe(cid, 8)
+        self.assertEqual(set(self.db.producers[key]["subscribers"]), {third})
+        self.db.unsubscribe(third, 9)
+        self.restore()
+        fourth, same = self.subscribe(7, 249)
+        self.assertEqual(same, key)
+        self.assertIsNone(self.db.cancel(key, 1, 310, self.run))
+        self.db.unsubscribe(fourth, 314)
+        self.restore()
+        self.assertIsNone(self.db.cancel(key, 1, 613, self.run))
+        self.assertEqual(self.db.cancel(key, 1, 614, self.run), 901)
+        self.assertEqual(len(self.db.active), 3)
+
+    def test_experiment_never_reissues_a_failed_run(self):
+        self.plan["pipeline"] = "mbx"
+        self.plan["worker"]["repository"] += "-mbx"
+        self.run["repository"] = self.plan["worker"]["repository"]
+        _, key = self.begin()
+        failed = dict(self.run, status="completed", conclusion="failure", cause="network")
+        self.assertEqual(self.db.poll(key, 1, failed, 9), "failed")
+        self.assertEqual(len(self.db.producers), 1)
+        self.assertFalse(self.db.data["retries"])
+
     def test_worker_success_still_waits_for_explicit_verification(self):
         _, key = self.begin()
         passed = dict(self.run, status="completed", conclusion="success")

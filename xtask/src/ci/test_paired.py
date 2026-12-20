@@ -1,0 +1,246 @@
+"""使用已锁定的事件与调度接口。不会发起网络请求。"""
+from copy import deepcopy
+from io import StringIO
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import coordination
+import paired
+import pair_ledger as ledger
+import pair_metrics as metrics
+import reservation
+from review import digest
+
+
+class Events(unittest.TestCase):
+    def setUp(self):
+        self.state = coordination.empty()
+        self.caller = dict(run_id=10, attempt=1, sha="c"*40)
+
+    def submit(self, command, **body):
+        msg = dict(action="pair-" + command, caller=self.caller, **body)
+        msg["ticket"] = digest(msg)
+        saved = reservation.commit(self.state, reservation.unpack(reservation.encode(msg)),
+                                   42, self.caller["sha"], 150)
+        self.state = json.loads(json.dumps(saved["state"]))
+        return self.state["pairs"]["events"].get(body.get("key"))
+
+    def count(self, rid):
+        self.caller["run_id"] = rid
+        self.submit("count", kind="push", origin=rid, sha=self.caller["sha"], parent="d"*40,
+                    before="b"*40, initial=rid == 1)
+        return self.state["pairs"]["events"][ledger.event("push",rid)]
+
+    def test_counts_fast_forward_and_docs_once_replays_without_fanout(self):
+        with self.assertRaisesRegex(ValueError, "历史"):
+            self.count(7)
+        for i in range(1,10):
+            self.assertEqual(self.count(i)["phase"], "counted")
+        tenth = self.count(10)
+        self.assertNotEqual(tenth["parent"], tenth["before"])
+        self.assertEqual(tenth["mode"], "rebuild")
+        self.assertEqual(self.count(10), tenth)
+        self.caller["attempt"] = 2
+        self.assertEqual(self.count(10), tenth)
+        self.assertEqual(self.count(11)["sequence"], 11)
+        self.assertEqual(self.state["pairs"]["pushes"], 11)
+        self.caller.update(run_id=12, attempt=1)
+        key = ledger.event("push", 10)
+        for _ in range(2):
+            self.submit("open", kind="push", origin=10, sha=tenth["sha"])
+        item = self.state["pairs"]["events"][key]
+        self.assertEqual(item["phase"], "pending")
+        self.assertEqual(len(item["targets"]), 12)
+        plans = {k:dict(platform=k.split("/")[0],pipeline=k.split("/")[1],reuse=item["mode"],worker=dict(repository=k))
+                 for k in item["targets"]}
+        def claim(hashes, nonce):
+            return self.submit("claim",key=key,sha=item["sha"],plans=hashes,nonce=nonce)
+        def bind(hashes, nonce, runs):
+            return self.submit("bind",key=key,sha=item["sha"],plans=hashes,nonce=nonce,runs=runs)
+        started = []
+        def launch(api, plan):
+            started.append((plan["platform"],plan["pipeline"]))
+            self.assertEqual(plan["reuse"], "rebuild")
+            return dict(id=len(started))
+        with patch.object(paired.monitor, "enqueue", side_effect=launch):
+            first = paired.dispatch(item,plans,claim,bind,None,nonce="first")
+            self.caller["attempt"] += 1
+            repeated = paired.dispatch(item,plans,claim,bind,None,nonce="next")
+            self.assertEqual(first,repeated)
+        self.assertEqual(len(started),12)
+        self.assertEqual(len(set(started)),12)
+        self.assertEqual(self.state["pairs"]["pushes"],11)
+        linked = self.state["pairs"]["events"][key]
+        results = {name:dict(verified=False,conclusion="cancelled") for name in ledger.TARGETS}
+        self.submit("finish", key=key,sha=item["sha"],runs=linked["runs"],results=results)
+        self.assertEqual(bind(linked["plans"],linked["claim"],linked["runs"])["phase"], "completed")
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            self.submit("finish", key=key,sha=item["sha"],runs=linked["runs"],
+                        results={k:dict(verified=True) for k in ledger.TARGETS})
+
+    def test_overlapping_month_manual_and_recovery_never_guess_or_retry(self):
+        self.count(1)
+        fields = dict(sha=self.caller["sha"],parent="d"*40,before="d"*40)
+        for _ in range(2):
+            self.submit("open",kind="monthly",origin="2026-12",mode="cold",**fields)
+        self.caller.update(run_id=100)
+        self.submit("open",kind="manual",origin=100,mode="rebuild",**fields)
+        self.assertEqual(len(self.state["pairs"]["events"]),3)
+        self.assertEqual(self.state["pairs"]["pushes"],1)
+        key = ledger.event("monthly", "2026-12")
+        item = self.state["pairs"]["events"][key]
+        self.assertEqual(item["mode"],"cold")
+        plans = {k:dict(worker=dict(repository=k), reuse="cold") for k in ledger.TARGETS}
+        hashes = {k:digest(v) for k,v in plans.items()}
+        self.submit("claim", key=key,sha=item["sha"],plans=hashes,nonce="lost")
+        def claim(hashes, nonce):
+            return self.submit("claim",key=key,sha=item["sha"],plans=hashes,nonce=nonce)
+        def bind(hashes, nonce, runs):
+            return self.submit("bind",key=key,sha=item["sha"],plans=hashes,nonce=nonce,runs=runs)
+        with patch.object(paired.monitor,"enqueue") as submit, patch.object(paired.flow,"lookup",return_value=None):
+            with self.assertRaisesRegex(ValueError, "缺少回执"):
+                paired.dispatch(item,plans,claim,bind,None,nonce="next")
+            submit.assert_not_called()
+        self.assertFalse(paired.available(lambda path:dict(total_count=int("cm-acceptance" in path))))
+        self.assertTrue(paired.available(lambda path:dict(total_count=0)))
+        with self.assertRaises(ValueError):
+            self.submit("open",kind="manual",origin=100,mode="auto",**fields)
+        with self.assertRaises(ValueError):
+            self.submit("open",kind="push",origin=300,sha=fields["sha"])
+
+    def test_event_identity_is_separate_from_origin_and_attempt(self):
+        message = dict(caller=self.caller,action="pair-count")
+        push = dict(event="push",path=ledger.BUILD,id=10,run_attempt=1)
+        ledger.authorize(push,message)
+        for bad in (dict(event="schedule"),dict(path=ledger.PAIR),dict(id=12),dict(run_attempt=2)):
+            with self.assertRaises(ValueError):
+                ledger.authorize({**push,**bad},message)
+        self.assertEqual(len({ledger.event("push",10), ledger.event("manual",10),ledger.event("push",11)}),3)
+
+
+class Metrics(unittest.TestCase):
+    def setUp(self):
+        self.item = dict(sha="a"*40, parent="b"*40, kind="push", mode="rebuild", created=100)
+        facts = {k:"fixed" for k in ("profile","triple","features","recipe","rustc","upstream/Cargo.lock")}
+        self.plan = dict(purpose="compare", pipeline="standard", source=dict(sha=self.item["sha"]),
+                         reuse="rebuild", platform="windows-x64", worker=dict(repository="standard"),
+                         toolchain="fixed", sccache_version="fixed", suites=["cli"])
+        counts = dict(compile_requests=20,cache_hits={"counts":{"Rust":20}},cache_misses={"counts":{"Rust":0}})
+        self.report = dict(compile_counts={"host":1},programs={"host":{"action":"compiled"}},
+                  compiler_runs=[dict(driver="cargo",exit=0)],sccache=dict(stats=counts),
+                  rust_tests=[dict(selection=[["unit","one","selected"]],cases_ms=[["unit","one",120,100]],
+                                   starts=1,exit=0,retries=0,failures=[])],
+                  suites=dict(cli=dict(action="executed",status="passed",starts=1)),
+                  build_inputs=dict(host=dict(inputs=facts)),environments=dict(worker=dict(
+                      identity=dict(arch="x86_64",execution="native"),tools={},audit={})),
+                  steps=dict(test=dict(seconds=2),smoke=dict(seconds=1)),
+                  measurements=dict(compile=dict(resources=dict(peak=dict(tree_rss_bytes=4096)))))
+        self.entry = dict(plan=self.plan, report=self.report, verified=True, digest="sha256:"+"a"*64,
+                          attempts=[dict(id=20,attempt=1,url="url",conclusion="success",
+                                         seconds=dict(queue=10,job=40,total=50))],
+                          pair_cache=dict(sha=self.item["parent"]), pair_spans=[["prepare",1,10],["build",7,21]])
+
+    def test_incremental_key_binds_the_worker_commit_not_the_cm_parent(self):
+        worker = "11b2e23e5b31c481f3896e099a23eddcdc31044b"
+        parent = "8161c119d766f809b0e772d34af7b7ce511497d6"
+        prefix = "linux-x64-mbx-g1-target-rust-0f1e5974425d-deps-21f1a909f3e614e8"
+        repo = "DS-Dev-Org/CM-build-linux-x64-mbx"
+        log = (f"2026-12-20T11:34:33Z Cache hit for restore-key: {prefix}-incremental-{worker}-run-50540644128-1\n"
+               f"2026-12-20T11:34:40Z Restored mbx cache from {prefix}\n").encode()
+        run = dict(id=50540644128, run_attempt=1, event="workflow_dispatch", actor=dict(id=367684286),
+                   path=".github/workflows/build.yml", conclusion="success", head_branch="main",
+                   repository=dict(full_name=repo), head_repository=dict(full_name=repo),
+                   display_title="CM linux-x64 " + parent, head_sha=worker)
+        plan = dict(self.plan,pipeline="mbx",platform="linux-x64",worker=dict(repository=repo))
+        def resolve(expected=prefix):
+            def read(path, binary=False):
+                self.assertEqual(path, f"repos/{repo}/actions/" + (
+                    "jobs/50/logs" if binary else "runs/50540644128/attempts/1"))
+                return log if binary else run
+            return metrics.cache_origin(read,plan,dict(mbx=dict(cache_key=expected)),dict(id=50),367684286)
+        self.assertEqual((resolve()["workflow"],resolve()["sha"]), (worker,parent))
+        self.assertIsNone(resolve("outdated"))
+        run["head_sha"] = parent
+        self.assertIsNone(resolve())
+        run["head_sha"] = worker
+        log += log
+        self.assertIsNone(resolve())
+
+    def test_overlap_and_measurement_boundaries(self):
+        sample = metrics.row(self.item,self.entry)
+        self.assertFalse(sample["errors"])
+        self.assertEqual((sample["cost"],sample["overlap"],sample["misses"]),(20,3,0))
+        self.assertEqual(sample["hits"],20)
+        self.assertEqual(metrics.row(self.item,dict(self.entry,pair_cache=None))["errors"],["unproven-parent"])
+        self.assertIn("unproven-parent", metrics.row(self.item,dict(self.entry,pair_cache=dict(sha="z"*40)))["errors"])
+        self.assertIn("program-reuse", metrics.row(self.item,dict(self.entry,report=dict(
+            self.report,compile_counts={"host":0})))["errors"])
+        fake = dict(self.report,compiler_runs=[dict(driver="other",exit=0)])
+        self.assertIn("executor",metrics.row(self.item,dict(self.entry,report=fake))["errors"])
+        stale = deepcopy(self.entry)
+        stale["report"]["rust_tests"][0]["cases_ms"] = []
+        self.assertIn("test-coverage",metrics.row(self.item,stale)["errors"])
+        self.assertIn("smoke-coverage",metrics.row(self.item,dict(self.entry,report=dict(self.report,suites={})))["errors"])
+        missed = deepcopy(self.entry)
+        missed.update(verified=False)
+        missed["attempts"][0].update(conclusion="cancelled",resource_failure="no-runner")
+        self.assertEqual(metrics.row(self.item,missed)["errors"],["no-runner"])
+        del missed["attempts"][0]["resource_failure"]
+        self.assertEqual(metrics.row(self.item,missed)["errors"],["cancelled"])
+        cold = dict(self.item,mode="cold")
+        dirty = dict(self.report,cache_policy=dict(reason="cold start",dependencies="skipped",compiler="skipped"),restore={})
+        entry = dict(self.entry,plan=dict(self.plan,reuse="cold"), report=dirty,pair_cache=None)
+        self.assertIn("warm-input",metrics.row(cold,entry)["errors"])
+        dirty["sccache"] = dict(stats=dict(compile_requests=10,cache_hits=dict(counts={})))
+        self.assertFalse(metrics.row(cold,entry)["errors"])
+
+    def test_last_five_compare_the_same_pairs_and_keep_exclusions(self):
+        history = []
+        for n in range(1,8):
+            results = {}
+            for key in ledger.TARGETS:
+                platform,lane = key.split("/")
+                data = dict(metrics.row(self.item,self.entry),platform=platform,lane=lane,origin=[key,n,1],
+                            cost=(100 if lane=="standard" else 70)+n-3)
+                if lane=="mbx" and n==6:
+                    data["environment"] = "other"
+                if lane=="mbx" and n==7:
+                    data["errors"] = ["cancelled"]
+                results[key] = data
+            history.extend(metrics.pairs(str(n),dict(self.item,created=n),results))
+        first = history[0]
+        subset = [r for r in history if r["platform"]==first["platform"]]
+        report = metrics.summarize(subset[:4]+[first])
+        group = report["groups"][first["group"]]
+        self.assertEqual(group["missing"],1)
+        self.assertIsNone(group["median_delta_seconds"])
+        self.assertIsNone(group["reduction"])
+        report = metrics.summarize(history+[first])
+        self.assertEqual(len(report["history"]),43)
+        self.assertEqual(len(report["groups"]),6)
+        self.assertEqual(sum("duplicate" in r["excluded"] for r in report["history"]),1)
+        for group in report["groups"].values():
+            self.assertEqual(group["events"],["1","2","3","4","5"])
+            self.assertEqual(group["medians"],dict(standard=100,mbx=70))
+            self.assertEqual(group["median_delta_seconds"],30)
+            self.assertEqual(group["reduction"],0.3)
+        out = StringIO()
+        metrics.render(report,out)
+        for name in ("30.0%", "duplicate", "cancelled", "mismatch-environment"):
+            self.assertIn(name,out.getvalue())
+        samples = deepcopy(subset[:5])
+        for sample in samples:
+            sample["standard"]["cost"] = 0
+        self.assertIsNone(metrics.summarize(samples)["groups"][first["group"]]["reduction"])
+        samples.append(dict(samples[-1],event="9",created=9,
+                            standard=dict(first["standard"],origin=["other",501,1]),
+                            mbx=dict(first["mbx"],origin=["other-mbx",502,1])))
+        self.assertEqual(metrics.summarize(samples)["groups"][first["group"]]["events"],["2","3","4","5","9"])
+
+
+if __name__ == "__main__":
+    unittest.main()

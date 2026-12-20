@@ -239,6 +239,7 @@ mod tests {
             "test_catalog.py",
             "test_coordination.py",
             "test_flow.py",
+            "test_paired.py",
             "test_delivery.py",
             "test_execution.py",
             "test_storage.py",

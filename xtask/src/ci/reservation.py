@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from catalog import CM, timepoint
 from coordination import Ledger, empty, consumer, RETRY
 import execution
+import delivery
+from contract import contract
 import compatibility
 import queries
 from proof import decode, exact
@@ -118,6 +120,10 @@ def latest(api):
 
 def operation(db, msg, now):
     command = msg["action"]
+    if command.startswith("pair-"):
+        import pair_ledger
+        pair_ledger.commit(db.data, msg, now)
+        return
     if command in ("storage-reserve", "storage-settle"):
         import storage_control
         storage_control.apply(db.data, storage_control.load(storage_control.POLICY), msg)
@@ -153,6 +159,7 @@ def operation(db, msg, now):
             current = db.consumers[consumer(plan)]
             current.setdefault("available", available)
             current.setdefault("caller", msg["caller"])
+            current.setdefault("pipeline", plan["pipeline"])
             current.setdefault("reader_repository", plan["worker"]["repository"])
             for token in requests:
                 p = db.producers[token]
@@ -162,7 +169,8 @@ def operation(db, msg, now):
         return
     if command == "leave":
         for cid, sub in db.consumers.items():
-            if sub["caller"] == msg["control"]:
+            if sub["caller"] == msg["control"] and (
+                    msg.get("pipeline") is None or msg["pipeline"] == sub.get("pipeline", "standard")):
                 db.unsubscribe(cid, now)
         return
     for update in msg["updates"]:
@@ -174,6 +182,7 @@ def operation(db, msg, now):
             require(
                 sub["active"]
                 and sub["caller"] == msg["caller"]
+                and sub.get("pipeline", "standard") == "standard"
                 and failed["conclusion"] == "failure"
                 and failed["infrastructure"] in RETRY
                 and failed["attempt"] == 1
@@ -201,10 +210,11 @@ def operation(db, msg, now):
                 )
                 db.data["revision"] += 1
             continue
-        if command == "deliver":
+        if command in ("deliver", "experiment"):
             sub = db.consumers[update["consumer"]]
             entry = update["entry"]
             plan = entry["plan"]
+            lane = "standard" if command == "deliver" else "mbx"
             require(
                 sub["active"]
                 and sub["caller"] == msg["caller"] == plan["dispatch"]
@@ -213,14 +223,20 @@ def operation(db, msg, now):
                 and plan["worker"]["branch"] == "main"
                 and plan["scope"] == sub["scope"]
                 and plan["line"] == "main"
-                and plan["pipeline"] == "standard"
+                and plan["pipeline"] == sub.get("pipeline", "standard") == lane
+                and plan["worker"]["repository"] == sub["reader_repository"] == entry["repository"]
                 and plan["stages"] == ["package", "report"]
                 and entry["verified"]
                 and entry["package"]["id"] > 0,
                 "禁止跨批次登记正式包",
             )
-            key = digest({k: v for k, v in plan.items() if k not in ("dispatch", "request")})
-            db.data.setdefault("packages", {})[key] = entry
+            delivery.check(plan, delivery.policy(plan), contract)
+            if lane == "mbx":
+                verified = entry["package"]["verification"]
+                require(verified["experiment"] == plan["experiment"] and verified["pipeline"] == lane
+                        and verified["request"] == plan["request"], "禁止跨路登记实验报告")
+            table, key = delivery.index(plan)
+            db.data.setdefault(table, {})[key] = entry
             continue
         if command == "expire":
             task = update["task"]
@@ -483,10 +499,16 @@ if __name__ == "__main__":
             ".github/workflows/cm-acceptance.yml",
             ".github/workflows/cm-cleanup.yml",
             ".github/workflows/cm-build.yml",
+            ".github/workflows/cm-paired.yml",
             ".github/workflows/cm-test.yml",
         ),
         "不接受候选作业的协调请求",
     )
+    if msg["action"].startswith("pair-"):
+        import pair_ledger
+        pair_ledger.authorize(controller, msg)
+    else:
+        require(controller["path"] != ".github/workflows/cm-paired.yml", "对照作业不能写日常记录")
     if msg["action"].startswith("storage-"):
         require(controller["path"] == ".github/workflows/cm-build.yml"
                 and controller["event"] in ("push", "workflow_dispatch", "schedule")

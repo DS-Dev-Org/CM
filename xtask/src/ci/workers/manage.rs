@@ -142,7 +142,7 @@ fn snapshot(root: &Path, only: Option<Kind>) -> Result<Vec<Entry>> {
             let name = repo.split_once('/').unwrap().1;
             let id = format!("r{}", targets.len());
             query.push_str(&format!(
-                r#" {id}:repository(owner:"{org}",name:"{name}"){{ nameWithOwner "#
+                r#" {id}:repository(owner:"{org}",name:"{name}"){{ nameWithOwner databaseId "#
             ));
             for branch in [Branch::Production, Branch::Test] {
                 let name = branch.name();
@@ -177,7 +177,9 @@ fn snapshot(root: &Path, only: Option<Kind>) -> Result<Vec<Entry>> {
     let mut rows = Vec::new();
     for (id, repo, platform, kind) in targets {
         let repository = &answer["data"][&id];
-        if repository["nameWithOwner"] != repo {
+        if repository["nameWithOwner"] != repo
+            || repository["databaseId"] != super::mapping::repository_id(platform, kind)?
+        {
             return Err(format!("未能核对 {repo} 身份").into());
         }
         for branch in [Branch::Production, Branch::Test] {
@@ -228,8 +230,8 @@ pub(in crate::ci) fn test_heads(
     heads(root, kind, targets, Branch::Test)
 }
 
-pub(super) fn production_heads(root: &Path, targets: &[String]) -> Result<Vec<String>> {
-    heads(root, Kind::Standard, targets, Branch::Production)
+pub(super) fn production_heads(root: &Path, kind: Kind, targets: &[String]) -> Result<Vec<String>> {
+    heads(root, kind, targets, Branch::Production)
 }
 
 fn heads(root: &Path, kind: Kind, targets: &[String], branch: Branch) -> Result<Vec<String>> {

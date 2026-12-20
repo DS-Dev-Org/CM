@@ -23,6 +23,8 @@ pub(super) struct Selection {
     sha: String,
     platforms: Vec<String>,
     pipeline: Kind,
+    bindings: Vec<Value>,
+    candidate: Option<Value>,
     stages: Vec<String>,
     suites: Vec<String>,
     reuse: Reuse,
@@ -122,9 +124,12 @@ impl Selection {
             _ if stages.iter().any(|s| s == "smoke") => csv(&super::route::FULL.join(",")),
             _ => vec![],
         };
+        let platforms = csv(get("--platforms").unwrap_or("linux-x64"));
         let selected = Self {
             sha: resolver(get("--ref").ok_or("必须指定 --ref")?)?,
-            platforms: csv(get("--platforms").unwrap_or("linux-x64")),
+            bindings: workers::mapping::manual(&platforms, pipeline)?,
+            candidate: None,
+            platforms,
             pipeline,
             stages,
             suites,
@@ -137,6 +142,21 @@ impl Selection {
     fn validate(&self) -> Result {
         if self.platforms.is_empty() {
             return Err("手动测试至少选择一个目标".into());
+        }
+        if self.bindings != workers::mapping::manual(&self.platforms, self.pipeline)? {
+            return Err("构建库、工具摘要或测试执行范围已变更".into());
+        }
+        if let Some(pr) = &self.candidate
+            && (pr["authorized"] != true
+                || pr["head_repo"] != REPOSITORY
+                || !pr["approval"].is_null()
+                || pr["source"]["sha"] != self.sha
+                || pr["source"]["pr"].as_u64().is_none_or(|n| n == 0)
+                || self.pipeline != Kind::Mbx
+                || !matches!(self.reuse, Reuse::Auto | Reuse::Retest)
+                || self.stages != ["setup", "compile", "test", "smoke", "report"])
+        {
+            return Err("追加实验仅接受同仓维护者 PR 的 mbx auto 或 retest 冒烟".into());
         }
         for (index, name) in self.platforms.iter().enumerate() {
             Platform::find(name)?;
@@ -178,7 +198,19 @@ impl Selection {
 
 pub(super) fn select(root: &Path, args: &[String]) -> Result {
     approval::trusted_checkout(root)?;
-    let selection = Selection::parse(args, |spec| revision(root, spec))?;
+    let mut candidate = None;
+    let mut selection = Selection::parse(args, |spec| {
+        if let Some(pr) = spec.strip_prefix("refs/pull/") {
+            let number = pr.strip_suffix("/merge").ok_or("需指定 PR 合并引用")?;
+            let inspected = approval::inspect(root, number.parse()?)?;
+            let sha = inspected.source.sha.clone();
+            candidate = Some(serde_json::to_value(inspected)?);
+            return Ok(sha);
+        }
+        revision(root, spec)
+    })?;
+    selection.candidate = candidate;
+    selection.validate()?;
     println!("{}", serde_json::to_string(&selection)?);
     Ok(())
 }
@@ -192,6 +224,12 @@ pub(super) fn queue(root: &Path) -> Result {
     }
     let selected: Selection = serde_json::from_str(&env::var("CM_TEST_SELECTION")?)?;
     selected.validate()?;
+    if let Some(pr) = &selected.candidate {
+        let number = pr["source"]["pr"].as_u64().ok_or("缺少 PR 编号")?;
+        if serde_json::to_value(approval::inspect(root, number)?)? != *pr {
+            return Err("实验 PR 的批准、候选或目标变更".into());
+        }
+    }
     revision(root, &selected.sha)?;
     let dispatch = Dispatch {
         sha: env::var("GITHUB_WORKFLOW_SHA")?,
@@ -204,22 +242,25 @@ pub(super) fn queue(root: &Path) -> Result {
         .iter()
         .zip(heads)
         .map(|(name, head)| {
-            candidate::make(
-                root,
-                Platform::find(name)?,
-                selected.pipeline,
-                selected.request(dispatch.clone(), head),
-            )
+            let mut request = selected.request(dispatch.clone(), head);
+            if let Some(pr) = &selected.candidate {
+                request.purpose = Purpose::Pr;
+                request.source = serde_json::from_value(pr["source"].clone())?;
+            }
+            candidate::make(root, Platform::find(name)?, selected.pipeline, request)
         })
         .collect::<Result<Vec<_>>>()?;
-    if selected.pipeline == Kind::Standard
-        && matches!(selected.reuse, Reuse::Auto | Reuse::Retest)
+    if matches!(selected.reuse, Reuse::Auto | Reuse::Retest)
         && selected.stages.iter().any(|s| s == "test")
-        && selected.sha == dispatch.sha
+        && !selected.stages.iter().any(|s| s == "package")
+        && (selected.sha == dispatch.sha || selected.candidate.is_some())
     {
         use std::process::Stdio;
-        let batch = json!({"candidate":{"authorized":true,"ref":"refs/heads/main",
-            "source":plans[0]["source"],"head_repo":REPOSITORY,"approval":null},
+        let candidate = selected.candidate.clone().unwrap_or_else(|| {
+            json!({"authorized":true,"ref":"refs/heads/main",
+                "source":plans[0]["source"],"head_repo":REPOSITORY,"approval":null})
+        });
+        let batch = json!({"candidate":candidate,
             "plans":plans,"dispatch":dispatch,"manifest": super::fingerprint::git::expected(root,&selected.sha)?});
         let mut child = command(root, "python3")
             .args(["-I", "-B", "xtask/src/ci/monitor.py"])
@@ -273,7 +314,56 @@ mod tests {
         assert_eq!(task.reuse, Reuse::Retest);
         assert_eq!(task.suites, ["cli"]);
         assert_eq!(task.stages, ["setup", "compile", "test", "smoke", "report"]);
-        assert!(parse("--ref main --pipeline mbx --reuse retest").is_err());
+        let mbx = parse("--ref main --pipeline mbx --reuse retest").unwrap();
+        assert_eq!(mbx.reuse, Reuse::Retest);
+        assert_eq!(mbx.pipeline, Kind::Mbx);
+    }
+
+    #[test]
+    fn locked_target_cannot_change_worker_architecture_tools_or_rights() {
+        let original = parse("--ref main --platforms linux-x64,windows-x64").unwrap();
+        let single = parse("--ref main --platforms linux-x64 --pipeline mbx").unwrap();
+        assert_eq!(single.bindings.len(), 1);
+        assert_eq!(single.bindings[0]["cache"], "mbx");
+        assert_eq!(original.bindings[0]["cache"], "sccache");
+        assert_eq!(original.bindings[1]["cache"], "sccache");
+        for (key, value) in [
+            ("project", json!("another")),
+            ("task", json!("tag")),
+            ("builder", json!("bazel")),
+            ("repository_id", single.bindings[0]["repository_id"].clone()),
+            ("tool_identity_sha256", json!("0".repeat(64))),
+            ("environment", original.bindings[1]["environment"].clone()),
+            ("roles", json!(["dispatch"])),
+            ("cache_write", json!(true)),
+        ] {
+            let mut changed = original.clone();
+            changed.bindings[0][key] = value;
+            assert!(changed.validate().is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn optional_pr_experiment_is_bound_to_the_maintainer_and_lane() {
+        let mut job = parse("--ref main --pipeline mbx --platforms linux-x64").unwrap();
+        let candidate = json!({"authorized":true, "approval":null, "head_repo":REPOSITORY,
+            "source":{"sha":job.sha,"pr":42}});
+        job.candidate = Some(candidate.clone());
+        job.validate().unwrap();
+        for (field, value) in [
+            ("authorized", json!(false)),
+            ("approval", json!({"review_id":1})),
+            ("head_repo", json!("another/CM")),
+            ("source", json!({"sha":"c".repeat(40),"pr":42})),
+        ] {
+            let mut changed = candidate.clone();
+            changed[field] = value;
+            job.candidate = Some(changed);
+            assert!(job.validate().is_err());
+        }
+        let mut normal = parse("--ref main").unwrap();
+        normal.candidate = Some(candidate);
+        assert!(normal.validate().is_err());
     }
 
     #[test]
@@ -378,7 +468,7 @@ mod tests {
             "--reuse cold --rebuild",
             "--stages test --suites model-io",
             "--stages package,test",
-            "--pipeline mbx --reuse auto",
+            "--pipeline blaze --reuse auto",
             "--suites unknown",
             "--purpose push",
         ] {

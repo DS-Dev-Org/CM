@@ -83,7 +83,7 @@ def enqueue(api, plan):
     repo = worker["repository"]
     branch = worker["branch"]
     if branch == "main":
-        require(plan["schema"] == 3 and plan["purpose"] == "push" and plan["pipeline"] == "standard"
+        require(plan["schema"] == 3 and plan["purpose"] == "push" and plan["pipeline"] in ("standard", "mbx")
                 and plan["source"]["pr"] is None and plan["source"]["sha"] == plan["dispatch"]["sha"]
                 and plan["line"] == "main" and plan["reuse"] == "auto", "禁止使用正式入口")
     else:
@@ -91,7 +91,7 @@ def enqueue(api, plan):
     if plan.get("schema") == 3:
         if plan["stages"] == ["package","report"]:
             import delivery
-            delivery.check(plan,dict(repository=repo,platform=plan["platform"],source=CM),contract)
+            delivery.check(plan,delivery.policy(plan),contract)
         else:
             contract(plan)
     head = api(f"repos/{repo}/git/ref/heads/{branch}")
@@ -218,7 +218,9 @@ def collect(api, entry, actor, batch=None):
                     zipfile.BadZipFile, subprocess.SubprocessError):
                 # 本平台仍失败，不得据此补编、重试或取消其他平台。
                 entry["error"] = "失败报告或来源核验失败"
-        if plan.get("schema")!=3 and run["run_attempt"] == 1 and retry_allowed(entry["attempts"]):
+        if (plan.get("schema") != 3 and plan["pipeline"] == "standard"
+                and plan["purpose"] not in ("compare", "mbx-upgrade")
+                and run["run_attempt"] == 1 and retry_allowed(entry["attempts"])):
             entry["attempts"].append(enqueue(api, plan))
             return
         entry["verified"] = False
@@ -235,6 +237,10 @@ def collect(api, entry, actor, batch=None):
         entry.update(verify_results(read, plan, run, actor, executed, batch))
         attempt["usage"] = entry.pop("usage")
         report = entry.get("report", {})
+        if plan["purpose"] == "compare":
+            import pair_metrics
+            entry["pair_spans"] = pair_metrics.phases(executed[0]["steps"])
+            entry["pair_cache"] = pair_metrics.cache_origin(read, plan, report, executed[0], actor)
         if report.get("measurements"):
             require(report["platform"] == plan["platform"], "计量目标不符")
             steps = [s for j in executed for s in j["steps"]]
@@ -514,6 +520,16 @@ def supervise(batch, actor, repositories, current, api=api, save=persist, pause=
     return state
 
 
+def current_experiment(batch):
+    number = batch["candidate"]["source"]["pr"]
+    if number is None:
+        return True
+    require(all(plan["pipeline"] == "mbx" and plan["purpose"] == "pr" for plan in batch["plans"]),
+            "追加验收不能进入标准检查")
+    actual = subprocess.check_output([os.environ["CM_COORDINATOR_XTASK"], "ci", "preflight", str(number)])
+    return json.loads(actual) == batch["candidate"]
+
+
 def manual(data):
     batch=data["batch"]
     actor=data["actor"]
@@ -527,10 +543,18 @@ def manual(data):
     work=state["flow"]
     try:
         while True:
+            if not current_experiment(batch):
+                state.update(decision="stale", results=work["results"])
+                persist(state)
+                raise ValueError("追加实验已过时，保留原批次")
             ready=flow.advance(api,batch,work,actor,enqueue,collect)
             state["results"]=work["results"]
             persist(state)
             if ready:
+                if not current_experiment(batch):
+                    state.update(decision="stale")
+                    persist(state)
+                    raise ValueError("实验完成时 PR 基线或批准已变更")
                 break
             if time.monotonic()>=deadline:
                 with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as output:

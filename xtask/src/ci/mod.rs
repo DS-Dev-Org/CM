@@ -193,6 +193,13 @@ fn capture(command: &mut Command) -> Result<Output> {
 pub(crate) fn run(root: &Path, args: &[String]) -> Result {
     authority::check(args)?;
     match args {
+        [cmd] if cmd == "lanes" => {
+            let python = if cfg!(windows) { "python" } else { "python3" };
+            run_command(command(root, python)
+                .args(["-I", "-B", "-X", "utf8", "xtask/src/ci/lanes.py"])
+                .env("CM_LANE_BINDINGS", workers::mapping::inventory()?)
+                .arg(std::env::current_exe()?))
+        }
         [cmd,target] if cmd=="verify-test-move"=>build::verify_move(root,Platform::find(target)?),
         [cmd, target] if cmd == "verify-preparation" => build::verify_matrix(root,Platform::find(target)?),
         [cmd, revision] if cmd=="source-inputs" => {

@@ -317,6 +317,12 @@ pub(super) fn make(
     options: &Options,
 ) -> Result<Plan> {
     let line = version_line(root, options)?;
+    if (kind == Kind::Mbx
+        && (matches!(options.trigger, Trigger::Tag | Trigger::Backfill) || line != "main"))
+        || (options.trigger == Trigger::MbxUpgrade && kind != Kind::Mbx)
+    {
+        return Err("实验库只接受 main 实验、预热或独立升级，禁止代发".into());
+    }
     let revision = capture(command(root, "git").args(["rev-parse", "HEAD"]))?;
     let sha = std::str::from_utf8(&revision.stdout)?.trim();
     if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
