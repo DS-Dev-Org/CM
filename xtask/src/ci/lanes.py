@@ -31,6 +31,8 @@ def inventory(xtask):
     bindings = {row["repository_id"]:row for row in json.loads(os.environ["CM_LANE_BINDINGS"])}
     registered = {k:v for k,v in registry(load(POLICY)).items() if v["backend"] in ("standard", "mbx")}
     check(len(bindings) == len(registered) == len(data["workers"]) == 12, "构建库清单不完整")
+    directory = Path("target/ci-lane-templates")
+    directory.mkdir(parents=True,exist_ok=False)
     report = dict(baseline=data["controller"], scope=data["scope"], suites=data["suites"],
                   sha=os.environ["GITHUB_SHA"], run=os.environ["GITHUB_RUN_ID"],
                   attempt=os.environ["GITHUB_RUN_ATTEMPT"], workers=[], budgets=warmup.inventory_replay())
@@ -50,6 +52,7 @@ def inventory(xtask):
                 args.append("--test")
             rendered = subprocess.check_output(args)
             digest = hashlib.sha256(rendered).hexdigest()
+            (directory / f"{rid}-{branch}.yml").write_bytes(rendered)
             entry["original"][branch] = dict(sha=sha, sha256=template)
             entry["current"][branch] = digest
             if digest != template:

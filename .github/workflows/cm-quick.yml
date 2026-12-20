@@ -42,6 +42,12 @@ jobs:
           path: target/ci-lanes.json
           retention-days: 90
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-lane-templates-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci-lane-templates/*.yml
+          retention-days: 14
+          if-no-files-found: error
       - name: 在用例计时前准备原生测试 mod
         run: cargo xtask ci test-mods linux-x64
       - name: 按范围验收 Rust 测试、文档和示例包
