@@ -9,6 +9,17 @@ if [[ ${CM_TEST_COLD:-} == true ]]; then
     export CARGO_HOME=C:/cmc-cold CARGO_NET_GIT_FETCH_WITH_CLI=true
     printf '%s\n' "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
   fi
+  # 默认入口和分库试点都在工具安装前复查实际目录。发现旧输入时保留原件并停止。
+  for input in "$CARGO_HOME" target/ci-sccache target/ci-workspace target/upstream; do
+    if [[ -L $input || -e $input ]]; then
+      [[ ! -L $input && -d $input ]] || exit 1
+      (shopt -s dotglob nullglob; entries=("$input"/*); (( ${#entries[@]} == 0 ))) || {
+        echo "cold input not empty: $input" >&2
+        exit 1
+      }
+    fi
+  done
+  echo 'CM cold input verified empty: cargo, sccache, workspace, upstream'
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
 elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   export CARGO_HOME=C:/cmc CARGO_NET_GIT_FETCH_WITH_CLI=true

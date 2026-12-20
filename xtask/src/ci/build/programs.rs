@@ -241,6 +241,7 @@ pub(super) fn assemble(
         .filter(|u| matches!(u.unit, Unit::Test { .. }))
         .collect();
     let mut upload = super::artifacts::Index::from_env()?;
+    let mut staged_us = 0_u128;
     if let Some(index) = &mut upload {
         index.required = units.iter().map(|fp| fp.unit.key()).collect();
         index.environment = report["environments"]["worker"].clone();
@@ -301,13 +302,16 @@ pub(super) fn assemble(
             "action":"compiled","size":program.size,"fingerprint":fp.digest,"unknown":fp.unknown,"sha256":program.sha256,
             "seconds":start.elapsed().as_secs_f64()
         });
-        if let Some(index) = &mut upload
-            && let Err(error) = index
+        if let Some(index) = &mut upload {
+            let begin = Instant::now();
+            let result = index
                 .stage(root, &program)
-                .and_then(|()| super::artifacts::publish_output(index))
-        {
-            report["programs"][&key]["upload_error"] = json!(error.to_string());
-            eprintln!("准备可复用测试产物失败 {error}");
+                .and_then(|()| super::artifacts::publish_output(index));
+            staged_us += begin.elapsed().as_micros();
+            if let Err(error) = result {
+                report["programs"][&key]["upload_error"] = json!(error.to_string());
+                eprintln!("准备可复用测试产物失败 {error}");
+            }
         }
         programs.insert(key, program);
         record(root, &programs)?;
@@ -319,6 +323,7 @@ pub(super) fn assemble(
             .map(|p| p.size)
             .sum::<u64>()
     );
+    report["transfers"]["stage_and_verify_us"] = json!(staged_us);
     report["transfers"]["staged_bytes"] = json!(
         upload
             .as_ref()

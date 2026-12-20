@@ -145,9 +145,21 @@ def verify_producer(plan, env, lookup):
             and row["path"]==plan["worker"]["path"] and row["run_attempt"]==1,"production.generation")
 
 
+def cold_paths(plan, env, workspace, cargo_home):
+    require(env.get("CM_TEST_COLD") == "true" and plan["reuse"] == "cold", "cold.mode")
+    for name, folder in (("checkout",workspace), ("cargo",cargo_home)):
+        require(not folder.is_symlink() and (not folder.exists() or
+                folder.is_dir() and not any(folder.iterdir())), "cold." + name)
+    return dict(checkout="empty", cargo="empty", backend="local", restore=False)
+
+
 if __name__ == "__main__":
     plan = verify(os.environ["CM_PLAN"], os.environ, registered)
     row = {"plan": plan, "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+    if plan.get("reuse") == "cold":
+        home = (Path("C:/cmc-cold") if os.environ["RUNNER_OS"] == "Windows" else
+                Path(os.environ["RUNNER_TEMP"]) / "cm-cold-cargo")
+        row["isolation"] = cold_paths(plan,os.environ,Path("cm"),home)
     Path("route.json").write_text(json.dumps(row), encoding="utf-8")
     if plan["purpose"] != "protocol":
         if plan.get("role")=="produce":

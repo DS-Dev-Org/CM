@@ -156,13 +156,14 @@ class Metrics(unittest.TestCase):
                    repository=dict(full_name=repo), head_repository=dict(full_name=repo),
                    display_title="CM linux-x64 " + parent, head_sha=worker)
         plan = dict(self.plan,pipeline="mbx",platform="linux-x64",worker=dict(repository=repo))
-        def resolve():
+        def resolve(expected=prefix):
             def read(path, binary=False):
                 self.assertEqual(path, f"repos/{repo}/actions/" + (
                     "jobs/50/logs" if binary else "runs/50540644128/attempts/1"))
                 return log if binary else run
-            return metrics.cache_origin(read,plan,{},dict(id=50),367684286)
+            return metrics.cache_origin(read,plan,dict(mbx=dict(cache_key=expected)),dict(id=50),367684286)
         self.assertEqual((resolve()["workflow"],resolve()["sha"]), (worker,parent))
+        self.assertIsNone(resolve("outdated"))
         run["head_sha"] = parent
         self.assertIsNone(resolve())
         run["head_sha"] = worker
@@ -191,7 +192,7 @@ class Metrics(unittest.TestCase):
         del missed["attempts"][0]["resource_failure"]
         self.assertEqual(metrics.row(self.item,missed)["errors"],["cancelled"])
         cold = dict(self.item,mode="cold")
-        dirty = dict(self.report,cache_policy=dict(reason="cold start",dependencies="skipped"),restore={})
+        dirty = dict(self.report,cache_policy=dict(reason="cold start",dependencies="skipped",compiler="skipped"),restore={})
         entry = dict(self.entry,plan=dict(self.plan,reuse="cold"), report=dirty,pair_cache=None)
         self.assertIn("warm-input",metrics.row(cold,entry)["errors"])
         dirty["sccache"] = dict(stats=dict(compile_requests=10,cache_hits=dict(counts={})))

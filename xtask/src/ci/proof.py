@@ -61,6 +61,9 @@ def checked(api, repo, run):
 
     route, _ = get("route", "route.json")
     require(route["run"] == str(run["id"]) and route["attempt"] == str(run["run_attempt"]), "路由尝试号")
+    if route["plan"].get("purpose") == "compare" and route["plan"].get("reuse") == "cold":
+        require(route.get("isolation") == dict(checkout="empty", cargo="empty", backend="local",restore=False),
+                "缺少检出前的冷测空目录记录")
     report, item = get("test-report", "cache-report.json")
     return route["plan"], report, item, rows
 

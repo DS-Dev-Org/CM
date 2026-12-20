@@ -18,6 +18,22 @@ def check(plan, actual=env):
 
 
 assert check(original) == original
+import tempfile
+with tempfile.TemporaryDirectory() as temp:
+    root, cargo = Path(temp) / "cm", Path(temp) / "cargo"
+    cold = gate["cold_paths"]
+    for path in (root,cargo):
+        path.mkdir()
+        args = (dict(original,reuse="cold"),dict(CM_TEST_COLD="true"),root,cargo)
+        assert cold(*args)["restore"] is False
+        (path / "old").write_bytes(b"stale")
+        try:
+            cold(*args)
+        except ValueError as error:
+            assert "cold." in str(error)
+        else:
+            raise AssertionError("cold input was not empty")
+        (path / "old").unlink()
 units = {"host":"b"*64}
 production = gate["split_plan"](original,"produce","a"*64,1,"c"*64,units)
 assert check(production) == production

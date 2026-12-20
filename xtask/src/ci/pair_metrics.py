@@ -46,7 +46,8 @@ def cache_origin(api, plan, report, job, actor):
         if len(rows) != 1:
             return None
         prefix, workflow, rid, attempt = [s.decode() for s in rows[0]]
-        if not re.search(rb"(?m)^\S+ Restored mbx cache from " + re.escape(prefix.encode()) + rb"\r?$", log):
+        if prefix != report.get("mbx",{}).get("cache_key") or not re.search(
+                rb"(?m)^\S+ Restored mbx cache from " + re.escape(prefix.encode()) + rb"\r?$", log):
             return None
         key = f"{prefix}-incremental-{workflow}-run-{rid}-{attempt}"
     run = api(f"repos/{repo}/actions/runs/{rid}/attempts/{attempt}")
@@ -104,7 +105,7 @@ def row(item, entry):
     if item["mode"] == "rebuild" and (not cache or cache["sha"] != item["parent"]):
         errors.append("unproven-parent")
     if item["mode"] == "cold" and (cache or hits or report["cache_policy"]["reason"] != "cold start"
-            or report["cache_policy"]["dependencies"] != "skipped"
+            or report["cache_policy"]["dependencies"] != "skipped" or report["cache_policy"].get("compiler") != "skipped"
             or any(v.get("status") in ("exact","prefix") for v in report["restore"].values())
             or report.get("mbx",{}).get("cache_hit")):
         errors.append("warm-input")
@@ -142,6 +143,7 @@ def row(item, entry):
                 hits=hits, misses=misses, bypasses=bypasses, requests=len(invocations),
                 tests=len(cases), suites=sorted(suites), queue=timings["queue"], runner=timings["job"],
                 total=timings["total"], transfers=entry.get("performance",{}).get("transfers",{}),
+                staging=report.get("transfers",{}),
                 test_seconds=sum(report["steps"][k]["seconds"] for k in ("test","smoke")),
                 package_seconds=report["steps"].get("package",{}).get("seconds"),
                 peak_bytes=report["measurements"]["compile"]["resources"].get("peak",{}).get("tree_rss_bytes"))
