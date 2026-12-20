@@ -291,9 +291,27 @@ def outcome(entry):
 
 
 def describe(entry, output):
+    for name, record in sorted(entry.get("programs", {}).items()):
+        origin = record["origin"]
+        number, attempt = origin["run"], origin["attempt"]
+        link = f"https://github.com/{origin['repository']}/actions/runs/{number}/attempts/{attempt}"
+        print(f"* {name} · [原始生产 {number}/{attempt}]({link}) · {origin['source']['sha']} · "
+              f"工件 {origin['id']} {origin['digest']} · SHA-256 {record['sha256']}", file=output)
+    for name, prior in entry.get("choice", {}).get("hits", {}).items():
+        source = prior["origin"]
+        url = f"https://github.com/{source['repository']}/actions/runs/{source['run']}/attempts/{source['attempt']}"
+        print(f"* {name} 继承通过 · [原始运行 {source['run']}/{source['attempt']}]({url}) · "
+              f"{source['source']['sha']} · 工件 {source['id']} {source['digest']} · "
+              f"{prior['fingerprint']}", file=output)
+    if not entry.get("verified"):
+        return
+    if entry.get("inherited"):
+        print("* 已核对全部必需证据，未派发构建库", file=output)
+        return
+
     report = entry["report"]
     host = report["programs"]["host"]
-    plan = entry["plan"]
+    plan = entry.get("wire", entry["plan"])
     print(f"* Host 编译 {report['compile_counts']['host']} 次 · {host_reason(plan, report)}", file=output)
     print(f"* 报告 {entry['artifact_id']} {entry['digest']}", file=output)
     if "test" in plan["stages"] and not plan.get("carry"):
@@ -313,6 +331,8 @@ def describe(entry, output):
         result = report.get("restore", {}).get(key, {}).get("status")
         if result in ("exact", "prefix", "miss"):
             print(f"* {key} {result}", file=output)
+    if entry.get("performance"):
+        performance.emit([entry["performance"]], output)
 
 
 def verify_quick_jobs(api, run, state=None):
@@ -408,24 +428,7 @@ def final_summary(state, result):
             for change in state.get("flow", {}).get("fallback", []):
                 if change["platform"] == plan["platform"]:
                     print(f"* 重新准备 · {change['reason']} · 工件 {change.get('ids', [])}", file=output)
-            for name, record in sorted(entry.get("programs", {}).items()):
-                origin = record["origin"]
-                number, attempt = origin["run"], origin["attempt"]
-                link = f"https://github.com/{origin['repository']}/actions/runs/{number}/attempts/{attempt}"
-                print(f"* {name} · [原始生产 {number}/{attempt}]({link}) · {origin['source']['sha']} · "
-                      f"工件 {origin['id']} {origin['digest']} · SHA-256 {record['sha256']}", file=output)
-            for name,prior in entry.get("choice",{}).get("hits",{}).items():
-                source=prior["origin"]
-                url=f"https://github.com/{source['repository']}/actions/runs/{source['run']}/attempts/{source['attempt']}"
-                print(f"* {name} 继承通过 · [原始运行 {source['run']}/{source['attempt']}]({url}) · "
-                      f"{source['source']['sha']} · 工件 {source['id']} {source['digest']} · "
-                      f"{prior['fingerprint']}", file=output)
-            if entry.get("inherited"):
-                print("* 已核对全部必需证据，未派发构建库",file=output)
-            elif entry.get("verified"):
-                describe(dict(entry,plan=entry.get("wire",entry["plan"])), output)
-                if entry.get("performance"):
-                    performance.emit([entry["performance"]], output)
+            describe(entry, output)
         for task in state.get("flow",{}).get("productions",{}).values():
             p = task["plan"]
             for item in task["attempts"]:
@@ -580,9 +583,7 @@ def manual(data):
             for row in entry["attempts"]:
                 print(f"* [{row['id']}]({row['url']})",file=output)
             if entry["verified"]:
-                describe(entry,output)
-                if entry.get("performance"):
-                    performance.emit([entry["performance"]], output)
+                describe(entry, output)
     return int(failed)
 
 

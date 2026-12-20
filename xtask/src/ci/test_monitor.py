@@ -12,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from monitor import CONTROL, CM, collect, execution_jobs, final_summary, supervise, sweep, verify_quick_jobs
+from monitor import CONTROL, CM, collect, describe, execution_jobs, final_summary, supervise, sweep, verify_quick_jobs
 from proof import artifact, check_upload, decode
 from review import decision, digest, infrastructure, matches, retry_allowed, validate_report
 
@@ -355,7 +355,7 @@ def summary(report):
         assert "40/1" in text and item["digest"] in text
         original = dict(repository=repo, run=39, attempt=1, id=413, digest="sha256:"+"9"*64,
                         source=dict(sha="a"*40))
-        inherited = dict(item, attempts=[], inherited=True,
+        inherited = dict(plan=plan, verified=True, attempts=[], inherited=True,
                          programs={"host":dict(origin=original,sha256="7"*64)},
                          choice=dict(hits={"cli":dict(origin=dict(original,run=38,id=305),
                                                        fingerprint="6"*64)}))
@@ -366,6 +366,22 @@ def summary(report):
         assert "原始生产 39/1" in text and "工件 413" in text and "7"*64 in text
         assert "原始运行 38/1" in text and "工件 305" in text and "6"*64 in text
         assert "ImageVersion" in text and original["source"]["sha"] in text and source["sha"] in text
+        for lane in ("standard", "mbx"):
+            manual = dict(plan, purpose="manual", pipeline=lane)
+            output = io.StringIO()
+            describe(dict(inherited, plan=manual), output)
+            text = output.getvalue()
+            assert "未派发构建库" in text and "原始运行 38/1" in text and "原始生产 39/1" in text
+            assert "工作区测试通过" not in text and "Host 编译" not in text
+        output = io.StringIO()
+        describe(dict(item, wire=dict(plan, stages=["smoke"])), output)
+        assert "cli executed" in output.getvalue() and "工作区测试通过" not in output.getvalue()
+        try:
+            describe(dict(plan=plan, verified=True, attempts=[attempt]), io.StringIO())
+        except KeyError as exc:
+            assert exc.args == ("report",)
+        else:
+            raise AssertionError("实跑缺少报告不能作为全命中")
         state["results"] = [item]
         item["plan"] = dict(plan, purpose="mbx-upgrade", pipeline="mbx")
         item.update(verified=False, error="实际测试失败")
