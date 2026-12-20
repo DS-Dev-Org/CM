@@ -812,7 +812,8 @@ mod tests {
         for platform in PLATFORMS {
             for kind in [Kind::Standard, Kind::Mbx] {
                 let repo = mapping::repository_id(platform, kind).unwrap();
-                let grant = json!({"repo": repo, "caller": {"run_id": 1}, "plan": "a", "ceiling": 1});
+                let grant =
+                    json!({"repo": repo, "caller": {"run_id": 1}, "plan": "a", "ceiling": 1});
                 let mut schedule = json!({"caller": grant["caller"], "decisions": {}});
                 schedule["decisions"][platform.name] =
                     json!({"repo": repo, "plan": "a", "action": "skip"});
