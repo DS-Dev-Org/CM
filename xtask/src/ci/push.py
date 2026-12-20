@@ -302,6 +302,31 @@ def trial_report(work, row, shipment):
                            package=dict(status="inherited" if shipment.get("reused") else "passed")))
 
 
+def cache_balance(work, read):
+    """仅观察当前库存，未结预留按上界扣除。不可见时不推测可用空间。"""
+    from storage_budget import capacity
+    from storage_control import cache_inventory
+    from storage_inventory import POLICY, load, registry
+    from subprocess import SubprocessError
+    policy = load(POLICY)
+    workers = registry(policy)
+    table = {}
+    for row in work["results"]:
+        plan = row["plan"]
+        platform = plan["platform"]
+        repo = workers[policy["workers"][platform][plan["pipeline"]]]
+        require(plan["worker"]["repository"] == repo["name"], "容量观测库不符")
+        slot = work["pending"].get("storage",{}).get(str(repo["id"]),{})
+        reserved = slot.get("owner",{}).get("ceiling",0)
+        try:
+            ledger = cache_inventory(policy,repo,read)
+            require(not ledger["errors"], "库存不完整")
+            table[platform] = dict(repository=repo["name"], **capacity(ledger,reserved,0))
+        except (KeyError, TypeError, ValueError, OSError, SubprocessError):
+            table[platform] = dict(repository=repo["name"], before=None, available=None, reserved=reserved)
+    return table
+
+
 def main(batch):
     require(
         batch["candidate"]["ref"] == "refs/heads/main"
@@ -357,6 +382,8 @@ def main(batch):
             if (shipment := state["deliveries"][item["plan"]["platform"]])["verified"]
         }
         save(state)
+    state["cache_balance"] = cache_balance(state["flow"], monitor.api)
+    save(state)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
         print(f"### CM main · {pipeline} · {control['sha']}", file=out)
         flow.environment_audit.emit(state["flow"], out)
@@ -366,6 +393,12 @@ def main(batch):
             label = "实验包核验" if pipeline == "mbx" else "标准交付"
             action = "复用" if shipment.get("reused") else "本次"
             print(f"* {name} · {action}{label} {shipment.get('url','无')} · 通过 {shipment['verified']}", file=out)
+            balance = state["cache_balance"][name]
+            if balance["available"] is None:
+                print("  * 缓存库存未确认，余额未知。",file=out)
+            else:
+                print(f"  * 缓存 {balance['before']} B，预留 {balance['reserved']} B，"
+                      f"保守余额 {balance['available']} B。",file=out)
             for label, records in [
                 ("实跑", item.get("proofs", {})),
                 ("继承", item.get("choice", {}).get("hits", {})),

@@ -205,6 +205,32 @@ class Flow(unittest.TestCase):
         self.assertEqual(report["totals"], dict(runs=1, compiled=1, starts=2, inherited=1, whole=0))
         self.assertIn({"totals": report["totals"]}, lines)
 
+    def test_full_hit_keeps_original_runs_separate_from_compiler_hits(self):
+        import push
+        import storage_inventory
+        plan = batch(1)["plans"][0]
+        where = dict(repository=plan["worker"]["repository"], run=90, attempt=1, id=55, digest="f"*64)
+        item = dict(plan=plan,verified=True,programs=dict(host=dict(origin=where)),choice=dict(hits={
+            k:dict(origin=dict(where,run=91)) for k in ("cli","tools","budget","extensions","resume","translation")}))
+        work = dict(results=[item])
+        row, = environment_audit.reuse_counts(work,set())
+        self.assertEqual((row["host_avoided"],row["executions_avoided"],row["reuse_rate"]), (1,6,1))
+        self.assertEqual(row["programs"]["host"]["run"],90)
+        self.assertEqual(row["tests"]["budget"]["run"],91)
+        self.assertIsNone(row["estimated_seconds"])
+        self.assertEqual(row["compiler_cache"], "not-applicable")
+        policy = storage_inventory.load(storage_inventory.POLICY)
+        repo = policy["workers"]["linux-x64"]["standard"]
+        work["pending"] = dict(storage={str(repo):dict(owner=dict(ceiling=600_000_000))})
+        with patch("storage_control.cache_inventory",return_value=dict(ledger="cache",bytes=8_000_000_000,errors=[])):
+            self.assertEqual(push.cache_balance(work,None)["linux-x64"]["available"],400_000_000)
+        with patch("storage_control.cache_inventory",side_effect=ValueError("incomplete")):
+            self.assertIsNone(push.cache_balance(work,None)["linux-x64"]["available"])
+        row, = environment_audit.reuse_counts(work,{(where["repository"],90,1)})
+        self.assertEqual(row["host_avoided"],0)
+        item["verified"] = False
+        self.assertFalse(environment_audit.reuse_counts(work,set()))
+
     def windows_history(self, number, mode="retest"):
         # 沿用历史工件分组和运行号。旧报告未采集的工具在本回放中明确使用受控样本。
         sample, rows = historical()

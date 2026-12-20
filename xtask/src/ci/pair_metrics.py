@@ -39,23 +39,24 @@ def cache_origin(api, plan, report, job, actor):
         if not match:
             return None
         rid, attempt = match.groups()
-        source = None
+        workflow = None
     else:
         log = api(f"repos/{repo}/actions/jobs/{job['id']}/logs", binary=True)
         rows = re.findall(rb"(?m)^\S+ Cache hit for (?:restore-)?key: ([\w.-]+)-incremental-([0-9a-f]{40})-run-(\d+)-(\d+)\r?$", log)
         if len(rows) != 1:
             return None
-        prefix, source, rid, attempt = [s.decode() for s in rows[0]]
+        prefix, workflow, rid, attempt = [s.decode() for s in rows[0]]
         if not re.search(rb"(?m)^\S+ Restored mbx cache from " + re.escape(prefix.encode()) + rb"\r?$", log):
             return None
-        key = f"{prefix}-incremental-{source}-run-{rid}-{attempt}"
+        key = f"{prefix}-incremental-{workflow}-run-{rid}-{attempt}"
     run = api(f"repos/{repo}/actions/runs/{rid}/attempts/{attempt}")
     title = re.fullmatch(r"CM " + re.escape(plan["platform"]) + r" ([0-9a-f]{40})",run["display_title"])
     if (not title or not worker_identity(run, repo, actor, "main") or run["id"] != int(rid)
             or run["run_attempt"] != int(attempt) or run["conclusion"] != "success"
-            or source and source != title[1]):
+            or workflow and workflow != run["head_sha"]):
         return None
-    return dict(sha=title[1], run=int(rid), attempt=int(attempt), key=digest(key),
+    # mbx 的键记录构建库提交，CM 父代由同一次受信派发的标题绑定。
+    return dict(sha=title[1], workflow=run["head_sha"], run=int(rid), attempt=int(attempt), key=digest(key),
                 runner=job["id"], repository=repo)
 
 
@@ -180,15 +181,16 @@ def summarize(history):
         values = {k:median([v[k]["cost"] for v in window]) if len(window)==5 else None
                   for k in ("standard","mbx")}
         baseline = values["standard"]
+        saved = baseline-values["mbx"] if baseline is not None else None
         totals[group] = dict(valid=len(selected), missing=5-len(window), events=[v["event"] for v in window],
-                             medians=values, reduction=(baseline-values["mbx"])/baseline if baseline else None)
+                             medians=values, median_delta_seconds=saved, reduction=saved/baseline if baseline else None)
     return dict(history=rows, groups=totals)
 
 
 def render(summary, out):
     print("## 独立编译对照", file=out)
-    print("| 平台 | 组别 | 有效对数 | 尚缺 | 标准秒 | mbx 秒 | 降幅 |", file=out)
-    print("|---|---|---:|---:|---:|---:|---:|", file=out)
+    print("| 平台 | 组别 | 有效对数 | 尚缺 | 标准秒 | mbx 秒 | 差值秒 | 降幅 |", file=out)
+    print("|---|---|---:|---:|---:|---:|---:|---:|", file=out)
     shown = set()
     for sample in reversed(summary["history"]):
         key = sample["group"]
@@ -200,7 +202,7 @@ def render(summary, out):
         rate = group["reduction"]
         cell = lambda v: "—" if v is None else f"{v:.2f}"
         print(f"| {sample['platform']} | {sample['kind']} / {sample['mode']} · {key[:8]} | {group['valid']} | "
-              f"{group['missing']} | {cell(left)} | {cell(right)} | "
+              f"{group['missing']} | {cell(left)} | {cell(right)} | {cell(group['median_delta_seconds'])} | "
               f"{'—' if rate is None else f'{rate:.1%}'} |",file=out)
     for sample in summary["history"]:
         if sample["excluded"]:

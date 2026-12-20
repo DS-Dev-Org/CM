@@ -84,6 +84,8 @@ def commit(data, msg, now):
                     "对照派发身份变化")
             for target, rid in msg["runs"].items():
                 require(item["runs"].setdefault(target, number(rid, 1)) == rid, "对照运行被替换")
+            if item["phase"] == "completed":
+                return
             item["phase"] = "dispatched" if len(item["runs"]) == len(TARGETS) else "unconfirmed"
         elif action == "pair-finish":
             require(item["phase"] in ("dispatched","completed") and item["runs"] == msg["runs"]

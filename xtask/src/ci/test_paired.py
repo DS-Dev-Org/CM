@@ -77,6 +77,7 @@ class Events(unittest.TestCase):
         linked = self.state["pairs"]["events"][key]
         results = {name:dict(verified=False,conclusion="cancelled") for name in ledger.TARGETS}
         self.submit("finish", key=key,sha=item["sha"],runs=linked["runs"],results=results)
+        self.assertEqual(bind(linked["plans"],linked["claim"],linked["runs"])["phase"], "completed")
         with self.assertRaisesRegex(ValueError, "冲突"):
             self.submit("finish", key=key,sha=item["sha"],runs=linked["runs"],
                         results={k:dict(verified=True) for k in ledger.TARGETS})
@@ -143,6 +144,31 @@ class Metrics(unittest.TestCase):
                                          seconds=dict(queue=10,job=40,total=50))],
                           pair_cache=dict(sha=self.item["parent"]), pair_spans=[["prepare",1,10],["build",7,21]])
 
+    def test_incremental_key_binds_the_worker_commit_not_the_cm_parent(self):
+        worker = "11b2e23e5b31c481f3896e099a23eddcdc31044b"
+        parent = "8161c119d766f809b0e772d34af7b7ce511497d6"
+        prefix = "linux-x64-mbx-g1-target-rust-0f1e5974425d-deps-21f1a909f3e614e8"
+        repo = "DS-Dev-Org/CM-build-linux-x64-mbx"
+        log = (f"2026-12-20T11:34:33Z Cache hit for restore-key: {prefix}-incremental-{worker}-run-50540644128-1\n"
+               f"2026-12-20T11:34:40Z Restored mbx cache from {prefix}\n").encode()
+        run = dict(id=50540644128, run_attempt=1, event="workflow_dispatch", actor=dict(id=367684286),
+                   path=".github/workflows/build.yml", conclusion="success", head_branch="main",
+                   repository=dict(full_name=repo), head_repository=dict(full_name=repo),
+                   display_title="CM linux-x64 " + parent, head_sha=worker)
+        plan = dict(self.plan,pipeline="mbx",platform="linux-x64",worker=dict(repository=repo))
+        def resolve():
+            def read(path, binary=False):
+                self.assertEqual(path, f"repos/{repo}/actions/" + (
+                    "jobs/50/logs" if binary else "runs/50540644128/attempts/1"))
+                return log if binary else run
+            return metrics.cache_origin(read,plan,{},dict(id=50),367684286)
+        self.assertEqual((resolve()["workflow"],resolve()["sha"]), (worker,parent))
+        run["head_sha"] = parent
+        self.assertIsNone(resolve())
+        run["head_sha"] = worker
+        log += log
+        self.assertIsNone(resolve())
+
     def test_overlap_and_measurement_boundaries(self):
         sample = metrics.row(self.item,self.entry)
         self.assertFalse(sample["errors"])
@@ -190,6 +216,7 @@ class Metrics(unittest.TestCase):
         report = metrics.summarize(subset[:4]+[first])
         group = report["groups"][first["group"]]
         self.assertEqual(group["missing"],1)
+        self.assertIsNone(group["median_delta_seconds"])
         self.assertIsNone(group["reduction"])
         report = metrics.summarize(history+[first])
         self.assertEqual(len(report["history"]),43)
@@ -198,6 +225,7 @@ class Metrics(unittest.TestCase):
         for group in report["groups"].values():
             self.assertEqual(group["events"],["1","2","3","4","5"])
             self.assertEqual(group["medians"],dict(standard=100,mbx=70))
+            self.assertEqual(group["median_delta_seconds"],30)
             self.assertEqual(group["reduction"],0.3)
         out = StringIO()
         metrics.render(report,out)
