@@ -18,7 +18,7 @@ import performance
 import retention
 import measurements
 from contract import contract
-from review import binding, cancel_target, decision, infrastructure, matches, require, resource_failure, retry_allowed
+from review import awaiting_title, binding, cancel_target, decision, infrastructure, matches, require, resource_failure, retry_allowed
 
 CM = "DS-Dev-Org/CM"
 CONTROL = ".github/workflows/cm-acceptance.yml"
@@ -164,6 +164,7 @@ def collect(api, entry, actor, batch=None):
         return
     run = api(path)
     require(run["id"] == rid, "派发返回的运行编号不同")
+    require(run["run_attempt"] == attempt["attempt"], "构建库尝试号已变化")
     if not matches(plan, run, actor):
         # 首次响应未能证明身份时只能继续读同一编号，不重新派发或提前取消。
         fields = (("workflow", run.get("path") != plan["worker"]["path"]),
@@ -178,9 +179,10 @@ def collect(api, entry, actor, batch=None):
         invalid = [key for key, changed in fields if changed]
         attempts = attempt.setdefault("identity_checks", [])
         attempts.append(invalid)
-        if len(attempts) < 3 and run["status"] != "completed" and invalid == ["batch"]:
+        if invalid == ["batch"] and awaiting_title(plan, attempt, run, time.time()):
             return
         raise ValueError("构建库运行身份不匹配 " + ", ".join(invalid))
+    attempt["title_confirmed"] = True
     if run["status"] != "completed":
         if producing:
             observe(api,path,run,attempt,plan["platform"],time.time())

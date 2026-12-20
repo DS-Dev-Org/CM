@@ -4,22 +4,33 @@ set -euo pipefail
 rust_host=$1
 shift
 if [[ ${CM_TEST_COLD:-} == true ]]; then
+  previous_cargo_home=${CARGO_HOME:-}
+  cold_job="${GITHUB_RUN_ID:?}/${GITHUB_RUN_ATTEMPT:?}/${GITHUB_JOB:?}"
   export CARGO_HOME="${RUNNER_TEMP:?}/cm-cold-cargo"
   if [[ ${RUNNER_OS:-} == Windows ]]; then
     export CARGO_HOME=C:/cmc-cold CARGO_NET_GIT_FETCH_WITH_CLI=true
     printf '%s\n' "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
   fi
-  # 默认入口和分库试点都在工具安装前复查实际目录。发现旧输入时保留原件并停止。
-  for input in "$CARGO_HOME" target/ci-sccache target/ci-workspace target/upstream; do
-    if [[ -L $input || -e $input ]]; then
-      [[ ! -L $input && -d $input ]] || exit 1
-      (shopt -s dotglob nullglob; entries=("$input"/*); (( ${#entries[@]} == 0 ))) || {
-        echo "cold input not empty: $input" >&2
-        exit 1
-      }
-    fi
-  done
-  echo 'CM cold input verified empty: cargo, sccache, workspace, upstream'
+  # 同一作业的 report 会再次调用 setup.sh。只有汇总可以沿用本次准备的目录。
+  if [[ $# == 8 && $1 == cargo && $2 == xtask && $3 == ci && $5 == --stage &&
+        $6 == report && $7 == --cache ]]; then
+    [[ ${CM_COLD_PREPARED:-} == "$cold_job/$4/$8" && $previous_cargo_home == "$CARGO_HOME" ]] || {
+      echo 'cold report missing matching setup' >&2
+      exit 1
+    }
+  else
+    for input in "$CARGO_HOME" target/ci-sccache target/ci-workspace target/upstream; do
+      if [[ -L $input || -e $input ]]; then
+        [[ ! -L $input && -d $input && -r $input && -x $input ]] || exit 1
+        (shopt -s dotglob nullglob; entries=("$input"/*); (( ${#entries[@]} == 0 ))) || {
+          echo "cold input not empty: $input" >&2
+          exit 1
+        }
+      fi
+    done
+    echo 'CM cold input verified empty: cargo, sccache, workspace, upstream'
+    printf 'CM_COLD_PREPARED=%s\n' "$cold_job/$4/$8" >> "$GITHUB_ENV"
+  fi
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
 elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   export CARGO_HOME=C:/cmc CARGO_NET_GIT_FETCH_WITH_CLI=true

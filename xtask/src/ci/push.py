@@ -16,7 +16,7 @@ import monitor
 from contract import contract, split_plan
 from proof import date, decode
 from reservation import ACTOR
-from review import matches, require, digest, worker_identity
+from review import awaiting_title, matches, require, digest, worker_identity
 
 STATE = Path("target/ci-main-results.json")
 
@@ -198,10 +198,11 @@ def observed(current, run):
         "交付运行、尝试或入口已变化",
     )
     if matches(plan, run, ACTOR):
+        current["title_confirmed"] = True
         return True
     checks = current.setdefault("identity_checks", [])
     checks.append(dict(field="display_title", status=run["status"]))
-    require(run["status"] != "completed" and len(checks) < 3, "交付运行标题与计划不符")
+    require(awaiting_title(plan,current,run,time.time()), "交付运行标题与计划不符")
     print(f"delivery run={current['id']} pending=display_title check={len(checks)}")
     return False
 

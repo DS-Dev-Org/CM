@@ -25,6 +25,26 @@ def worker_identity(run, repository, actor, branch="ci-test"):
             and run["actor"]["id"] == actor and run["path"] == ".github/workflows/build.yml")
 
 
+def awaiting_title(plan, attempt, run, now):
+    """派发编号和入口已核对。默认标题只允许继续 GET，不表示已经识别该批次。"""
+    platform = plan["platform"]
+    kind = plan["pipeline"]
+    backend = "sccache" if kind == "standard" else "mbx"
+    titles = {"build.yml", "CM test", f"CM test {platform} {kind}", f"CM {platform} {backend}"}
+    if (run["id"] != attempt["id"] or run["run_attempt"] != attempt["attempt"]
+            or run.get("display_title") not in titles or attempt.get("title_confirmed")):
+        return False
+    started = attempt.setdefault("title_first_seen",now)
+    if not 0 <= now - started < 30*60:
+        return False
+    if run["status"] == "queued":
+        return not attempt.get("title_running_checks")
+    if run["status"] == "in_progress":
+        attempt["title_running_checks"] = attempt.get("title_running_checks",0) + 1
+        return attempt["title_running_checks"] < 3
+    return False
+
+
 def binding(run, repository, actor):
     if not worker_identity(run, repository, actor):
         return None
