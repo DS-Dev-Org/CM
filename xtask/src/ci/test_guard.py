@@ -1,9 +1,12 @@
 """直接执行每份生成的 workflow 内嵌的入口校验，不请求外部服务。"""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
+import tempfile
 
 gate = runpy.run_path(sys.argv[1])
 verify = gate["verify"]
@@ -17,8 +20,40 @@ def check(plan, actual=env):
     return verify(json.dumps(plan), actual, lambda _: {"model-io"})
 
 
+def cold_setup(backend):
+    # 在同一临时作业中调用真实入口。替身只代替工具安装与编译，留下本次目录。
+    script = Path(__file__).resolve().with_name("setup.sh")
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        (work / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "fixed"\n')
+        for name, command in (("rustup","exit 0"),("cargo",'mkdir -p "$CARGO_HOME" && touch "$CARGO_HOME/.test"')):
+            path = work / name
+            path.write_text("#!/bin/bash\n" + command + "\n")
+            path.chmod(0o700)
+        job = dict(GITHUB_RUN_ID="50631599152", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="verify",
+                   RUNNER_OS="Linux", RUNNER_TEMP=temp, GITHUB_ENV=str(work / "env"),
+                   PATH=temp + ":" + os.environ["PATH"], CM_TEST_COLD="true")
+        def step(phase, expected, **override):
+            command = ["bash",str(script),"x86_64-unknown-linux-gnu","cargo","xtask","ci","linux-x64",
+                       "--stage",phase,"--cache",backend]
+            result = subprocess.run(command,cwd=temp,env={**job,**override},capture_output=True,text=True)
+            assert result.returncode == expected, (phase,result.stderr)
+            return result
+        stage = "setup" if backend == "mbx" else "setup,compile"
+        assert "missing matching setup" in step("report",1).stderr
+        assert "verified empty" in step(stage,0).stdout
+        job.update(line.split("=",1) for line in (work / "env").read_text().splitlines())
+        assert "not empty" in step(stage,1).stderr
+        for change in (dict(GITHUB_JOB="other"),dict(GITHUB_RUN_ATTEMPT="2"),
+                       dict(GITHUB_RUN_ID="50631622493"),dict(CARGO_HOME=temp),dict(CM_COLD_PREPARED="")):
+            assert "missing matching setup" in step("report",1,**change).stderr
+        assert "verified empty" not in step("report",0).stdout
+        assert (Path(job["CARGO_HOME"]) / ".test").is_file()
+
+
 assert check(original) == original
-import tempfile
+if sys.platform == "linux" and original["platform"] == "linux-x64":
+    cold_setup("mbx" if original["pipeline"] == "mbx" else "sccache")
 with tempfile.TemporaryDirectory() as temp:
     root, cargo = Path(temp) / "cm", Path(temp) / "cargo"
     cold = gate["cold_paths"]
