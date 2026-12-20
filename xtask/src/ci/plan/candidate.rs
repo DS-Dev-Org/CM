@@ -120,13 +120,12 @@ impl Request {
             return Err("非 PR 测试不得携带 PR 身份".into());
         }
         if self.purpose == Purpose::Push
-            && (kind != Kind::Standard
-                || self.reuse != Reuse::Auto
+            && (self.reuse != Reuse::Auto
                 || self.source.sha != self.dispatch.sha
                 || self.stages != ["setup", "compile", "test", "smoke", "report"]
                 || self.suites != super::super::route::FULL)
         {
-            return Err("仅允许普通 main 推送在标准库核验完整必需范围".into());
+            return Err("普通 main 推送必须核验当前提交的完整必需范围".into());
         }
         if self.purpose == Purpose::Protocol {
             if self.stages != ["report"] || !self.suites.is_empty() || self.reuse != Reuse::Cold {
@@ -204,7 +203,7 @@ pub(in crate::ci) fn read_only_entry(plan: &Value) -> bool {
                 plan["schema"] == 3
                     && plan["purpose"] == "push"
                     && plan["line"] == "main"
-                    && plan["pipeline"] == "standard"
+                    && matches!(plan["pipeline"].as_str(), Some("standard" | "mbx"))
                     && plan["reuse"] == "auto"
                     && plan["source"]["pr"].is_null()
                     && plan["source"]["repository"] == REPOSITORY

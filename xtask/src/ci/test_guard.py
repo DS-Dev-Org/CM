@@ -218,6 +218,10 @@ def exercise_fallbacks():
         result = policy({"reuse":mode},calls.append)
         assert result["deps"] == dependencies and result["compiler"] == compiler
         assert bool(calls) == (dependencies == "true")
+        producer = dict(production, reuse=mode)
+        assert policy(producer, calls.append)["compiler"] == compiler
+        accepted = policy(dict(producer, role="accept"), calls.append)
+        assert accepted["compiler"] == "false" and accepted["deps"] == dependencies
     def failed(path):
         raise TimeoutError()
     assert policy({"reuse":"auto"},failed)["deps"] == "false"

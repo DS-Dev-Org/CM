@@ -242,6 +242,16 @@ fn has_package(items: &Value, platform: &str, run: u64) -> bool {
 pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
     let reference = format!("refs/heads/{}", state.reference);
     let mut passed = true;
+    let results = root.join("target/ci-main-results.json");
+    let trial: Option<Value> = if state.pipeline == "mbx"
+        && state.trigger == "push"
+        && state.reference == "main"
+        && results.is_file()
+    {
+        Some(serde_json::from_slice(&fs::read(results)?)?)
+    } else {
+        None
+    };
     let mut runs = Vec::with_capacity(state.runs.len());
     for worker in state.runs {
         let success = worker.conclusion.as_deref() == Some("success");
@@ -255,6 +265,29 @@ pub(super) fn record_dispatch(root: &Path, state: Dispatch) -> Result {
             }
         };
         passed &= bytes.is_some();
+        if let Some(data) = &trial {
+            let current = &data["experiments"][&worker.platform];
+            let receipt = &data["deliveries"][&worker.platform];
+            let valid = success
+                && data["pending"] == false
+                && data["dispatch"] == current["dispatch"]
+                && current["sha"] == state.sha
+                && current["platform"] == worker.platform
+                && current["pipeline"] == "mbx"
+                && current["mbx"]["version"].as_str() == state.version.as_deref()
+                && current["experiment"]["purpose"] == "verification-only"
+                && current["package_run"].as_u64() == worker.id
+                && receipt["id"] == current["package_run"]
+                && receipt["repository"] == worker.repo
+                && receipt["verified"] == true;
+            passed &= valid;
+            runs.push(RunResult {
+                worker,
+                bytes,
+                report: valid.then(|| current.clone()),
+            });
+            continue;
+        }
         let mut report = None;
         if let Some(id) = worker.id
             && worker.conclusion.is_some()

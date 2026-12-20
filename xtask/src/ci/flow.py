@@ -59,6 +59,9 @@ def producer_manifest(plan, fingerprints, current):
 
 def reserve(api, batch):
     registered = [p["worker"] for p in batch["plans"]]
+    require(len({p["pipeline"] for p in batch["plans"]}) == 1
+            and len({p["platform"] for p in batch["plans"]}) == len(registered),
+            "每批只允许一条流水线且平台不得重复")
     _, rules = compatibility.trusted(batch["dispatch"]["sha"])
     tasks = []
     for plan in batch["plans"]:
@@ -426,7 +429,8 @@ def advance(api, batch, flow, actor, enqueue, collect):
                     continue
             if current.get("verified") is False and len(result["attempts"]) == 1:
                 failed = result["attempts"][-1]
-                if failed.get("conclusion") == "failure" and failed.get("infrastructure") in RETRY:
+                if (plan["pipeline"] == "standard" and failed.get("conclusion") == "failure"
+                        and failed.get("infrastructure") in RETRY):
                     prior = current["plan"]["request"]
                     detail = {k: failed[k] for k in ("id", "attempt", "conclusion", "infrastructure")}
                     update(
@@ -484,15 +488,16 @@ def submit_accept(api, result, actor, enqueue):
         result.pop("unconfirmed")
 
 
-def withdraw(api, actor, caller, control, *, finish=False, pause=time.sleep):
+def withdraw(api, actor, caller, control, *, finish=False, pause=time.sleep, pipeline=None):
     # 退订的控制端可以被中断。默认分支 cleanup 仍会重新检查并执行延迟取消。
-    ack = exchange(api, caller, "leave", control=control)
+    ack = exchange(api, caller, "leave", control=control, pipeline=pipeline)
     if not finish:
         return
     pending = {
         token: p
         for token, p in ack["state"]["producers"].items()
         if p["phase"] in ("dispatched", "running") and p["idle"] is not None
+        and (pipeline is None or p["plan"]["pipeline"] == pipeline)
     }
     if not pending:
         return

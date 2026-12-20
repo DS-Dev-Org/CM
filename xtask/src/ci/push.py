@@ -23,9 +23,12 @@ STATE = Path("target/ci-main-results.json")
 def packet(result, now, api):
     base = result["plan"]
     worker = base["worker"]
+    fixed = delivery.policy(base)
+    pipeline = base["pipeline"]
     require(
         result["verified"]
         and worker["branch"] == "main"
+        and worker["repository"] == fixed["repository"]
         and base["purpose"] == "push"
         and base["source"]["sha"] == base["dispatch"]["sha"],
         "当前 main 尚未验收",
@@ -44,7 +47,7 @@ def packet(result, now, api):
         host["shareable"]
         and host["origin"]["repository"] == worker["repository"]
         and host["origin"]["platform"] == base["platform"]
-        and host["origin"]["pipeline"] == "standard",
+        and host["origin"]["pipeline"] == pipeline,
         "不能交付其他范围的 Host",
     )
     receipts = {}
@@ -57,13 +60,13 @@ def packet(result, now, api):
             and row["key"] == choice["keys"][name]
             and origin["repository"] == worker["repository"]
             and origin["platform"] == base["platform"]
-            and origin["pipeline"] == "standard"
+            and origin["pipeline"] == pipeline
             and date(row["created"]) <= now < date(row["expires"]),
             "验收记录与当前选择不符",
         )
         receipts[name] = {k: origin[k] for k in ("run", "attempt", "id", "digest")}
         receipts[name].update(key=row["key"], fingerprint=row["fingerprint"], expires=row["expires"])
-    require(not execution.verify_locations(api, [host, *evidence.values()], now), "正式包依赖已失效")
+    require(not execution.verify_locations(api, [host, *evidence.values()], now, plan=base), "打包依赖已失效")
     envelope = split_plan(
         dict(base, stages=["setup", "compile", "test", "report"], suites=[]),
         "accept",
@@ -74,13 +77,12 @@ def packet(result, now, api):
         [host],
     )
     envelope.update(stages=["package", "report"], evidence=receipts)
+    if pipeline == "mbx":
+        envelope["experiment"] = delivery.experiment(Path(__file__).resolve().parents[3],
+            base["platform"], host["sha256"], fixed["recipe"])
     del envelope["request"]
     envelope["request"] = delivery.identity(envelope)
-    return delivery.check(
-        envelope,
-        dict(source=monitor.CM, platform=base["platform"], repository=worker["repository"]),
-        contract,
-    )
+    return delivery.check(envelope, fixed, contract)
 
 
 def verify_package(api, plan, run, now):
@@ -101,11 +103,13 @@ def verify_package(api, plan, run, now):
         "交付运行包含其他任务",
     )
     listing = api(path + "/artifacts?per_page=100")
-    require(listing["total_count"] == len(listing["artifacts"]) == 2, "正式包或缓存报告缺失")
+    trial = plan["pipeline"] == "mbx"
+    require(listing["total_count"] == len(listing["artifacts"]) == (1 if trial else 2), "正式包或缓存报告缺失")
     files = {a["name"]: a for a in listing["artifacts"]}
-    item = files["cm-" + plan["platform"]]
+    require("cache-report" in files and (trial or "cm-" + plan["platform"] in files), "打包工件名称不符")
     report = files["cache-report"]
-    for entry in [item, report]:
+    item = report if trial else files["cm-" + plan["platform"]]
+    for entry in files.values():
         binding = entry["workflow_run"]
         require(
             binding["id"] == run["id"]
@@ -122,6 +126,11 @@ def verify_package(api, plan, run, now):
     )
     require(
         data["request"] == plan["request"]
+        and data["pipeline"] == ("mbx" if trial else "sccache")
+        and data["dispatch"] == plan["dispatch"] and data["platform"] == plan["platform"]
+        and data["trigger"] == "push" and data["cache_write"] is False
+        and data.get("experiment") == plan.get("experiment")
+        and (not trial or data["mbx"]["version"] == plan["mbx"]["version"])
         and data["run_id"] == run["id"]
         and data["attempt"] == 1
         and data["sha"] == plan["source"]["sha"]
@@ -134,9 +143,12 @@ def verify_package(api, plan, run, now):
         "交付内容不匹配",
     )
     expiry = min(date(item["expires_at"]), date(item["created_at"]) + timedelta(days=14))
-    return dict(
+    receipt = dict(
         id=item["id"], digest=item["digest"], sha256=data["package_sha256"], expires=expiry.isoformat()
     )
+    if trial:
+        receipt["verification"] = data
+    return receipt
 
 
 def save(state):
@@ -146,13 +158,15 @@ def save(state):
 
 
 def existing(api, work, plan, now):
-    key = digest({k: v for k, v in plan.items() if k not in ("dispatch", "request")})
-    prior = work["pending"].get("packages", {}).get(key)
+    table, key = delivery.index(plan)
+    prior = work["pending"].get(table, {}).get(key)
     if not prior or now >= date(prior["package"]["expires"]):
         return None
     old = prior["plan"]
     require(
-        key == digest({k: v for k, v in old.items() if k not in ("dispatch", "request")})
+        (table, key) == delivery.index(old)
+        and old["worker"] == plan["worker"]
+        and old["pipeline"] == plan["pipeline"]
         and old["source"]["sha"] == old["dispatch"]["sha"]
         and prior["verified"]
         and prior["repository"] == plan["worker"]["repository"],
@@ -240,9 +254,8 @@ def advance(api, batch, state, clock):
             if run["conclusion"] == "success":
                 current["package"] = verify_package(api, current["plan"], run, clock())
                 current["verified"] = True
-                flow.update(
-                    api, batch, work, "deliver", [dict(consumer=flow.consumer(row["plan"]), entry=current)]
-                )
+                action = "experiment" if current["plan"]["pipeline"] == "mbx" else "deliver"
+                flow.update(api, batch, work, action, [dict(consumer=flow.consumer(row["plan"]), entry=current)])
             else:
                 current.update(verified=False, conclusion=run["conclusion"])
     return (
@@ -250,6 +263,41 @@ def advance(api, batch, state, clock):
         and len(state["deliveries"]) == len(batch["plans"])
         and all("verified" in d for d in state["deliveries"].values())
     )
+
+
+def trial_report(work, row, shipment):
+    """核验沿用的打包记录，单列当前推送真正发起的编译与实跑。"""
+    current, old = row["plan"], shipment["plan"]
+    receipt = shipment["package"]["verification"]
+    require(shipment["verified"] and current["pipeline"] == old["pipeline"] == receipt["pipeline"] == "mbx"
+            and shipment["repository"] == old["worker"]["repository"] == current["worker"]["repository"]
+            and receipt["request"] == old["request"] and receipt["experiment"] == old["experiment"]
+            and receipt["sha"] == old["source"]["sha"] and receipt["run_id"] == shipment["id"],
+            "实验回执与原始打包运行不符")
+    runs, totals = [], dict(hits=0, misses=0, bypasses=0)
+    platform = current["platform"]
+    version = current["mbx"]["version"]
+    for entry in work["productions"].values():
+        plan = entry["plan"]
+        if plan["platform"] != platform or not entry.get("verified"):
+            continue
+        report = entry["report"]
+        require(plan["pipeline"] == report["pipeline"] == "mbx" and report["mbx"]["version"] == version,
+                "实验生产工具与计划不符")
+        for key in totals:
+            n = report["mbx"]["compilations"][key]
+            require(type(n) is int and n >= 0, "缺少实际编译统计")
+            totals[key] += n
+        runs.append(dict(run=report["run_id"], attempt=report["attempt"], sha=report["sha"],
+                         compilations=report["mbx"]["compilations"], shared=plan["dispatch"] != current["dispatch"]))
+    return dict(sha=current["source"]["sha"], platform=platform, pipeline="mbx", trigger="push",
+                dispatch=current["dispatch"], tests="passed" if row.get("proofs") else "inherited",
+                executed=sorted(row.get("proofs", {})), inherited=sorted(row["choice"]["hits"]),
+                mbx=dict(version=version, compilations=totals if runs else None, productions=runs),
+                package_run=shipment["id"], package_sha=receipt["sha"], package_sha256=receipt["package_sha256"],
+                experiment=receipt["experiment"], reused=bool(shipment.get("reused")), cache_write=False,
+                steps=dict(compile=dict(status="passed" if runs else "inherited"),
+                           package=dict(status="inherited" if shipment.get("reused") else "passed")))
 
 
 def main(batch):
@@ -265,6 +313,9 @@ def main(batch):
         "推送计划无效",
     )
     control = batch["dispatch"]
+    pipeline = batch["plans"][0]["pipeline"]
+    require(pipeline in ("standard", "mbx") and all(p["pipeline"] == pipeline for p in batch["plans"]),
+            "同一推送批次不能混用两路")
     deadline = time.monotonic() + 42 * 60
     if STATE.is_file():
         state = json.loads(STATE.read_bytes())
@@ -286,24 +337,33 @@ def main(batch):
                 break
             time.sleep(25)
     except Exception:
-        flow.withdraw(monitor.api, ACTOR, control, control)
+        flow.withdraw(monitor.api, ACTOR, control, control, pipeline=pipeline)
         raise
     if state["pending"]:
         return
-    flow.withdraw(monitor.api, ACTOR, control, control)
+    flow.withdraw(monitor.api, ACTOR, control, control, pipeline=pipeline)
     if not flow.lineage.finalize(monitor.api, state["flow"]):
         for entry in state["flow"]["results"]:
             if not entry["verified"]:
                 state["deliveries"][entry["plan"]["platform"]]["verified"] = False
         state["flow"]["environment_report"] = flow.environment_audit.document(state["flow"])
         save(state)
+    if pipeline == "mbx":
+        state["experiments"] = {
+            item["plan"]["platform"]: trial_report(state["flow"], item, shipment)
+            for item in state["flow"]["results"]
+            if (shipment := state["deliveries"][item["plan"]["platform"]])["verified"]
+        }
+        save(state)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-        print("### CM main · " + control["sha"], file=out)
+        print(f"### CM main · {pipeline} · {control['sha']}", file=out)
         flow.environment_audit.emit(state["flow"], out)
         for item in state["flow"]["results"]:
             name = item["plan"]["platform"]
             shipment = state["deliveries"][name]
-            print(f"* {name} · 交付 {shipment.get('url','无')} · 通过 {shipment['verified']}", file=out)
+            label = "实验包核验" if pipeline == "mbx" else "标准交付"
+            action = "复用" if shipment.get("reused") else "本次"
+            print(f"* {name} · {action}{label} {shipment.get('url','无')} · 通过 {shipment['verified']}", file=out)
             for label, records in [
                 ("实跑", item.get("proofs", {})),
                 ("继承", item.get("choice", {}).get("hits", {})),

@@ -225,6 +225,9 @@ def decision(task, programs, history, now=None):
         ):
             del hits["rust"]
             missing["rust"] = 1
+    # 手动请求可读受信任的现有结论。实跑与后续补验只记入自己的执行记录。
+    if task["plan"].get("purpose") == "manual":
+        keys = {k: digest(["manual", task["plan"]["dispatch"], v]) for k, v in keys.items()}
     return dict(keys=keys, hits={k: v[0] for k, v in hits.items()}, missing=sorted(missing))
 
 
@@ -325,8 +328,12 @@ def verify_locations(api, records, now, *, plan=None,
             )
             reply = api(f"repos/{repo}/actions/runs/{rid}/artifacts?per_page=100")
             require(reply["total_count"] == len(reply["artifacts"]), "原始工件页不完整")
-            checked[key] = run, {a["id"]: a for a in reply["artifacts"]}
+            by_id = {a["id"]: a for a in reply["artifacts"]}
+            require(len(by_id) == reply["total_count"], "原始工件页编号重复")
+            checked[key] = run, by_id
         run, items = checked[key]
+        require(source["worker"]["sha"] == run["head_sha"]
+                and source["worker"]["branch"] == run["head_branch"], "同一原始运行的入口不一致")
         item = items.get(source["id"])
         if not item:
             missing.add(source["id"])

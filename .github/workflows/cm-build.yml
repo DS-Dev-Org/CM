@@ -30,7 +30,22 @@ jobs:
     secrets:
       CM_BUILD_APP_PRIVATE_KEY: ${{ secrets.CM_BUILD_APP_PRIVATE_KEY }}
 
+  standard:
+    name: 标准构建结论
+    needs: build
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 独立核验标准构建
+        env:
+          STANDARD: ${{ needs.build.outputs.receipt }}
+        run: python3 -I -B xtask/src/ci/lane_result.py standard
+
   summary:
+    name: 最终分路报告
     needs: [build, mbx]
     if: ${{ !cancelled() && (github.event_name == 'push' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-26.04
@@ -41,11 +56,28 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: 核对同一提交和尝试号的原始结论
+        env:
+          STANDARD: ${{ needs.build.outputs.receipt }}
+          MBX: ${{ needs.mbx.outputs.receipt }}
+        run: python3 -I -B xtask/src/ci/lane_result.py summary
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-lanes-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci-lane-results.json
+          if-no-files-found: error
+          retention-days: 90
       - name: 并排汇总构建缓存
+        if: env.CM_REPORTS_READY == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'cm-cache-*' --dir "$RUNNER_TEMP/cm-cache"
-          mapfile -t reports < <(find "$RUNNER_TEMP/cm-cache" -type f -name ci-cache-results.json)
+          mkdir -p "$RUNNER_TEMP/cm-cache"
+          for kind in standard mbx; do
+            if [[ "$kind" == mbx && "$GITHUB_REF" != refs/heads/main ]]; then continue; fi
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "cm-cache-$kind" --dir "$RUNNER_TEMP/cm-cache/$kind"
+          done
+          python3 -I -B xtask/src/ci/lane_result.py verify
+          mapfile -t reports < <(find "$RUNNER_TEMP/cm-cache" -name ci-cache-results.json)
           cargo xtask ci cache summary "${reports[@]}"

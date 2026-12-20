@@ -168,6 +168,11 @@ def cache_policy(plan, lookup):
     deps = mode != "cold"
     compiler = mode in ("auto","retest", "rebuild")
     reason = "allowed" if compiler else "dependencies only" if deps else "cold start"
+    if plan.get("schema") == 3 and plan["role"] == "accept":
+        # contract 已逐一核对完整的程序清单。验收入口不能自行补编。
+        compiler = False
+        if deps:
+            reason = "verified program set"
     if deps:
         try:
             lookup("caches?per_page=1")
@@ -303,6 +308,10 @@ def load_selected(plan, base, now):
             canonical = json.dumps(previous,sort_keys=True,separators=(",",":")).encode()
             require(hashlib.sha256(canonical).hexdigest() == ref["plan"]
                     and previous["platform"] == plan["platform"] and previous["pipeline"] == plan["pipeline"]
+                    and previous["worker"]["repository"] == plan["worker"]["repository"]
+                    and previous["worker"]["path"] == plan["worker"]["path"]
+                    and previous["worker"]["branch"] == ref["branch"]
+                    and previous["source"]["repository"] == plan["source"]["repository"]
                     and previous["worker"]["sha256"] == ref["template"] and previous["worker"]["sha"] == ref["worker"]
                     and previous["source"]["sha"] == ref["source"], "production.plan")
             if previous["schema"] == 3:

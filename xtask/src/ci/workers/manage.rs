@@ -230,8 +230,8 @@ pub(in crate::ci) fn test_heads(
     heads(root, kind, targets, Branch::Test)
 }
 
-pub(super) fn production_heads(root: &Path, targets: &[String]) -> Result<Vec<String>> {
-    heads(root, Kind::Standard, targets, Branch::Production)
+pub(super) fn production_heads(root: &Path, kind: Kind, targets: &[String]) -> Result<Vec<String>> {
+    heads(root, kind, targets, Branch::Production)
 }
 
 fn heads(root: &Path, kind: Kind, targets: &[String], branch: Branch) -> Result<Vec<String>> {

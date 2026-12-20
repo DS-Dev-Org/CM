@@ -141,7 +141,7 @@ pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<St
         .replace("@RUNNER@", platform.runner)
         .replace("@PLATFORM@", platform.name)
         .replace("@HOST@", platform.host);
-    if source != plan::candidate::REPOSITORY || kind != Kind::Standard {
+    if source != plan::candidate::REPOSITORY {
         return Ok(legacy);
     }
     let shared = render_split(source, platform, kind, true)?;
@@ -283,6 +283,9 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
         )
     };
     let delivery = if production {
+        use sha2::{Digest, Sha256};
+        let mut fixed = policy.clone();
+        fixed["recipe"] = json!(format!("{:x}", Sha256::digest(include_bytes!("delivery.py"))));
         let (prelude, _) = check
             .split_once("          if __name__ == \"__main__\":")
             .ok_or("校验入口缺失")?;
@@ -298,10 +301,18 @@ fn render_split(source: &str, platform: &Platform, kind: Kind, production: bool)
             .collect::<Vec<_>>()
             .join("\n");
         include_str!("delivery.yml")
+            .replace(
+                "@OFFICIAL_PACKAGE@",
+                if kind == Kind::Standard {
+                    include_str!("official-package.yml").trim_end()
+                } else {
+                    ""
+                },
+            )
             .replace("@GUARD@", prelude.trim_end())
             .replace("@DELIVERY@", &helper)
             .replace("@APP_ID@", &DISPATCH_ACTOR.to_string())
-            .replace("@POLICY@", &policy.to_string())
+            .replace("@POLICY@", &fixed.to_string())
             .replace(
                 "@PYTHON@",
                 if platform.host.contains("windows") {
@@ -729,8 +740,7 @@ mod tests {
                         .count()
                 };
                 assert_eq!(count(&render_test(REPOSITORY, p, kind).unwrap()), jobs);
-                let layers = if kind == Kind::Standard { 2 } else { 1 };
-                assert_eq!(count(&render(REPOSITORY, p, kind).unwrap()), jobs * layers);
+                assert_eq!(count(&render(REPOSITORY, p, kind).unwrap()), jobs * 2);
             }
         }
     }
@@ -788,11 +798,14 @@ mod tests {
                 assert_eq!(timeout(&production), expected);
                 assert!(!production.contains("@TIMEOUT_MINUTES@"));
                 let shared = production.split_once("\n  verify:\n");
-                assert_eq!(shared.is_some(), kind == Kind::Standard);
+                assert!(shared.is_some());
                 if let Some((_, jobs)) = shared {
                     assert_eq!(timeout(jobs), expected);
                     let (_, delivery) = jobs.split_once("\n  delivery:\n").unwrap();
                     assert_eq!(timeout(delivery), "20");
+                    assert_eq!(delivery.contains("path: release/cm-"), kind == Kind::Standard);
+                    assert!(delivery.contains("name: cache-report"));
+                    assert!(!delivery.contains("@OFFICIAL_PACKAGE@"));
                 }
             }
         }

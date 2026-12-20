@@ -83,7 +83,7 @@ def enqueue(api, plan):
     repo = worker["repository"]
     branch = worker["branch"]
     if branch == "main":
-        require(plan["schema"] == 3 and plan["purpose"] == "push" and plan["pipeline"] == "standard"
+        require(plan["schema"] == 3 and plan["purpose"] == "push" and plan["pipeline"] in ("standard", "mbx")
                 and plan["source"]["pr"] is None and plan["source"]["sha"] == plan["dispatch"]["sha"]
                 and plan["line"] == "main" and plan["reuse"] == "auto", "禁止使用正式入口")
     else:
@@ -91,7 +91,7 @@ def enqueue(api, plan):
     if plan.get("schema") == 3:
         if plan["stages"] == ["package","report"]:
             import delivery
-            delivery.check(plan,dict(repository=repo,platform=plan["platform"],source=CM),contract)
+            delivery.check(plan,delivery.policy(plan),contract)
         else:
             contract(plan)
     head = api(f"repos/{repo}/git/ref/heads/{branch}")

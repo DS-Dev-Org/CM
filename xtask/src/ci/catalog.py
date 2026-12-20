@@ -65,7 +65,7 @@ def access(plan, candidate, registered):
         scope=digest(scope),
         read=shared,
         publish=shared and not manual,
-        inherit=shared and not manual and mode == "auto",
+        inherit=shared and mode == "auto",
         cache_write=main and plan["cache"]["write"],
     )
 

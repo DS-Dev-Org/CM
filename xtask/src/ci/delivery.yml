@@ -14,11 +14,12 @@
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /Cargo.toml
             /LICENSE-APACHE
             /LICENSE-MIT
             /LICENSE-MPL
             /NOTICE
-      - name: 核验原始执行并交付当前提交
+      - name: 核验原始执行与打包清单
         shell: bash
         env:
           CM_PLAN: ${{ inputs.plan }}
@@ -45,12 +46,7 @@
           report = package(plan,Path("cm"),verified,Path("release"),int(env["GITHUB_RUN_ID"]),1)
           Path("cache-report.json").write_text(json.dumps(report),encoding="utf-8")
           CM_DELIVERY
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: cm-@PLATFORM@
-          path: release/cm-@PLATFORM@.tar.gz
-          if-no-files-found: error
-          retention-days: 14
+@OFFICIAL_PACKAGE@
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cache-report

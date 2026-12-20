@@ -2,6 +2,9 @@ name: CM 构建库派发
 
 on:
   workflow_call:
+    outputs:
+      receipt:
+        value: ${{ jobs.workers.outputs.receipt }}
     inputs:
       kind:
         required: true
@@ -22,6 +25,8 @@ cache-mode: none
 
 jobs:
   workers:
+    outputs:
+      receipt: ${{ steps.receipt.outputs.value }}
     if: >-
       github.repository == 'DS-Dev-Org/CM' &&
       ((github.event_name == 'push' &&
@@ -46,7 +51,9 @@ jobs:
         run: |
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           names="$(cargo xtask ci worker-names "$KIND")"
-          if [[ "$KIND" == standard && "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && -z "$CM_CI_TRIGGER" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && -z "$CM_CI_TRIGGER" ]]; then
+            [[ "$GITHUB_WORKFLOW_REF" == DS-Dev-Org/CM/.github/workflows/cm-build.yml@refs/heads/main ]]
+            [[ "$KIND" == standard || "$KIND" == mbx ]]
             names="CM,$names"
             echo 'shared=true' >> "$GITHUB_OUTPUT"
           fi
@@ -153,6 +160,7 @@ jobs:
           permission-actions: read
           permission-contents: read
       - name: 汇总结果
+        id: report
         if: "!cancelled() && steps.report-token.outcome == 'success'"
         env:
           GH_TOKEN: ${{ steps.report-token.outputs.token }}
@@ -178,3 +186,10 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
+      - name: 固定本路的原始结论
+        id: receipt
+        if: "!cancelled()"
+        env:
+          RESULT: ${{ job.status }}
+          REPORT: ${{ steps.report.outcome }}
+        run: python3 -I -B xtask/src/ci/lane_result.py record

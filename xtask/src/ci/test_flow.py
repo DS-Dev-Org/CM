@@ -22,6 +22,7 @@ import flow
 import monitor
 import queries
 import reservation
+import lane_result
 from review import digest
 from test_environment import snapshot, historical, policy, latest
 import compatibility
@@ -75,6 +76,26 @@ def batch(number):
 
 
 class Flow(unittest.TestCase):
+    def test_independent_receipts_do_not_change_when_experiment_arrives(self):
+        env = dict(GITHUB_REPOSITORY=CM, GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push",
+                   GITHUB_WORKFLOW_SHA="a"*40, GITHUB_SHA="a"*40, GITHUB_RUN_ID="21", GITHUB_RUN_ATTEMPT="1")
+        standard = dict(origin=lane_result.identity(env), lane="standard", status="success", digest="1"*64)
+        env["STANDARD"] = json.dumps(standard)
+        self.assertEqual(lane_result.results(env, False)["lanes"], {"standard": standard})
+        self.assertEqual(lane_result.results(env, True)["lanes"]["mbx"]["status"], "missing")
+        mbx = dict(standard, lane="mbx", status="failure")
+        env["MBX"] = json.dumps(mbx)
+        for _ in range(2):
+            self.assertEqual(lane_result.results(env, True)["lanes"], dict(standard=standard, mbx=mbx))
+            self.assertEqual(lane_result.results(env, False)["lanes"], {"standard": standard})
+        for key in ("sha", "run_id", "run_attempt", "workflow_sha", "ref"):
+            env["MBX"] = json.dumps(dict(mbx, origin={**mbx["origin"], key:"newer"}))
+            result = lane_result.results(env, True)["lanes"]
+            self.assertEqual(result["mbx"]["status"], "stale")
+            self.assertEqual(result["standard"], standard)
+        self.assertEqual(lane_result.results(dict(env, STANDARD=env["MBX"]), False)["lanes"]["standard"]["status"],
+                         "stale")
+
     def test_macos_partial_subscription_verifies_the_complete_original_job(self):
         # PR #43 的 50492702564 同时编译作者程序、辅助程序与 xtask。
         data = json.loads((Path(__file__).parent / "fixtures/macos-partial-production.json").read_bytes())
@@ -317,7 +338,8 @@ class Flow(unittest.TestCase):
     def test_untrusted_migration_stops_without_retry_or_rebuild(self):
         item, replies = self.migration_history()
         initial = deepcopy(self.ledger)
-        for kind, error in (("actor", "权限"), ("source", "摘要冲突"), ("bytes", "传输摘要")):
+        for kind, error in (("actor", "权限"), ("source", "摘要冲突"), ("bytes", "传输摘要"),
+                            ("page", "工件页不完整"), ("duplicate", "编号重复")):
             with self.subTest(kind=kind):
                 self.ledger = deepcopy(initial)
                 calls = []
@@ -329,6 +351,10 @@ class Flow(unittest.TestCase):
                         result["actor"]["id"] = 1
                     if kind == "source" and "artifacts?" in path:
                         result["artifacts"][0]["workflow_run"]["id"] += 1
+                    if kind in ("page", "duplicate") and "artifacts?" in path:
+                        result["total_count"] += 1
+                        if kind == "duplicate":
+                            result["artifacts"].append(result["artifacts"][0])
                     if kind == "bytes" and path.endswith("/zip"):
                         return result + b"x"
                     return result
@@ -707,6 +733,34 @@ class Flow(unittest.TestCase):
             self.assertEqual(last["choice"]["hits"]["rust"]["origin"]["run"], 3)
             self.assertEqual(last["proofs"]["cli"]["origin"]["run"], 6)
             self.assertEqual({r["run"] for r in last["wire"]["origins"]}, {2,5})
+
+    def test_tool_changes_recompile_the_whole_lane_and_a_mod_only_its_users(self):
+        def collect(api, entry, actor, context):
+            self.collect(api, entry, actor, context)
+            for program in entry["productions"]:
+                program["sha256"] = digest(program["compilation"])
+
+        for convert in (lambda x:x, self.mbx):
+            self.jobs, self.ledger = [], empty()
+            with patch.object(flow, "exchange", side_effect=self.exchange):
+                for n in (1,2,3):
+                    item = convert(batch(n))
+                    if n > 1:
+                        item["manifest"]["units"]["mod-example"]["files"]["mod-example"] = "b"*64
+                    if n == 3:
+                        item["plans"][0]["toolchain"] = "1.96.0"
+                        if item["plans"][0]["mbx"]:
+                            item["plans"][0]["mbx"]["toolchain"] = "1.96.0"
+                    before = len(self.jobs)
+                    state = flow.reserve(None, item)
+                    self.assertTrue(flow.advance(None, item, state, 7, self.enqueue, collect))
+                    made = {k for j in self.jobs[before:] if j["role"] == "produce" for k in j["units"]}
+                    if n == 2:
+                        self.assertEqual(made, {"mod-example"})
+                        self.assertEqual(state["results"][0]["choice"]["missing"], ["rust"])
+                    else:
+                        self.assertEqual(made, set(item["manifest"]["units"]))
+                        self.assertEqual(state["results"][0]["choice"]["missing"], ["cli","rust"])
 
     def test_mixed_images_preserve_all_independent_inputs(self):
         a, b = batch(1), batch(2)
@@ -1101,6 +1155,42 @@ class Flow(unittest.TestCase):
                 self.assertEqual(send.call_count, 5)
         self.assertNotIn("hidden", output.getvalue())
 
+    @staticmethod
+    def mbx(item):
+        p, = item["plans"]
+        p.update(pipeline="mbx", sccache_version=None,
+                 mbx=dict(version=Path(__file__).with_name("mbx-version.txt").read_text().strip(),
+                          toolchain=p["toolchain"], generation="g1"))
+        p["worker"]["repository"] += "-mbx"
+        return item
+
+    def test_one_push_can_finish_either_lane_without_withdrawing_the_other(self):
+        standard = batch(1)
+        experimental = self.mbx(batch(1))
+        control = standard["dispatch"]
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            for item in [standard, experimental]:
+                flow.reserve(None, item)
+            flow.withdraw(None, 7, control, control, pipeline="standard")
+            self.assertFalse(self.ledger["consumers"][flow.consumer(standard["plans"][0])]["active"])
+            self.assertTrue(self.ledger["consumers"][flow.consumer(experimental["plans"][0])]["active"])
+            flow.withdraw(None, 7, control, control, pipeline="mbx")
+            self.assertTrue(all(not row["active"] for row in self.ledger["consumers"].values()))
+
+    def test_mixed_batch_rejected_before_reservation_and_lanes_never_share(self):
+        standard = batch(1)
+        experimental = self.mbx(batch(2))
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            for extra in (standard, experimental):
+                with self.assertRaisesRegex(ValueError, "流水线"):
+                    flow.reserve(None, dict(standard, plans=standard["plans"] + extra["plans"]))
+            self.assertFalse(self.events)
+            for item in (standard, experimental):
+                work = flow.reserve(None, item)
+                self.assertTrue(flow.advance(None, item, work, 7, self.enqueue, self.collect))
+                self.assertFalse(work["results"][0]["choice"]["hits"])
+            self.assertEqual([p["pipeline"] for p in self.jobs], ["standard"] * 3 + ["mbx"] * 3)
+
     def test_ordinary_main_and_pull_requests_share_both_directions(self):
         def ordinary(number):
             b = batch(number)
@@ -1114,7 +1204,9 @@ class Flow(unittest.TestCase):
             return b
 
         with patch.object(flow, "exchange", side_effect=self.exchange):
-            for creator, consumer in ((batch(1), ordinary(2)), (ordinary(3), batch(4))):
+            for creator, consumer in ((batch(1), ordinary(2)), (ordinary(3), batch(4)),
+                                      (self.mbx(batch(1)), self.mbx(ordinary(2))),
+                                      (self.mbx(ordinary(3)), self.mbx(batch(4)))):
                 self.ledger = empty()
                 self.jobs = []
                 original = flow.reserve(None, creator)
@@ -1210,6 +1302,26 @@ class Flow(unittest.TestCase):
             reservation.exchange(poll, caller, "leave", control=caller)
         self.assertEqual(len(sent), 1)
         self.assertGreaterEqual(clock[0], 1514)
+
+    def test_late_experiment_failure_preserves_the_standard_verdict(self):
+        standard, trial = batch(1), self.mbx(batch(1))
+        def fail(api, job, actor, context):
+            if job["plan"]["role"] == "produce":
+                self.collect(api, job, actor, context)
+            else:
+                job["attempts"][-1].update(conclusion="failure", infrastructure="network")
+                job.update(verified=False, error="network")
+        with patch.object(flow, "exchange", side_effect=self.exchange):
+            slow = flow.reserve(None, trial)
+            fast = flow.reserve(None, standard)
+            self.assertTrue(flow.advance(None, standard, fast, 7, self.enqueue, self.collect))
+            verdict = deepcopy(fast["results"])
+            self.assertTrue(verdict[0]["verified"])
+            self.assertTrue(flow.advance(None, trial, slow, 7, self.enqueue, fail))
+            self.assertFalse(slow["results"][0]["verified"])
+            self.assertEqual(len(slow["results"][0]["attempts"]), 1)
+            self.assertEqual(verdict, fast["results"])
+            self.assertNotIn("retry-accept", self.events)
 
     def test_acceptance_spends_remaining_infrastructure_budget_once(self):
         with patch.object(flow, "exchange", side_effect=self.exchange):
