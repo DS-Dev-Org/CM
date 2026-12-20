@@ -1,5 +1,6 @@
 """默认分支按原始证据补验。只有每个必需范围已通过后，才允许请求正式包。"""
 
+from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import json
@@ -21,7 +22,8 @@ STATE = Path("target/ci-main-results.json")
 
 
 def packet(result, now, api):
-    base = result["plan"]
+    # 派发记录必须独立保留原始源码、模板和尝试号，避免跟随以后解析的引用变化。
+    base = deepcopy(result["plan"])
     worker = base["worker"]
     fixed = delivery.policy(base)
     pipeline = base["pipeline"]
