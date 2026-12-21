@@ -177,23 +177,63 @@ def watch_links(root, period):
     return link_intervals(sample(), period)
 
 
-def watch(root):
+def compile_resources(data, current, free, cgroup=Path("/sys/fs/cgroup"), meminfo=Path("/proc/meminfo")):
+    def memory(name):
+        try:
+            raw = (cgroup / name).read_text(encoding="ascii").strip()
+            return "max" if name == "memory.max" and raw == "max" else int(raw)
+        except (OSError, ValueError):
+            return None
+
+    available = None
+    try:
+        for line in meminfo.read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                _, kib, unit = line.split()
+                if unit == "kB":
+                    available = int(kib) * 1024
+                break
+    except (OSError, ValueError):
+        pass
+    kinds = [row[0] for row in current.values()]
+    return dict(tree_rss_bytes=sum(row[1] for row in current.values()) if current else None,
+                tree_rss_peak_bytes=data.peak.get("tree_rss_bytes"),
+                rustc=kinds.count("rustc") if current else None,
+                linkers=kinds.count("linker") if current else None,
+                mem_available_bytes=available, disk_free_bytes=free,
+                cgroup_current_bytes=memory("memory.current"), cgroup_peak_bytes=memory("memory.peak"),
+                cgroup_max_bytes=memory("memory.max"),
+                cgroup_events_total=memory_events(cgroup / "memory.events") or None)
+
+
+def watch(root, progress=False):
     done = stop_signal()
     data = Sampler()
+    next_log = data.start
     start = memory_events() if sys.platform == "linux" else {}
     while True:
         try:
             disk = shutil.disk_usage(".")
             data.peak["disk_free_min_bytes"] = min(data.peak.get("disk_free_min_bytes", disk.free), disk.free)
-            used = disk.used
+            used, free = disk.used, disk.free
         except OSError:
             data.errors.add("disk-unavailable")
-            used = None
+            used = free = None
         try:
             current = tree(process_table(), root, os.getpid())
         except (ValueError, OSError, subprocess.SubprocessError):
             current = {}
-        data.observe(current, time.monotonic(), used)
+        now = time.monotonic()
+        data.observe(current, now, used)
+        if progress and now >= next_log:
+            # stdout 只传最终报告。运行器关机时仍能从作业日志取回最近一次采样。
+            row = compile_resources(data, current, free)
+            try:
+                print("CM compile resources", json.dumps(row), file=sys.stderr, flush=True)
+            except OSError:
+                data.errors.add("progress-unavailable")
+                progress = False
+            next_log = now + 15
         if done.wait(3 if sys.platform == "win32" else 1):
             end = memory_events() if start else {}
             events = {k:end[k]-v for k,v in start.items() if k in end and end[k]>=v}
@@ -202,5 +242,8 @@ def watch(root):
 
 if __name__ == "__main__":
     root = int(sys.argv[1])
-    result = watch_links(root, int(sys.argv[3])) if sys.argv[2:3] == ["link"] else watch(root)
+    if sys.argv[2:3] == ["link"]:
+        result = watch_links(root, int(sys.argv[3]))
+    else:
+        result = watch(root, progress=sys.argv[2:3] == ["progress"])
     print(json.dumps(result, allow_nan=False))

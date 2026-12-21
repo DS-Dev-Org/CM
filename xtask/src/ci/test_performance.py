@@ -1,4 +1,5 @@
 """完整阶段、内部编译和逐项配对。所有输入均是本地数据。"""
+import io
 import json
 import os
 from copy import deepcopy
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import author_pair
@@ -122,6 +124,47 @@ class Performance(unittest.TestCase):
             self.assertEqual(resources.memory_events(p), {"oom":2, "oom_kill":1})
             p.write_text("oom invalid\n", encoding="ascii")
             self.assertEqual(resources.memory_events(p), {})
+
+    def test_compile_resources_keep_missing_values_distinct_from_zero(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            info = root / "meminfo"
+            data = resources.Sampler()
+            self.assertTrue(all(v is None for v in resources.compile_resources(data, {}, None, root, info).values()))
+            info.write_text("MemAvailable: 17 kB\n", encoding="ascii")
+            (root / "memory.max").write_text("max\n", encoding="ascii")
+            (root / "memory.current").write_text("42\n", encoding="ascii")
+            (root / "memory.peak").write_text("invalid", encoding="ascii")
+            (root / "memory.events").write_text("oom 1\noom_kill 0\n", encoding="ascii")
+            row = resources.compile_resources(data, {2: ("rustc", 8, 0)}, 0, root, info)
+            self.assertEqual(row["cgroup_events_total"], {"oom": 1, "oom_kill": 0})
+            self.assertEqual((row["mem_available_bytes"], row["disk_free_bytes"]), (17 * 1024, 0))
+            self.assertEqual((row["cgroup_max_bytes"], row["cgroup_current_bytes"]), ("max", 42))
+            self.assertIsNone(row["cgroup_peak_bytes"])
+
+    def test_compile_progress_uses_stderr_and_existing_samples(self):
+        pid = os.getpid() + 1
+        for enabled in (False, True):
+            with (
+                patch.object(resources, "stop_signal") as stop,
+                patch.object(resources, "time") as clock,
+                patch.object(resources, "process_table", return_value=[(pid, 0, "/private/rustc", 54, 0)]),
+                patch.object(resources.shutil, "disk_usage", side_effect=OSError),
+                patch.object(sys, "stderr", new_callable=io.StringIO) as err,
+                patch.object(sys, "stdout", new_callable=io.StringIO) as out,
+            ):
+                stop.return_value.wait.side_effect = [False, False, True]
+                clock.monotonic.side_effect = [0, 0, 14, 15, 16]
+                result = resources.watch(pid, progress=enabled)
+                self.assertEqual(result["samples"], 3)
+                self.assertEqual(out.getvalue(), "")
+                self.assertNotIn("private", err.getvalue())
+                lines = err.getvalue().splitlines()
+                self.assertEqual(len(lines), 2 if enabled else 0)
+                for line in lines:
+                    row = json.loads(line.removeprefix("CM compile resources "))
+                    self.assertEqual((row["rustc"], row["tree_rss_bytes"], row["tree_rss_peak_bytes"]), (1, 54, 54))
+                    self.assertIsNone(row["disk_free_bytes"])
 
     def test_partial_table(self):
         damaged = b"23 44    process exited\n"

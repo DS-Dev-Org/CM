@@ -27,7 +27,7 @@ pub(super) struct Measure {
 }
 
 impl Measure {
-    pub(super) fn begin(root: &Path) -> Self {
+    pub(super) fn begin(root: &Path, log_progress: bool) -> Self {
         let stamp = now();
         let start = Instant::now();
         let python = if cfg!(windows) { "python" } else { "python3" };
@@ -37,6 +37,7 @@ impl Measure {
             command(root, python)
                 .args(["-I", "-B", "xtask/src/ci/resources.py"])
                 .arg(std::process::id().to_string())
+                .args(log_progress.then_some("progress"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -78,7 +79,7 @@ pub(super) fn quick(
     name: &str,
     task: impl FnOnce() -> Result,
 ) -> Result {
-    let measure = Measure::begin(root);
+    let measure = Measure::begin(root, false);
     let status = task();
     let mut row = measure.finish(name);
     row["success"] = json!(status.is_ok());
