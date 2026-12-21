@@ -4,18 +4,158 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 由维护者显式运行的小型 Cargo 工程。只测准备阶段，绝不在 test/smoke 中编译。
-use serde_json::json;
+use serde_json::{Value, json};
+use std::env;
 use std::fs;
 use std::path::Path;
 
+use super::artifacts::{Index, verified};
 use super::{Cache, Platform, Result, programs, save_report};
 use crate::ci::{capture, command, fingerprint};
+
+const TEST: &str = "test-unit-lib-unit";
+const AUTHOR: &str = "test-cargo-cm-test-author";
+const CLI: &str = "aux-cargo-cm";
+const CONFIG: &str = ".config/nextest.toml";
+const EVIDENCE: &str = "target/restore-evidence";
 
 fn put(root: &Path, file: &str, data: &str) -> Result {
     let file = root.join(file);
     fs::create_dir_all(file.parent().ok_or("缺少目录")?)?;
     fs::write(file, data)?;
     Ok(())
+}
+
+fn plan(platform: &Platform) -> Value {
+    json!({"schema":2,"purpose":"pr","reuse":"auto","cache":{"write":false},
+        "source":{"pr":13,"repository":"DS-Dev-Org/CM","base_ref":"fixture","sha":"b".repeat(40)},
+        "pipeline":"standard","platform":platform.name,"environment":platform.test_environment(),
+        "worker":{"branch":"ci-test","sha":"a".repeat(40)}})
+}
+
+// 运行编号只标识隔离夹具的生产批次。摘要来自该批次实际暂存的索引和程序。
+fn stage(
+    root: &Path,
+    staging: &Path,
+    run: u64,
+    plan: &Value,
+    programs: &programs::Programs,
+) -> Result<Value> {
+    let mut index = Index {
+        version: 1,
+        run_id: run,
+        environment: Value::Null,
+        attempt: 1,
+        plan: plan.clone(),
+        programs: programs::Programs::new(),
+        required: programs.keys().cloned().collect(),
+    };
+    for program in programs.values() {
+        index.stage(root, program)?;
+    }
+    let folder = staging.join(run.to_string());
+    fs::create_dir_all(staging)?;
+    fs::rename(root.join(format!("target/ci-upload/{run}-1")), &folder)?;
+    let digest = fingerprint::hash_file(&folder.join("programs.json"))?;
+    let keys = index.programs.keys().collect::<Vec<_>>();
+    println!("fixture run={run}/1 index_sha256={digest} units={keys:?}");
+    Ok(json!({"id":run+100,"run":run,"attempt":1,"sha":plan["source"]["sha"],
+        "digest":format!("sha256:{digest}")}))
+}
+
+fn sources(staging: &Path, origins: &[Value]) -> Result {
+    let catalog = json!({"reason":"verified","sources":origins});
+    let data = serde_json::to_vec(&catalog)?;
+    fs::write(staging.join("sources.json"), data)?;
+    Ok(())
+}
+
+fn reject<T>(case: &str, result: Result<T>, expected: &str) -> Result {
+    let Err(error) = result else {
+        return Err(format!("未拒绝 {case}").into());
+    };
+    if error.to_string() != expected {
+        return Err(format!("{case} 拒绝原因不符，得到 {error}，预期 {expected}").into());
+    }
+    println!("M1-11 4.3 校验阶段拒绝 {case}，{error}");
+    Ok(())
+}
+
+fn record(source: &Path, case: &str, result: &Value) -> Result {
+    let dir = source.join(EVIDENCE).join(case);
+    fs::create_dir_all(&dir)?;
+    let data = serde_json::to_vec_pretty(result)?;
+    fs::write(dir.join("result.json"), &data)?;
+    println!("{case} result_sha256={}", fingerprint::sha(&data));
+    Ok(())
+}
+
+// 只导出本次成功执行的原始 JUnit 和可复核字段。完整环境及临时目录留在夹具内。
+fn execute(
+    source: &Path,
+    root: &Path,
+    platform: &Platform,
+    case: &str,
+    report: &mut Value,
+) -> Result {
+    save_report(root, report)?;
+    programs::run(root, platform, report)?;
+    let run = &report["rust_tests"][0];
+    let expected = if case == "move" {
+        json!([
+            ["cargo-cm::author", "commands_and_portable_package", "selected"],
+            ["cargo-cm::author", "invoke_native", "selected"],
+            ["cargo-cm::author", "new_test_pack_update_and_rejections", "selected"],
+            ["cargo-cm::author", "template_without_nextest", "selected"],
+            ["cargo-cm::author", "tool_errors_do_not_fall_back", "selected"]
+        ])
+    } else {
+        json!([["unit", "runs_in_its_own_directory_with_prebuilt_mod", "selected"]])
+    };
+    let junit = run["junit"].as_str().ok_or("缺少本轮 JUnit")?;
+    let sha = fingerprint::sha(junit.as_bytes());
+    for path in [root, source] {
+        let text = path.to_string_lossy();
+        if junit.contains(text.as_ref()) || junit.contains(&text.replace('\\', "/")) {
+            return Err("报告含工作区绝对路径，拒绝导出".into());
+        }
+    }
+    if run["selection"] != expected
+        || run["counts"]["passed"] != expected.as_array().unwrap().len()
+        || run["starts"] != 1
+        || run["retries"] != 0
+        || run["sha256"] != sha
+        || run["config_sha256"] != fingerprint::hash_file(&root.join(CONFIG))?
+    {
+        return Err(format!("{case} 实际执行记录与预期不符").into());
+    }
+    let binaries = &run["inputs"]["binaries"];
+    let programs = &report["programs"];
+    if case == "move" {
+        if binaries["cargo-cm::author"] != programs[AUTHOR]["sha256"]
+            || binaries[CLI] != programs[CLI]["sha256"]
+        {
+            return Err("作者用例没有使用本次恢复的程序".into());
+        }
+    } else if binaries["unit"] != programs[TEST]["sha256"] {
+        return Err("小型工程执行了其他测试程序".into());
+    }
+    let result = json!({
+        "case":case, "platform":platform.name, "candidate":env::var("GITHUB_SHA").ok(),
+        "evidence":run["evidence"], "uuid":run["uuid"], "sha256":sha,
+        "selection":run["selection"], "counts":run["counts"], "starts":run["starts"],
+        "retries":run["retries"], "exit":run["exit"], "fingerprint":run["fingerprint"],
+        "config_sha256":run["config_sha256"], "nextest":report["nextest_inputs"]["version"],
+        "binaries":binaries, "mods":run["inputs"]["mods"], "fixture_programs":programs,
+        "compile_counts":report["compile_counts"], "test_misses":report["test_misses"],
+        "sccache":report["sccache"]["reason"], "manifest_sha256":report["manifest_sha256"]
+    });
+    println!(
+        "{case} uuid={} junit_sha256={sha} counts={} binaries={binaries}",
+        run["uuid"], run["counts"]
+    );
+    record(source, case, &result)?;
+    put(source, &format!("{EVIDENCE}/{case}/junit.xml"), junit)
 }
 
 pub(in crate::ci) fn verify_matrix(source: &Path, platform: &Platform) -> Result {
@@ -27,21 +167,19 @@ pub(in crate::ci) fn verify_matrix(source: &Path, platform: &Platform) -> Result
     fs::create_dir_all(dest.parent().unwrap())?;
     fs::copy(&tool, &dest)?;
     fs::copy(tool.with_extension("sha256"), dest.with_extension("sha256"))?;
-    put(
-        root,
-        ".config/nextest.toml",
-        &fs::read_to_string(source.join("examples/mods/.config/nextest.toml"))?,
-    )?;
-    put(
-        root,
-        "xtask/src/ci/nextest.py",
-        &fs::read_to_string(source.join("xtask/src/ci/nextest.py"))?,
-    )?;
-    put(
-        root,
-        "xtask/src/ci/environment.py",
-        include_str!("../environment.py"),
-    )?;
+    let config = fs::read_to_string(source.join("examples/mods").join(CONFIG))?;
+    put(root, CONFIG, &config)?;
+    for module in [
+        "nextest",
+        "environment",
+        "author_deps",
+        "measurements",
+        "timeline",
+        "resources",
+    ] {
+        let path = format!("xtask/src/ci/{module}.py");
+        put(root, &path, &fs::read_to_string(source.join(&path))?)?;
+    }
     let upstream = root.join("target/upstream/codex/codex-rs");
     capture(command(root, "git").args(["init", "--quiet"]))?;
     put(root, ".gitignore", "/target/\n")?;
@@ -115,6 +253,8 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
     }
 
     let mut available = programs::Programs::new();
+    let mut rows = Vec::new();
+    let ids = ["host", "mod-a", "mod-b", TEST];
     for (file, expected) in [
         ("initial", [1, 1, 1, 1]),
         ("integration/codex/tests/model_io.py", [0, 0, 0, 0]),
@@ -140,40 +280,41 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
             available,
         )?;
         save_report(root, &report)?;
-        let counts = ["host", "mod-a", "mod-b", "test-unit-lib-unit"]
-            .map(|id| report["compile_counts"][id].as_u64().unwrap_or(u64::MAX));
-        println!("{file} {counts:?}");
-        if counts != expected {
+        let counts = &report["compile_counts"];
+        let counts = ids.map(|id| counts[id].as_u64().unwrap_or(u64::MAX));
+        let runs = report["compiler_runs"].as_array().ok_or("缺少编译记录")?;
+        let mut started = Vec::new();
+        for run in runs {
+            if run["status"] != "passed" || run["exit"] != 0 {
+                return Err(format!("{file} 编译未成功").into());
+            }
+            started.push(run["units"].clone());
+        }
+        let launches = ids.map(|id| {
+            let unit = json!([id]);
+            started.iter().filter(|keys| **keys == unit).count()
+        });
+        println!("M1-05 3.2 {file} {ids:?} counts={counts:?} launches={started:?}");
+        if counts != expected
+            || launches.map(|n| n as u64) != expected
+            || launches.iter().sum::<usize>() != runs.len()
+        {
             return Err(format!("编译次数异常 {file}，预期 {expected:?}").into());
         }
         available = programs::load(root)?;
+        let row = json!({"change":file,"compile_counts":report["compile_counts"],
+            "launches":started,"manifest_sha256":report["manifest_sha256"],
+            "programs":report["programs"]});
+        rows.push(row);
     }
-    let plan = json!({"schema":2,"purpose":"pr","reuse":"auto","cache":{"write":false},
-        "source":{"pr":13,"repository":"DS-Dev-Org/CM","base_ref":"fixture","sha":"b".repeat(40)},
-        "pipeline":"standard","platform":platform.name,"environment":platform.test_environment(),
-        "worker":{"branch":"ci-test","sha":"a".repeat(40)}});
+    let matrix = json!({"platform":platform.name,"fixture":"small-workspace","rows":rows});
+    record(source, "preparation", &matrix)?;
+    let plan = plan(platform);
     verify_groups(source, root, &upstream, platform, &available, &plan)?;
-    let mut index = super::artifacts::Index {
-        version: 1,
-        run_id: 15,
-        environment: serde_json::Value::Null,
-        attempt: 1,
-        plan: plan.clone(),
-        programs: programs::Programs::new(),
-        required: available.keys().cloned().collect(),
-    };
-    for program in available.values() {
-        index.stage(root, program)?;
-    }
     let staged = root.join("target/verified");
-    fs::create_dir_all(&staged)?;
-    fs::rename(root.join("target/ci-upload/15-1"), staged.join("15"))?;
-    fs::write(
-        staged.join("sources.json"),
-        serde_json::to_vec(&json!({"reason":"verified",
-            "sources":[{"id":31,"run":15,"attempt":1,"sha":"b".repeat(40),"digest":format!("sha256:{}","d".repeat(64))}]
-        }))?,
-    )?;
+    available.get_mut(TEST).ok_or("缺少测试程序")?.nextest = None;
+    let old = stage(root, &staged, 15, &plan, &available)?;
+    sources(&staged, std::slice::from_ref(&old))?;
     let units = fingerprint::inventory(root, platform, "none", Some(&upstream))?;
     for item in available.values() {
         fs::remove_file(item.path(root)?)?;
@@ -181,37 +322,44 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
     let mut report = json!({});
     let mut next = plan.clone();
     next["purpose"] = json!("push");
-    if !super::artifacts::verified(root, &units, &mut report, &next, &staged)?.is_empty() {
+    if !verified(root, &units, &mut report, &next, &staged)?.is_empty() {
         return Err("正式任务消费了 PR 产物".into());
     }
     next = plan.clone();
     next["source"]["pr"] = json!(66);
-    if super::artifacts::verified(root, &units, &mut report, &next, &staged).is_ok() {
-        return Err("跨 PR 恢复".into());
-    }
+    reject(
+        "跨 PR 13 → 66",
+        verified(root, &units, &mut report, &next, &staged),
+        "不能使用此来源的测试程序",
+    )?;
     next = plan.clone();
     next["pipeline"] = json!("mbx");
-    if super::artifacts::verified(root, &units, &mut report, &next, &staged).is_ok() {
-        return Err("标准与 mbx 混用".into());
-    }
+    reject(
+        "standard → mbx",
+        verified(root, &units, &mut report, &next, &staged),
+        "不能使用此来源的测试程序",
+    )?;
     let inputs = staged.join("15/programs.json");
     let original = fs::read(&inputs)?;
-    let key = "test-unit-lib-unit";
-    for field in ["file", "sha256"] {
-        let mut broken: serde_json::Value = serde_json::from_slice(&original)?;
-        broken["programs"][key][field] = json!("../../wrong");
+    for (field, bad, reason) in [
+        ("file", json!("../../wrong"), "测试程序路径越界"),
+        (
+            "sha256",
+            json!("0".repeat(64)),
+            "恢复文件校验失败 test-unit-lib-unit",
+        ),
+    ] {
+        let mut broken: Value = serde_json::from_slice(&original)?;
+        broken["programs"][TEST][field] = bad;
         fs::write(&inputs, serde_json::to_vec(&broken)?)?;
-        if super::artifacts::verified(root, &units, &mut report, &plan, &staged).is_ok() {
-            return Err(format!("未拒绝 {field}").into());
-        }
+        let attempt = verified(root, &units, &mut report, &plan, &staged);
+        reject(field, attempt, reason)?;
     }
-    let mut legacy: serde_json::Value = serde_json::from_slice(&original)?;
-    legacy["programs"][key]
-        .as_object_mut()
-        .unwrap()
-        .remove("nextest");
-    fs::write(&inputs, serde_json::to_vec(&legacy)?)?;
-    let legacy = super::artifacts::verified(root, &units, &mut report, &plan, &staged)?;
+    fs::write(&inputs, original)?;
+    let mut report = json!({});
+    let legacy = verified(root, &units, &mut report, &plan, &staged)?;
+    // 删除已校验但缺少 nextest 元数据的旧文件，防止 Cargo 直接沿用它。
+    fs::remove_file(legacy[TEST].verify(root)?)?;
     programs::assemble(
         root,
         &upstream,
@@ -221,44 +369,85 @@ fn runs_in_its_own_directory_with_prebuilt_mod() {
         &units,
         legacy,
     )?;
+    let launches = report["compiler_runs"].as_array().ok_or("缺少编译记录")?;
     if report["compile_counts"] != json!({"host":0,"mod-a":0,"mod-b":0,"test-unit-lib-unit":1})
-        || report["test_misses"][key].is_null()
+        || report["test_misses"][TEST] != "legacy: missing nextest metadata"
+        || launches.len() != 1
+        || launches[0]["units"] != json!([TEST])
     {
         return Err("旧清单没有按单元补建".into());
     }
-    println!("legacy {}", report["compile_counts"]);
-    fs::write(&inputs, original)?;
-    next = plan;
-    next["source"]["sha"] = json!("c".repeat(40));
-    let restored = super::artifacts::verified(root, &units, &mut report, &next, &staged)?;
-    if restored.len() != units.len() {
-        return Err("未完整恢复".into());
-    }
-    programs::assemble(
-        root,
-        &upstream,
-        platform,
-        Cache::None,
-        &mut report,
-        &units,
-        restored,
-    )?;
-    if report["compile_counts"]
-        .as_object()
-        .is_none_or(|items| items.values().any(|count| count != 0))
-    {
-        return Err("恢复后错误重编".into());
-    }
-    super::finish_sccache(root, platform, &mut report)?;
-    if report["sccache"]["reason"] != "all_programs_restored" {
-        return Err("全量恢复不应查询或关闭 sccache 服务".into());
-    }
-    save_report(root, &report)?;
     println!(
-        "verified artifact restore: {} units, zero builds",
-        units.len()
+        "M1-11 4.2 legacy {} {}",
+        report["test_misses"], report["compile_counts"]
     );
-    programs::run(root, platform, &mut report)?;
+    execute(source, root, platform, "legacy", &mut report)?;
+    let upgraded = programs::load(root)?;
+    let mut producer = plan.clone();
+    producer["source"]["sha"] = json!("c".repeat(40));
+    let fresh = stage(root, &staged, 16, &producer, &upgraded)?;
+    let index: Index = serde_json::from_slice(&fs::read(staged.join("16/programs.json"))?)?;
+    let meta = index.programs.get(TEST).and_then(|p| p.nextest.as_ref());
+    let meta = meta.ok_or("未生成 nextest 单元")?;
+    if index.programs.len() != 1 || meta["unit"]["version"] != 1 {
+        return Err("补建批次应只包含带 nextest 元数据的新测试程序".into());
+    }
+    println!("M1-11 4.2 nextest v1 digest={}", meta["digest"]);
+    sources(&staged, &[fresh, old])?;
+    let group = format!(
+        "{config}\n[test-groups.fixture]\nmax-threads = 1\n\
+         [[profile.ci.overrides]]\nfilter = 'package(=unit)'\ntest-group = 'fixture'\n"
+    );
+    let timeout = config.replace("30s", "31s");
+    let mut runs = std::collections::BTreeSet::new();
+    let mut executions = std::collections::BTreeSet::new();
+    runs.insert(report["rust_tests"][0]["uuid"].to_string());
+    for (case, text) in [("restored", config), ("group", group), ("timeout", timeout)] {
+        put(root, CONFIG, &text)?;
+        if fingerprint::inventory(root, platform, "none", Some(&upstream))? != units {
+            return Err(format!("{case} 改变了编译指纹").into());
+        }
+        for item in upgraded.values() {
+            fs::remove_file(item.path(root)?)?;
+        }
+        report = json!({"role":"accept"});
+        let restored = verified(root, &units, &mut report, &plan, &staged)?;
+        for id in ids {
+            let expected = if id == TEST { 16 } else { 15 };
+            let program = restored.get(id).ok_or("恢复不完整")?;
+            let origin = program.restored.as_ref().ok_or("未记录程序来源")?;
+            if origin["run"] != expected || program.sha256 != upgraded[id].sha256 {
+                return Err(format!("{case} 恢复来源或程序摘要错误 {id}").into());
+            }
+        }
+        programs::assemble(
+            root,
+            &upstream,
+            platform,
+            Cache::None,
+            &mut report,
+            &units,
+            restored,
+        )?;
+        super::finish_sccache(root, platform, &mut report)?;
+        if report["compiler_runs"] != json!([])
+            || report["sccache"]["reason"] != "all_programs_restored"
+            || !report["test_misses"].is_null()
+        {
+            return Err(format!("{case} 应完整恢复且不启动编译或 sccache").into());
+        }
+        execute(source, root, platform, case, &mut report)?;
+        let run = &report["rust_tests"][0];
+        if !runs.insert(run["uuid"].to_string())
+            || !executions.insert(run["fingerprint"].to_string())
+        {
+            return Err(format!("{case} 沿用了旧执行证据").into());
+        }
+        println!(
+            "M1-11 4.2 {case} origins=15/15/15/16 counts={} config={} execution={}",
+            report["compile_counts"], run["config_sha256"], run["fingerprint"]
+        );
+    }
     let path = root.join(super::nextest::BINARIES);
     fs::write(path, b"{}")?;
     if super::nextest::verify(root, &report).is_ok() {
@@ -282,9 +471,8 @@ fn verify_groups(
     upstream: &Path,
     platform: &Platform,
     programs: &programs::Programs,
-    plan: &serde_json::Value,
+    plan: &Value,
 ) -> Result {
-    use super::artifacts::{Index, verified};
     let units = fingerprint::inventory(root, platform, "none", Some(upstream))?;
     let mut production = plan.clone();
     production["schema"] = json!(3);
@@ -338,7 +526,8 @@ fn verify_groups(
                 json!({"fingerprint":p.fingerprint.digest,"sha256":p.sha256,"size":p.size});
         }
         fs::rename(&folder, staging.join(id.to_string()))?;
-        let digest = format!("sha256:{id:064x}");
+        let manifest = staging.join(id.to_string()).join("programs.json");
+        let digest = format!("sha256:{}", fingerprint::hash_file(&manifest)?);
         origins.push(
             json!({"id":id,"run":21,"attempt":1,"digest":digest,"name":group,
             "source":production["source"]["sha"],"worker":production["worker"]["sha"],
@@ -425,8 +614,7 @@ fn verify_groups(
         "CM import check {} us {}",
         report["import_us"], report["program_libraries"]
     );
-    save_report(root, &report)?;
-    programs::run(root, platform, &mut report)?;
+    execute(source, root, platform, "grouped", &mut report)?;
     println!("verified grouped restore: 4 origins, zero builds, one fresh test");
     Ok(())
 }
@@ -435,6 +623,37 @@ fn verify_groups(
 pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     use super::nextest;
     use crate::ci::fingerprint::Unit;
+
+    // 只给本次验证的子进程清理 PATH，不改宿主进程或 runner 上已安装的文件。
+    let path = env::var_os("PATH").ok_or("缺少工具搜索路径")?;
+    let mut paths = env::split_paths(&path).collect::<Vec<_>>();
+    let initial = paths.len();
+    let names = [
+        "cargo-cm",
+        "cargo-cm.exe",
+        "cargo-cm.cmd",
+        "cargo-cm.bat",
+        "cargo-cm.com",
+    ];
+    paths.retain(|dir| {
+        let has_cli = names.iter().any(|name| dir.join(name).is_file());
+        dir.is_absolute() && !has_cli
+    });
+    if paths.is_empty() {
+        return Err("清理后缺少工具搜索路径".into());
+    }
+    if paths.len() != initial {
+        println!("M1-11 4.3 排除 {} 个 PATH 目录", initial - paths.len());
+        let status = command(source, env::current_exe()?)
+            .args(["ci", "verify-test-move", platform.name])
+            .env("PATH", env::join_paths(paths)?)
+            .status()?;
+        if !status.success() {
+            return Err(format!("清理 PATH 后的验证失败 {status}").into());
+        }
+        return Ok(());
+    }
+    println!("M1-11 4.3 检查 {initial} 个 PATH 目录，无备用 cargo-cm");
     let temp = tempfile::tempdir()?;
     let before = temp.path().join("before");
     let after = temp.path().join("after");
@@ -496,7 +715,7 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     let mut report = json!({});
     nextest::compose(&before, platform, &cargo, &programs, &mut report)?;
     println!("full targets {}", report["nextest_inputs"]["targets"]);
-    let mut index = super::artifacts::Index {
+    let mut index = Index {
         version: 1,
         run_id: 1,
         environment: serde_json::Value::Null,
@@ -518,8 +737,8 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         ]),
     )?;
     println!("{}", std::str::from_utf8(&result.stdout)?);
-    programs.retain(|key, _| matches!(key.as_str(), "test-cargo-cm-test-author" | "aux-cargo-cm"));
-    let author = &programs["test-cargo-cm-test-author"].fingerprint;
+    programs.retain(|key, _| matches!(key.as_str(), AUTHOR | CLI));
+    let author = &programs[AUTHOR].fingerprint;
     let single = nextest::compile(
         &before,
         platform,
@@ -538,51 +757,63 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         helper.unit.key(),
         programs::Program::record(&before, helper.clone(), &path)?,
     );
+    let staged = temp.path().join("verified");
+    let plan = plan(platform);
+    let origin = stage(&before, &staged, 17, &plan, &programs)?;
+    sources(&staged, std::slice::from_ref(&origin))?;
+    let pair = programs
+        .values()
+        .map(|p| p.fingerprint.clone())
+        .collect::<Vec<_>>();
     fs::rename(&before, &after)?;
-    let old = after.join("target/ci-workspace");
-    fs::rename(&old, temp.path().join("removed"))?;
-    for p in programs.values() {
-        let file = p.path(&after)?;
-        fs::create_dir_all(file.parent().unwrap())?;
-        fs::copy(
-            temp.path().join("removed").join(file.strip_prefix(&old)?),
-            &file,
-        )?;
+    let old = after.join(nextest::TARGET);
+    fs::remove_dir_all(&old)?;
+    if before.try_exists()? || old.try_exists()? {
+        return Err("旧工作区或编译目录仍可用".into());
+    }
+
+    // 所有反例都在构造可执行清单前检查，不调用 nextest 枚举用例。
+    let mut report = json!({"role":"accept","workspace_only":true});
+    let file = staged.join("17/aux-cargo-cm.bin");
+    let mut bytes = fs::read(&file)?;
+    bytes[0] ^= 1;
+    fs::write(&file, &bytes)?;
+    let damaged = verified(&after, &pair, &mut report, &plan, &staged);
+    let expected = "恢复文件校验失败 aux-cargo-cm";
+    reject("辅助程序字节被改动", damaged, expected)?;
+    bytes[0] ^= 1;
+    fs::write(file, bytes)?;
+    let restored = verified(&after, &pair, &mut report, &plan, &staged)?;
+    for id in [AUTHOR, CLI] {
+        let item = restored.get(id).ok_or("未完整恢复作者测试与辅助程序")?;
+        if item.restored.as_ref() != Some(&origin) || item.sha256 != programs[id].sha256 {
+            return Err(format!("{id} 与本轮生产记录不符").into());
+        }
+        let sha = &item.sha256;
+        println!("M1-11 4.3 {id} restored={} sha256={sha}", item.file);
     }
     let cargo = nextest::cargo_metadata(&after)?;
-    nextest::compose(&after, platform, &cargo, &programs, &mut report)?;
-    nextest::verify(&after, &report)?;
-    report["programs"] = json!({});
-    let mut mixed = programs.clone();
-    mixed.get_mut("aux-cargo-cm").unwrap().restored = Some(json!({"run":27}));
-    if nextest::filter(&after, &mut mixed, &mut report).is_ok() {
-        return Err("接受了跨运行的作者程序".into());
-    }
-    let mut broken = programs.clone();
-    broken.get_mut("aux-cargo-cm").unwrap().sha256 = "0".repeat(64);
-    if nextest::compose(&after, platform, &cargo, &broken, &mut report).is_ok() {
-        return Err("接受了摘要不符的作者程序".into());
-    }
+    let mut mixed = restored.clone();
+    mixed.get_mut(CLI).unwrap().restored = Some(json!({"run":27}));
+    let attempt = nextest::filter(&after, &mut mixed, &mut report);
+    let expected = "作者测试与辅助程序来源或摘要不一致";
+    reject("作者程序跨批次", attempt, expected)?;
+    let mut broken = restored.clone();
+    broken.get_mut(CLI).unwrap().sha256 = "0".repeat(64);
+    let expected = format!("程序文件或摘要不符 {}", broken[CLI].file);
+    let attempt = nextest::compose(&after, platform, &cargo, &broken, &mut report);
+    reject("辅助程序摘要", attempt, &expected)?;
     for path in [
         "target/ci-workspace/debug/../debug/cargo-cm",
         "target/ci-workspace/debug/other",
     ] {
-        let mut swapped = programs.clone();
-        swapped.get_mut("aux-cargo-cm").unwrap().file = path.into();
-        if swapped["aux-cargo-cm"].verify(&after).is_ok() {
-            return Err("错误接受越界或未登记的辅助程序".into());
-        }
+        let mut swapped = restored[CLI].clone();
+        swapped.file = path.into();
+        reject(path, swapped.verify(&after), "测试程序路径越界")?;
     }
-    let mut prior = programs.clone();
-    for program in prior.values_mut() {
-        program.restored = Some(json!({"run": 1, "attempt": 1}));
-    }
-    let meta = prior
-        .get_mut("test-cargo-cm-test-author")
-        .unwrap()
-        .nextest
-        .as_mut()
-        .unwrap();
+    let mut prior = restored.clone();
+    let author = prior.get_mut(AUTHOR).ok_or("缺少作者测试")?;
+    let meta = author.nextest.as_mut().ok_or("缺少 nextest 描述")?;
     meta["unit"]["nextest"] = json!("0.9.151");
     meta["digest"] = json!(fingerprint::sha(&serde_json::to_vec(&meta["unit"])?));
     nextest::filter(&after, &mut prior, &mut report)?;
@@ -595,19 +826,19 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         return Err("恢复作者程序时未使用锁定依赖".into());
     }
     fs::rename(saved, lock)?;
-    let cli = nextest::author_helper(&after, platform, &prior)?.ok_or("恢复后缺少作者程序")?;
-    crate::ci::rust_tests::worker(
+    programs::assemble(
         &after,
+        &after.join("target/upstream/codex/codex-rs"),
         platform,
-        &[
-            "--cargo-metadata",
-            nextest::CARGO,
-            "--binaries-metadata",
-            nextest::BINARIES,
-        ],
-        Some(&cli),
+        Cache::None,
         &mut report,
+        &pair,
+        restored,
     )?;
-    println!("author relocation {}", report["rust_tests"][0]["counts"]);
+    if report["compiler_runs"] != json!([]) || before.try_exists()? {
+        return Err("作者测试搬迁后补编或访问了原目录".into());
+    }
+    execute(source, &after, platform, "move", &mut report)?;
+    println!("M1-11 4.3 author relocation {}", report["compile_counts"]);
     Ok(())
 }
