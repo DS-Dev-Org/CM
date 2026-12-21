@@ -302,6 +302,9 @@ pub(super) fn assemble(
             "action":"compiled","size":program.size,"fingerprint":fp.digest,"unknown":fp.unknown,"sha256":program.sha256,
             "seconds":start.elapsed().as_secs_f64()
         });
+        if key == "host" {
+            meter::bind_host(report, &program.sha256);
+        }
         if let Some(index) = &mut upload {
             let begin = Instant::now();
             let result = index
