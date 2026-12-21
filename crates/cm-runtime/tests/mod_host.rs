@@ -251,13 +251,23 @@ fn separate_sessions(native: &PreparedPlan) {
     assert_eq!(one.finish(TIMEOUT).code(), Some(1));
     assert_eof(&mut one);
 
-    // 只发送半帧，保留写端。强制终止等待后续字节的工作进程，另一实例继续服务。
+    // 已完成握手的实例在探测帧中途遇到 EOF，必须自行拒绝且不返回数据。
+    let (mut truncated, frame) = start(native, false).unwrap();
+    assert!(frame != first && frame != id);
+    let mut pipe = truncated.0.stdin.take().unwrap();
+    pipe.write_all(&frame[..8]).unwrap();
+    drop(pipe);
+    assert_eq!(truncated.finish(TIMEOUT).code(), Some(1));
+    assert_eof(&mut truncated);
+
+    // 另起一个实例，保留写端。故障注入需要分别核对终止请求和退出状态。
     let (mut lost, replacement) = start(native, false).unwrap();
-    assert!(replacement != first && replacement != id);
+    assert!(replacement != first && replacement != id && replacement != frame);
     let input = lost.0.stdin.as_mut().unwrap();
     input.write_all(&replacement[..8]).unwrap();
     assert!(lost.0.try_wait().unwrap().is_none());
-    let status = lost.terminate().unwrap();
+    lost.0.kill().expect("worker termination request failed");
+    let status = lost.0.wait().expect("failed to reap worker");
     assert!(!status.success());
     #[cfg(unix)]
     {
