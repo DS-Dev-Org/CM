@@ -18,6 +18,8 @@ mod cache;
 mod cpu;
 mod environment;
 mod fingerprint;
+#[cfg(test)]
+mod inventory;
 mod manual;
 mod metrics;
 pub(crate) use metrics::measure_command;
