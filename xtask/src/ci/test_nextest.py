@@ -17,6 +17,32 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class Evidence(unittest.TestCase):
+    def test_mod_host_requires_selected_cases_and_one_matching_binary(self):
+        suite = "cm-runtime::mod_host"
+        cases = [[suite, case, "selected"] for case in
+                 ("worker_requires_package", "native_plans_have_separate_workers")]
+        with tempfile.TemporaryDirectory() as target, patch.dict(os.environ, CARGO_TARGET_DIR=target):
+            path = Path(target, "debug", "cm-mod-host.exe" if os.name == "nt" else "cm-mod-host")
+            path.parent.mkdir()
+            row = {"name": "cm-mod-host", "kind": "bin-exe", "build-platform": "target",
+                   "path": str(path.relative_to(target))}
+            helpers = {"runtime": [row]}
+            data = {"rust-suites": {suite: {"package-id": "runtime", "binary-path": TOOL}},
+                    "rust-build-meta": {"target-directory": target, "non-test-binaries": helpers}}
+            with self.assertRaises(ValueError):
+                nextest.mod_host_digest(data, cases)
+            path.write_bytes(b"worker")
+            proof = nextest.execution(TOOL, "mod-host", "linux-x64", "ci", [], data, cases)
+            self.assertEqual(proof["binaries"]["aux-cm-mod-host"], nextest.checksum(path))
+            with self.assertRaises(ValueError):
+                nextest.mod_host_digest(data, cases[:1])
+            for invalid in ([], [row, row], [dict(row, path="../cm-mod-host")],
+                            [dict(row, name="cargo-cm")], [dict(row, kind="dylib")],
+                            [dict(row, **{"build-platform": "host"})]):
+                helpers["runtime"] = invalid
+                with self.assertRaises(ValueError):
+                    nextest.mod_host_digest(data, cases)
+
     def test_inventory_and_xml(self):
         with self.assertRaises(ValueError):
             nextest.inventory({"rust-suites": {}})

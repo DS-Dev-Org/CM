@@ -37,6 +37,8 @@ def execution(tool, scope, target, config, args, data, selection):
     binaries = {name: checksum(suite["binary-path"]) for name, suite in suites.items()}
     if os.getenv("CM_AUTHOR_BIN"):
         binaries["aux-cargo-cm"] = checksum(os.environ["CM_AUTHOR_BIN"])
+    if scope == "mod-host":
+        binaries["aux-cm-mod-host"] = mod_host_digest(data, selection)
     ignored = []
     for name, case, status in selection:
         if status != "selected":
@@ -208,18 +210,39 @@ def quick_inputs(directory, args, result):
     return ["--cargo-metadata", str(metadata)]
 
 
-def author_tool(data):
-    target = data["rust-suites"].get("cargo-cm::author")
+def listed_tool(data, suite, name):
+    target = data["rust-suites"].get(suite)
     if not target:
         return None
     meta = data["rust-build-meta"]
     helpers = meta["non-test-binaries"].get(target["package-id"], [])
-    binary = "debug/cargo-cm" + (".exe" if os.name == "nt" else "")
+    binary = "debug/" + name + (".exe" if os.name == "nt" else "")
     for row in helpers:
-        if (row["name"] == "cargo-cm" and row["kind"] == "bin-exe" and row["build-platform"] == "target"
+        if (row["name"] == name and row["kind"] == "bin-exe" and row["build-platform"] == "target"
                 and Path(row["path"]) == Path(binary)):
             return (Path(meta["target-directory"]) / binary).resolve()
     return None
+
+
+def mod_host_digest(data, selection):
+    suite = "cm-runtime::mod_host"
+    cases = {case for name, case, status in selection if name == suite and status == "selected"}
+    if (set(data["rust-suites"]) != {suite}
+            or not {"worker_requires_package", "native_plans_have_separate_workers"} <= cases):
+        raise ValueError("missing mod host cases")
+    package = data["rust-suites"][suite]["package-id"]
+    helpers = data["rust-build-meta"]["non-test-binaries"]
+    path = listed_tool(data, suite, "cm-mod-host")
+    expected = Path(os.environ["CARGO_TARGET_DIR"]).resolve() / "debug"
+    if (set(helpers) != {package} or len(helpers[package]) != 1
+            or path != expected / ("cm-mod-host.exe" if os.name == "nt" else "cm-mod-host")
+            or not path.is_file()):
+        raise ValueError("invalid mod host helper")
+    return checksum(path)
+
+
+def author_tool(data):
+    return listed_tool(data, "cargo-cm::author", "cargo-cm")
 
 
 def listed_author(data):
@@ -240,7 +263,7 @@ def execute(tool, scope, platform, dest, args, tmp):
     config = Path(".config/nextest.toml")
     base = [tool, "nextest"]
     common = ["--profile", "ci", "--config-file", str(config.resolve())]
-    quick = scope in ("workspace", "abi", "sdk", "runtime", "examples") and "--locked" in args
+    quick = scope in ("workspace", "abi", "sdk", "runtime", "examples", "mod-host") and "--locked" in args
     try:
         junit.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
@@ -273,6 +296,9 @@ def execute(tool, scope, platform, dest, args, tmp):
         with tempfile.TemporaryDirectory(prefix="cm-timing-") as trace:
             env = dict(os.environ, CM_TEST_TRACES=trace)
             env.pop("CM_AUTHOR_PROJECTS",None)
+            env.pop("CM_TEST_MOD_HOST_SHA256", None)
+            if scope == "mod-host":
+                env["CM_TEST_MOD_HOST_SHA256"] = result["inputs"]["binaries"]["aux-cm-mod-host"]
             mode = author_deps.selection(platform, expected, env)
             result["author_dependencies"] = dict(status=mode)
             if mode == "prepare":
@@ -297,6 +323,8 @@ def execute(tool, scope, platform, dest, args, tmp):
         raw = junit.read_bytes()
         output.write_bytes(raw)
         result.update(parse(raw, expected, platform.startswith("windows-")))
+        if scope == "mod-host" and mod_host_digest(data, result["selection"]) != env["CM_TEST_MOD_HOST_SHA256"]:
+            raise ValueError("mod host helper changed during execution")
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError, subprocess.CalledProcessError) as exc:
         result["error"] = f"{type(exc).__name__} during list/run/JUnit validation"
         print(exc, file=sys.stderr)
