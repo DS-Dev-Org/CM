@@ -1,0 +1,98 @@
+{
+  "schema": "cm/test-links/1",
+  "history": "9e10997e0910bca47dcfcd6a30fac4931a39ebbc",
+  "missing_entries": [
+    ["m01-zip-traversal", "m01-zip-total-byte-limit", 19, "原 package 验证入口已移动，需对照 loader"],
+    ["g01-qualification-matrix", "g01-unsupported-signature", 32, "未指定旧钩子的替代入口"],
+    ["s03-index-envelope", "s03-revoked-record", 31, "缺少原定的独立 index 集成测试"],
+    ["program-empty", "program-reenable-abc", 18, "缺少原定的 xtask smoke"],
+    ["review-nondestructive", "review-plug-and-play", 6, "未指定旧审阅入口的替代实现"]
+  ],
+  "bindings": [
+    {
+      "entry": ["workspace", "cm-runtime", "state::tests::checkpoint_binding_and_data_corruption_are_rejected_before_publication"],
+      "features": ["codex-modloader/testing"],
+      "assertion": "crates/cm-runtime/src/state/tests.rs",
+      "blob": "c0b9096d35b900defacfdc5c9a4457fc097cd7f6",
+      "faults": {
+        "g05-state-checkpoint-home": "替换检查点 home_id",
+        "g05-state-checkpoint-host": "替换 Host 可执行文件摘要",
+        "g05-state-checkpoint-generation": "替换代次",
+        "g05-state-checkpoint-config": "替换配置摘要",
+        "g05-state-checkpoint-owners": "改变所有者版本"
+      },
+      "stage": "恢复前校验",
+      "expect": "拒绝恢复，事务候选不变且未发布 current",
+      "layer": "runtime",
+      "release": "按平台复核状态恢复与兼容性",
+      "dependencies": ["state", "profile"],
+      "trigger": "状态、配置或检查点格式变化"
+    },
+    {
+      "entry": ["workspace", "cm-runtime::ext_commands", "management_and_closed_subsystems_are_protected"],
+      "features": ["codex-modloader/testing"],
+      "assertion": "crates/cm-runtime/tests/ext_commands.rs",
+      "blob": "f80c34f0291bf1a098f8ca40d757198403fede5a",
+      "faults": {"g06-tool-reserved-name": "声明保留的 help 命令"},
+      "stage": "加载计划校验",
+      "expect": "错误包含资源名，未执行原生入口",
+      "layer": "integration",
+      "release": "保留原生加载与真实 Host 命令验收",
+      "dependencies": ["example-tool", "extensions"],
+      "trigger": "命令注册、保留资源或加载顺序变化"
+    },
+    {
+      "entry": ["workspace", "cargo-cm::author", "new_test_pack_update_and_rejections"],
+      "features": ["codex-modloader/testing"],
+      "assertion": "crates/cargo-cm/tests/author.rs",
+      "blob": "db7e166c589bea2e1ed9aba147ecf6c56f26abab",
+      "faults": {"cm.author.update": "更新前后仍调用同一份原生输出"},
+      "stage": "作者安装与更新",
+      "expect": "首次 hello, cm，更新后 hi, cm，子进程仍需单次调用回执",
+      "layer": "integration",
+      "release": "六端独立完整作者生命周期",
+      "helper": ["workspace", "cargo-cm::author", "invoke_native"],
+      "dependencies": ["cargo-cm", "CM_AUTHOR_TEST_HOME"],
+      "trigger": "作者工具、模板或原生加载变化"
+    },
+    {
+      "entry": ["workspace", "codex-modloader::author", "tests::sdk_events_and_isolated_instances"],
+      "features": ["codex-modloader/testing"],
+      "assertion": "crates/codex-modloader/tests/author.rs",
+      "blob": "96a15fe711e34ad5fc22c6c5034ee9e94db0a34d",
+      "faults": {"cm.sdk.instances": "两个 MockHost 共用配置"},
+      "stage": "SDK 事件回调",
+      "expect": "同一 probe 分别返回各实例的 a 和 b",
+      "layer": "mock",
+      "release": "保留 SDK 和独立原生加载验证",
+      "dependencies": ["MockHost"],
+      "trigger": "SDK 或事件协议变化"
+    },
+    {
+      "entry": ["workspace", "codex-modloader-abi::c_layout", "c_header_matches_each_rust_field"],
+      "features": ["codex-modloader/testing"],
+      "assertion": "crates/codex-modloader-abi/tests/c_layout.rs",
+      "blob": "f858a071b795ac873be71d0e66a648e98be679e5",
+      "faults": {"cm.abi.layout": "C 头文件与 Rust 布局漂移"},
+      "stage": "ABI 布局对照",
+      "expect": "行数与每项布局值均相同",
+      "layer": "native",
+      "release": "逐端核对布局及适用工具链",
+      "dependencies": ["C compiler", "codex-modloader-abi"],
+      "trigger": "ABI、头文件或架构变化"
+    },
+    {
+      "entry": ["workspace", "cm-runtime::runtime", "reentrant_requests_and_a_thousand_deadlines_share_workers"],
+      "features": ["codex-modloader/testing"],
+      "assertion": "crates/cm-runtime/tests/runtime.rs",
+      "blob": "5d60f3d40146d0dba47ae0f91b4b38f0aa252b96",
+      "faults": {"cm.runtime.deadlines": "并发挂起一千个请求时线程数量失控"},
+      "stage": "限时压力",
+      "expect": "最多新增四个线程，全部超时后仍可回显",
+      "layer": "native",
+      "release": "逐端核对并发，长期压力独立登记",
+      "dependencies": ["example-tool", "runtime"],
+      "trigger": "并发、重入或定时器变化"
+    }
+  ]
+}
