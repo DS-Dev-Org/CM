@@ -130,6 +130,46 @@ def verify_cli(cm, official, cm_version, upstream_version, *, version_timeout=30
     print(f"{actual_version}: upstream exec help, management help, diagnostics and home verified")
 
 
+def compare_package_inputs(repository, cm):
+    """仅供草稿验证。两个临时包共用本轮 CLI 的 Host，不提交交付回执。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("delivery", repository / "xtask/src/ci/delivery.py")
+    delivery = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(delivery)
+    # 绑定第 5 次正式推送已核对的 Linux x64 Host。没有正式请求、派发或凭据。
+    host = "2022d0a4c427d6fa9efa997433d3111a467f05aeccdbb8856f2c9f234932c973"
+    metadata = dict(sha256=host, size=cm.stat().st_size)
+    inputs = dict(origins=[dict(id="fixture", programs=dict(host=metadata))],
+                  pipeline="standard", platform="linux-x64", source=dict(sha=None),
+                  request=None, worker=None, dispatch=None, evidence={})
+
+    with tempfile.TemporaryDirectory(prefix="cm-package-input-") as directory:
+        root = Path(directory)
+        (root / "fixture").mkdir()
+        shutil.copyfile(cm, root / "fixture/host.bin")
+        baseline = delivery.DOCUMENTS
+        assert baseline == ("LICENSE-APACHE", "LICENSE-MIT", "LICENSE-MPL", "NOTICE")
+        samples = []
+        for i, docs in enumerate((baseline, baseline + ("upstream.toml",))):
+            delivery.DOCUMENTS = docs
+            out = root / str(i)
+            result = delivery.package(inputs, repository, root, out, None, None)
+            assert result["compile_counts"] == {"host": 0} and result["test_starts"] == 0
+            with tarfile.open(out / "cm-linux-x64.tar.gz", "r:gz") as archive:
+                assert archive.getnames() == ["./cm", *("./" + name for name in docs)]
+                hashes = {}
+                for entry in archive.getmembers():
+                    assert entry.isfile() and entry.mode == (0o755 if entry.name == "./cm" else 0o644)
+                    with archive.extractfile(entry) as stream:
+                        hashes[entry.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+            assert hashes["./cm"] == host
+            samples.append(hashes)
+            print("M1-14 package", i, result["package_sha256"], json.dumps(hashes), flush=True)
+        extra = hashlib.sha256((repository / "upstream.toml").read_bytes()).hexdigest()
+        assert samples[1] == {**samples[0], "./upstream.toml": extra}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("cm", type=Path)
@@ -139,6 +179,9 @@ def main():
     reference.add_argument("--target")
     args = parser.parse_args()
     repository = Path(__file__).resolve().parents[3]
+    # --target 对应官方 CLI 的发布目标。CM 的 Host 仍是 GNU 构建。
+    if args.target == "x86_64-unknown-linux-musl":
+        compare_package_inputs(repository, args.cm.resolve())
     upstream = tomllib.loads((repository / "upstream.toml").read_text(encoding="utf-8"))
     workspace = tomllib.loads((repository / "Cargo.toml").read_text(encoding="utf-8"))
     cm_version = workspace["workspace"]["package"]["version"]
