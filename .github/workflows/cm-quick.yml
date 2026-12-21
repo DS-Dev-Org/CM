@@ -183,7 +183,12 @@ jobs:
         run: cargo xtask ci verify-preparation windows-x64
       - name: 搬迁作者测试与配套程序并核对错误输入
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: cargo xtask ci verify-test-move windows-x64
+        run: |
+          $alternate = Join-Path $env:RUNNER_TEMP 'alternate-author'
+          New-Item -ItemType Directory -Path $alternate | Out-Null
+          New-Item -ItemType File -Path (Join-Path $alternate 'cargo-cm.exe') | Out-Null
+          $env:PATH = "$alternate;$env:PATH"
+          cargo xtask ci verify-test-move windows-x64
       - name: 保存测试清单和执行报告
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
