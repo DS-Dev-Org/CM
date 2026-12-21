@@ -3,6 +3,7 @@ From: CM <cm-integration@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 10:03:35 +0800
 Subject: [PATCH] Reserve the CM footer row while typing
 
+Keep the composer height in sync with the CM footer as focus changes.
 
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs b/codex-rs/tui/src/bottom_pane/chat_composer/composer_layout.rs
 index 624858f881e230418959bd3c6517a52faae2b6c5..ed79c4ed476f56efc66ca60eb2d7c150ffc6e4cc 100644
