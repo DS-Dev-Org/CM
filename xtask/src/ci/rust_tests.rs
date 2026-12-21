@@ -145,7 +145,10 @@ pub(super) fn mod_host(root: &Path, platform: &Platform) -> Result {
     let sha = record["inputs"]["binaries"]["aux-cm-mod-host"]
         .as_str()
         .ok_or("缺少 cm-mod-host 程序摘要")?;
-    summary(&format!("cm-mod-host · {} · SHA-256 `{sha}`", platform.name))
+    summary(&format!(
+        "cm-mod-host · {} · SHA-256 `{sha}`",
+        platform.name
+    ))
 }
 
 pub(super) fn quick(root: &Path, platform: &Platform, examples_only: bool) -> Result {
