@@ -23,7 +23,7 @@
 
 另有几处入口已移动或由其他测试调用。G05 的 5 个 `g05-state-checkpoint-*` 用例在 [state/tests.rs](../crates/cm-runtime/src/state/tests.rs) 保留原测试名。`g06-tool-reserved-name` 的断言位于 [ext_commands.rs](../crates/cm-runtime/tests/ext_commands.rs)。P03 组合驱动、C 布局子夹具和 Windows 命令沙箱子夹具没有独立的冻结 ID，不增补虚构编号。
 
-[作者测试](../crates/cargo-cm/tests/author.rs) 会调用 `invoke_native`，独立启动缺少 `CM_AUTHOR_TEST_HOME` 时会直接返回。另有 [状态](../crates/cm-runtime/tests/state.rs)、[租约](../crates/cm-runtime/src/state/tests.rs)、[崩溃恢复](../crates/cm-runtime/tests/crash.rs) 和 [Windows 校验](../crates/cm-runtime/src/trust/windows.rs) 的子进程入口。保留这些入口，按父用例核对实际调用和结果，独立空跑不增加覆盖。
+旧版 `invoke_native` 在缺少 `CM_AUTHOR_TEST_HOME` 时直接返回。现在由[作者测试](../crates/cargo-cm/tests/author.rs)显式启动并核对[两次原生调用回执](test-author-receipts.md)。另有[状态](../crates/cm-runtime/tests/state.rs)、[租约](../crates/cm-runtime/src/state/tests.rs)、[崩溃恢复](../crates/cm-runtime/tests/crash.rs)和 [Windows 校验](../crates/cm-runtime/src/trust/windows.rs)的子进程入口。保留这些入口，按父用例核对实际调用和结果，独立空跑不增加覆盖。
 
 ## 托管核对
 

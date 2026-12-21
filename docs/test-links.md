@@ -12,12 +12,12 @@
 
 | 字段 | 核对方式 |
 | --- | --- |
-| `history`、`behaviors` | [冻结表](test-inventory.md)保留 411 个 ID 及原判定，106 项另列缺失或已移动入口。六个冻结 ID 登记了直接断言，其余无明确映射的 ID 保持空列表。新增的四个 `cm.*` 行为单独登记，`frozen` 为空。 |
+| `history`、`behaviors` | [冻结表](test-inventory.md)保留 411 个 ID 及原判定，106 项另列缺失或已移动入口。六个冻结 ID 登记了直接断言，其余无明确映射的 ID 保持空列表。新增的 `cm.*` 行为单独登记，`frozen` 为空。 |
 | `implementations` | 键为实现记录规范 JSON 的 SHA-256。本次 Linux x64 的两组 Rust 记录含范围、二进制 ID、完整用例名、源码、平台、显式特性参数、程序摘要、Cargo 入口及 nextest 资源组。未推导传递依赖的实际启用特性，也不从测试名称推断行为。 |
 | `executions`、`campaigns` | [两组历史样本](test-baseline.md)共 36 个原始范围。本次另有工作区和示例两个范围。标准库继承保留生产方 UUID 和消费方源码，`new_starts` 为零。历史实现缺逐程序摘要和完整特性，独立存放，不能作为当前实现的执行凭据。 |
 | `cargo`、`commands` | 根工作区、示例、全部 `tests/mods/*/Cargo.toml` 和 fuzz 的目标、入口文件、声明依赖及所需特性。文档测试按可测目标登记，命令级退出码与示例打包记录保留在 `commands`，不外推逐条通过。SDK、ABI、作者工具和短时并发的样本见[断言登记](../xtask/src/ci/fixtures/test-links.json)。 |
 | `diagnostics.discovered_only` | 按类型列出仅发现的文档、示例、mod、基准、fuzz、快照、工作流及 Python 测试文件与函数。作者项目的模板测试 `tests::greets` 单独登记，模板改动后只记录文件。Host 按十二库计划展开，`artifact-probe` 单列为手动 test 阶段故障注入。未执行动态发现或 Host，也未确认独立长期压力入口。 |
-| `helpers`、`diagnostics` | 已知的 `invoke_native` 关联父测试，无环境变量的独立空跑不增加行为覆盖。其余尚未分清的入口保留待核对。`unregistered` 列当前无登记的 Rust 实现，`cargo_unmatched` 列未匹配到目标的实现，`unmapped_frozen` 包含所有未关联的冻结项，含已退役项。 |
+| `helpers`、`diagnostics` | `invoke_native` 在常规枚举中忽略，关联 `cm.author.update` 的父测试。缺少回执的拒绝用例单列为 `cm.author.missing-receipt`，按[作者测试规则](test-author-receipts.md)计数。`unregistered` 列当前无登记的 Rust 实现，`cargo_unmatched` 列未匹配到目标的实现，`unmapped_frozen` 包含所有未关联的冻结项，含已退役项。 |
 
 ## 改动与缺口
 
