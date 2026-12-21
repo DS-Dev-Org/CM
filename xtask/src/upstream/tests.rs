@@ -207,17 +207,52 @@ rustflags = ["arm"]
     arch="x86_64"
 aarch64-unknown-linux-musl)
     arch="aarch64"
+libcap_version="2.70"
+libcap_sha256="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 if command -v "${arch}-linux-musl-gcc" >/dev/null; then
 elif command -v musl-gcc >/dev/null; then
 OPENSSL_CC="${musl_linker}" bash install-musl-openssl.sh
 zig_target="${TARGET/-unknown-linux-musl/-linux-musl}"
+runner_temp="${RUNNER_TEMP:-/tmp}"
+tool_root="${runner_temp}/fixture-${TARGET}"
+libcap_root="${tool_root}/libcap-${libcap_version}"
+libcap_prefix="${libcap_root}/prefix"
+libcap_pkgconfig_dir="${libcap_prefix}/lib/pkgconfig"
+if [[ ! -f "${libcap_prefix}/lib/libcap.a" ]]; then
+  make -C "${libcap_source_dir}/libcap" \
     CC="${musl_linker}" \
+    AR=fixture-ar \
+    RANLIB=fixture-ranlib
+fi
+sysroot=""
 if command -v zig >/dev/null; then
   cc="${tool_root}/zigcc"
   cxx="${tool_root}/zigcxx"
+if [[ "\${arg}" == /usr/include || "\${arg}" == /usr/include/* ]]; then
+  args+=("-idirafter" "\${arg}")
+else
+  args+=("-I" "\${arg}")
+fi
+-I/usr/include|-I/usr/include/*)
+  args+=("-idirafter" "\${arg#-I}")
 exec "${zig_bin}" cc -target "${zig_target}" "\${args[@]}" -fno-sanitize=undefined
+if [[ "\${arg}" == /usr/include || "\${arg}" == /usr/include/* ]]; then
+  args+=("-idirafter" "\${arg}")
+else
+  args+=("-I" "\${arg}")
+fi
+-I/usr/include/*|-I/usr/include)
+  args+=("-idirafter" "\${arg#-I}")
 exec "${zig_bin}" c++ -target "${zig_target}" "\${args[@]}" -fno-sanitize=undefined
   chmod +x "${cc}" "${cxx}"
+  sysroot="$("${zig_bin}" cc -target "${zig_target}" -print-sysroot 2>/dev/null || true)"
+else
+  cc="${musl_linker}"
+fi
+if [[ -n "${sysroot}" && "${sysroot}" != "/" ]]; then
+  echo "BORING_BSSL_SYSROOT=${sysroot}" >> "$GITHUB_ENV"
+  boring_sysroot_var="BORING_BSSL_SYSROOT_${TARGET}"
+  echo "${boring_sysroot_var}=${sysroot}" >> "$GITHUB_ENV"
 fi
 cflags="-pthread"
 cxxflags="-pthread"
@@ -241,6 +276,21 @@ echo "${cargo_linker_var}=${musl_linker}" >> "$GITHUB_ENV"
 echo "CMAKE_C_COMPILER=${cc}" >> "$GITHUB_ENV"
 echo "CMAKE_CXX_COMPILER=${cxx}" >> "$GITHUB_ENV"
 echo "CMAKE_ARGS=-DCMAKE_HAVE_THREADS_LIBRARY=1" >> "$GITHUB_ENV"
+echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
+pkg_config_path="${libcap_pkgconfig_dir}"
+if [[ -n "${PKG_CONFIG_PATH:-}" ]]; then
+  pkg_config_path="${pkg_config_path}:${PKG_CONFIG_PATH}"
+fi
+echo "PKG_CONFIG_PATH=${pkg_config_path}" >> "$GITHUB_ENV"
+pkg_config_path_var="PKG_CONFIG_PATH_${TARGET}"
+echo "${pkg_config_path_var}=${libcap_pkgconfig_dir}" >> "$GITHUB_ENV"
+pkg_config_libdir_var="PKG_CONFIG_LIBDIR_${TARGET}"
+echo "${pkg_config_libdir_var}=${libcap_pkgconfig_dir}" >> "$GITHUB_ENV"
+if [[ -n "${sysroot}" && "${sysroot}" != "/" ]]; then
+  echo "PKG_CONFIG_SYSROOT_DIR=${sysroot}" >> "$GITHUB_ENV"
+  pkg_config_sysroot_var="PKG_CONFIG_SYSROOT_DIR_${TARGET}"
+  echo "${pkg_config_sysroot_var}=${sysroot}" >> "$GITHUB_ENV"
+fi
 "#,
     )?;
     for (file, systems) in [
@@ -351,6 +401,61 @@ fn reports_pinned_release_inputs_and_profile_drift() -> Result<()> {
     assert_eq!(linux["linker_candidates"][0], "x86_64-linux-musl-gcc");
     let script = ".github/scripts/install-musl-build-tools.sh";
     assert_eq!(linux["source"], script);
+    let deps = &native["dependencies"];
+    assert_eq!(deps["source"], script);
+    let libcap = &deps["libcap"];
+    assert_eq!(libcap["version"], "2.70");
+    assert_eq!(libcap["sha256"], "0123456789abcdef".repeat(4));
+    assert_eq!(libcap["AR"], "fixture-ar");
+    assert_eq!(libcap["RANLIB"], "fixture-ranlib");
+    let missing = r#"! -f "${libcap_prefix}/lib/libcap.a""#;
+    assert_eq!(libcap["build_when"], missing);
+    assert_eq!(libcap["pkgconfig_dir"], "${libcap_prefix}/lib/pkgconfig");
+    assert_eq!(deps["PKG_CONFIG_ALLOW_CROSS"], "1");
+    let path = &deps["PKG_CONFIG_PATH"];
+    assert_eq!(path["initial"], "${libcap_pkgconfig_dir}");
+    assert_eq!(path["when"], r#"-n "${PKG_CONFIG_PATH:-}""#);
+    assert_eq!(path["append"], "${pkg_config_path}:${PKG_CONFIG_PATH}");
+    assert_eq!(path["export"], "${pkg_config_path}");
+    assert!(deps["PKG_CONFIG_LIBDIR"].is_null());
+    let rules = &native["zig_includes"];
+    let when = "if command -v zig >/dev/null; then";
+    assert_eq!(native["zig_when"], when);
+    for compiler in ["zigcc", "zigcxx"] {
+        let split = &rules[compiler]["-I path"];
+        let host = r#"if [[ "\${arg}" == /usr/include || "\${arg}" == /usr/include/* ]]; then"#;
+        assert_eq!(split["when"], host);
+        assert_eq!(split["then"], r#"args+=("-idirafter" "\${arg}")"#);
+        assert_eq!(split["else"], r#"args+=("-I" "\${arg}")"#);
+        let joined = &rules[compiler]["-Ipath"];
+        let rewrite = r#"args+=("-idirafter" "\${arg#-I}")"#;
+        assert_eq!(joined["then"], rewrite);
+    }
+    let c = "-I/usr/include|-I/usr/include/*)";
+    let cpp = "-I/usr/include/*|-I/usr/include)";
+    assert_eq!(rules["zigcc"]["-Ipath"]["when"], c);
+    assert_eq!(rules["zigcxx"]["-Ipath"]["when"], cpp);
+    for arch in ["x86_64", "aarch64"] {
+        let target = format!("{arch}-unknown-linux-musl");
+        let deps = &targets[&target]["platform"]["native"]["dependencies"];
+        let root = format!("${{runner_temp}}/fixture-{target}");
+        assert_eq!(deps["tool_root"], root);
+        assert_eq!(deps["sysroot_initial"], "");
+        let probe = deps["sysroot_probe"].as_str().unwrap();
+        let arg = format!("-target \"{arch}-linux-musl\" -print-sysroot");
+        assert!(probe.contains(&arg));
+        for name in ["PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR"] {
+            let key = format!("{name}_{arch}_unknown_linux_musl");
+            assert_eq!(deps[key], "${libcap_pkgconfig_dir}");
+        }
+        for name in ["BORING_BSSL_SYSROOT", "PKG_CONFIG_SYSROOT_DIR"] {
+            let key = format!("{name}_{arch}_unknown_linux_musl");
+            let guard = r#"-n "${sysroot}" && "${sysroot}" != "/""#;
+            assert_eq!(deps[name]["when"], guard);
+            assert_eq!(deps[name]["global"], "${sysroot}");
+            assert_eq!(deps[name][key], "${sysroot}");
+        }
+    }
     let other = &targets["aarch64-unknown-linux-musl"]["platform"];
     assert_eq!(other["rustflags"], serde_json::json!([]));
     assert_eq!(other["CFLAGS"], "-pthread -DARM");

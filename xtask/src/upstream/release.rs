@@ -62,6 +62,94 @@ fn exported<'a>(script: &'a str, variable: &str) -> Result<&'a str> {
     between(script, &format!("echo \"{variable}="), "\"")
 }
 
+fn assigned<'a>(script: &'a str, variable: &str) -> Result<&'a str> {
+    let prefix = format!("{variable}=");
+    script
+        .lines()
+        .find_map(|s| s.trim().strip_prefix(&prefix))
+        .map(|s| s.trim_end_matches(" \\").trim_matches('"'))
+        .ok_or_else(|| format!("缺少 {variable} 赋值").into())
+}
+
+fn env_name(script: &str, target: &str, variable: &str) -> Result<String> {
+    if let Some(name) = variable.strip_prefix("${") {
+        return Ok(assigned(script, name.trim_end_matches('}'))?
+            .replace("${TARGET}", target)
+            .replace('-', "_"));
+    }
+    Ok(variable.to_owned())
+}
+
+// 只保留脚本中包含指定赋值的顶层条件及其原文，不推断 runner 的文件或环境。
+fn guarded<'a>(script: &'a str, marker: &str) -> Result<(&'a str, &'a str)> {
+    script
+        .split("\nif [[ ")
+        .skip(1)
+        .filter_map(|s| s.split_once("\nfi")?.0.split_once(" ]]; then"))
+        .find(|(_, body)| body.contains(marker))
+        .ok_or_else(|| format!("缺少 {marker} 的条件").into())
+}
+
+fn zig_includes(wrapper: &str) -> Result<Value> {
+    let rules = wrapper
+        .lines()
+        .map(str::trim)
+        .filter(|s| {
+            s.contains("/usr/include")
+                || s.starts_with("args+=(\"-idirafter\"")
+                || s.starts_with("args+=(\"-I\"")
+        })
+        .collect::<Vec<_>>();
+    let [guard, host, other, joined, rewrite] = rules.as_slice() else {
+        return Err("未识别的 Zig 头文件搜索规则".into());
+    };
+    Ok(json!({
+        "-I path": {"when":guard, "then":host, "else":other},
+        "-Ipath": {"when":joined, "then":rewrite}
+    }))
+}
+
+fn dependencies(target: &str, script: &str, triple: &str) -> Result<Value> {
+    let (missing, build) = guarded(script, "make -C ")?;
+    let (condition, append) = guarded(script, "pkg_config_path=")?;
+    let probe = between(script, "  chmod +x ", "\nelse")?;
+    let mut inputs = json!({
+        "source": MUSL,
+        "runner_temp": assigned(script, "runner_temp")?,
+        "tool_root": assigned(script, "tool_root")?.replace("${TARGET}", target),
+        "libcap": {
+            "version": assigned(script, "libcap_version")?,
+            "sha256": assigned(script, "libcap_sha256")?,
+            "root": assigned(script, "libcap_root")?,
+            "prefix": assigned(script, "libcap_prefix")?,
+            "pkgconfig_dir": assigned(script, "libcap_pkgconfig_dir")?,
+            "build_when": missing, "AR": assigned(build, "AR")?, "RANLIB": assigned(build, "RANLIB")?
+        },
+        "PKG_CONFIG_ALLOW_CROSS": exported(script, "PKG_CONFIG_ALLOW_CROSS")?,
+        "PKG_CONFIG_PATH": {
+            "initial": assigned(script, "pkg_config_path")?, "when": condition,
+            "append": assigned(append, "pkg_config_path")?,
+            "export": exported(script, "PKG_CONFIG_PATH")?
+        },
+        "sysroot_initial": assigned(script, "sysroot")?,
+        "sysroot_probe": assigned(probe, "sysroot")?.replace("${zig_target}", triple)
+    });
+    for name in ["${pkg_config_path_var}", "${pkg_config_libdir_var}"] {
+        inputs[env_name(script, target, name)?] = exported(script, name)?.into();
+    }
+    for (name, alias) in [
+        ("BORING_BSSL_SYSROOT", "${boring_sysroot_var}"),
+        ("PKG_CONFIG_SYSROOT_DIR", "${pkg_config_sysroot_var}"),
+    ] {
+        let (when, body) = guarded(script, &format!("echo \"{name}="))?;
+        let key = env_name(body, target, alias)?;
+        inputs[name] = json!({
+            "when": when, "global": exported(body, name)?, (key): exported(body, alias)?
+        });
+    }
+    Ok(inputs)
+}
+
 fn linux_workflow(target: &str, workflow: &str) -> Result<Value> {
     let install = "name: Install musl build tools";
     let setup = between(workflow, "name: Install Zig", install)?;
@@ -102,19 +190,26 @@ fn native(target: &str, script: &str) -> Result<Value> {
     let subst = between(script, "zig_target=\"${TARGET/", "}\"")?;
     let (from, to) = subst.split_once('/').ok_or("未识别的 Zig 目标")?;
     let triple = target.replacen(from, to, 1);
-    let zig = between(script, "if command -v zig ", "  chmod +x ")?;
+    let guard = script
+        .lines()
+        .find(|s| s.starts_with("if command -v zig "))
+        .ok_or("缺少 Zig 探测条件")?;
+    let zig = between(script, guard, "  chmod +x ")?;
     let mut wrappers = zig
         .lines()
         .filter(|s| s.starts_with("exec \"${zig_bin}\" "))
         .map(|s| s.replace("${zig_target}", &triple));
     let cc = between(zig, "  cc=\"", "\"")?;
     let cxx = between(zig, "  cxx=\"", "\"")?;
+    let (c, cpp) = zig.split_once("\nexec ").ok_or("缺少 Zig 包装命令")?;
     let linker = between(script, "cargo_linker_var=\"", "\"")?;
     let linker = linker.replace("${TARGET^^}", &target.to_ascii_uppercase());
     let mut inputs = json!({
-        "zig_target": triple,
+        "zig_when": guard, "zig_target": triple,
         "zigcc": wrappers.next().ok_or("缺少 Zig C 包装命令")?,
         "zigcxx": wrappers.next().ok_or("缺少 Zig C++ 包装命令")?,
+        "zig_includes": {"zigcc":zig_includes(c)?, "zigcxx":zig_includes(cpp)?},
+        "dependencies": dependencies(target, script, &triple)?,
         "OPENSSL_CC": between(script, "OPENSSL_CC=\"", "\"")?,
         "libcap_CC": between(script, "\n    CC=\"", "\"")?,
         (linker.replace('-', "_")): exported(script, "${cargo_linker_var}")?,
@@ -135,15 +230,7 @@ fn native(target: &str, script: &str) -> Result<Value> {
             "${cxx}" => cxx,
             _ => return Err(format!("{name} 指向未知编译器").into()),
         };
-        let key = if let Some(var) = name.strip_prefix("${") {
-            let prefix = format!("{}=\"", var.trim_end_matches('}'));
-            between(script, &prefix, "\"")?
-                .replace("${TARGET}", target)
-                .replace('-', "_")
-        } else {
-            name.to_owned()
-        };
-        inputs[key] = path.into();
+        inputs[env_name(script, target, name)?] = path.into();
     }
     Ok(inputs)
 }
