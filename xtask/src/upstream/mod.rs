@@ -13,6 +13,7 @@ use std::process::{Command, Output};
 
 use serde::Deserialize;
 
+mod release;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -348,7 +349,8 @@ fn check(upstream: &Path, pin: &Pin, integration: &Path) -> Result<()> {
         &pin.commit,
         &series,
         &integration.join("EXCEPTIONS.md"),
-    )
+    )?;
+    release::check(repo, pin)
 }
 
 pub(crate) fn run(root: &Path, action: &str) -> Result<()> {
