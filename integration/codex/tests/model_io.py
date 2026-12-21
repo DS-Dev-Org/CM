@@ -185,11 +185,15 @@ def check_transcript_redraw():
     assert transcript_frame(start + update) == "English answer"
     assert "English answer" not in transcript_frame(update)
     assert transcript_frame(start + update + b"\x1b[4;3H\x1b[2K") == ""
+    echo = "› Ask Codex to do anythingdraft".encode()
+    assert "› draft" not in transcript_frame(echo)
+    assert transcript_frame(echo + b"\x1b[1;3Hdraft\x1b[K") == "› draft"
 
 
 def translation(master, pump, display, buf):
     os.write(master, b"draft")
-    pump(3, "draft")
+    # 启动时 PTY 可能先回显按键，等输入框实际绘出草稿再发快捷键。
+    pump(3, "› draft", transcript_frame)
     pump(0.4)
     os.write(master, b"\x1bu")
     pump(6, "Revised")
