@@ -507,3 +507,26 @@ fn invoke_native() {
             );
         });
 }
+
+#[test]
+fn legacy_invoke_native_passes_without_home_or_expectation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "invoke_native"])
+        .args(["--format=pretty", "--color=never"])
+        .current_dir(dir)
+        .envs([("TEMP", dir), ("TMP", dir), ("TMPDIR", dir)])
+        .env_remove("CM_AUTHOR_TEST_HOME")
+        .env_remove("CM_AUTHOR_EXPECT")
+        .output()
+        .unwrap();
+    // 旧助手一旦到达原生结果断言，读取缺失的 CM_AUTHOR_EXPECT 就会失败。
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines = stdout.lines();
+    for expected in ["running 1 test", "test invoke_native ... ok"] {
+        assert!(lines.any(|line| line == expected), "{stdout}");
+    }
+    assert!(fs::read_dir(dir).unwrap().next().is_none());
+}
