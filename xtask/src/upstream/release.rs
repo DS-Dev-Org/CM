@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+mod upgrade;
+
 use super::{Pin, Result, git};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -16,8 +18,9 @@ const WINDOWS: &str = ".github/workflows/rust-release-windows.yml";
 const MUSL: &str = ".github/scripts/install-musl-build-tools.sh";
 
 fn read(repo: &Path, rev: &str, path: &str) -> Result<String> {
-    let bytes = git(repo, ["show", &format!("{rev}:{path}")])?;
-    Ok(String::from_utf8(bytes)?)
+    let source = format!("{rev}:{path}");
+    let bytes = git(repo, ["show", &source]).map_err(|_| format!("{source} 缺少或无法读取"))?;
+    String::from_utf8(bytes).map_err(|_| format!("{source} 不是 UTF-8").into())
 }
 
 fn profile(manifest: &str) -> Result<Value> {
@@ -152,6 +155,10 @@ fn dependencies(target: &str, script: &str, triple: &str) -> Result<Value> {
 
 fn linux_workflow(target: &str, workflow: &str) -> Result<Value> {
     let install = "name: Install musl build tools";
+    let invocation = format!(r#"run: bash "${{GITHUB_WORKSPACE}}/{MUSL}""#);
+    if !workflow.lines().any(|line| line.trim() == invocation) {
+        return Err(format!("缺少 {MUSL} 的调用").into());
+    }
     let setup = between(workflow, "name: Install Zig", install)?;
     let version = between(setup, "version: ", "\n")?;
     let aws = between(workflow, "target_no_jitter=\"", "\"")?;
@@ -166,6 +173,9 @@ fn linux_workflow(target: &str, workflow: &str) -> Result<Value> {
     let build = lines
         .find(|s| s.starts_with("cargo build ") && s.ends_with("--bin bwrap"))
         .ok_or("缺少 bwrap 编译步骤")?;
+    if build != r#"cargo build --target "$target" --release --timings --bin bwrap"# {
+        return Err("bwrap 的 Cargo 参数未经核对".into());
+    }
     let strip = lines
         .find(|s| s.starts_with("strip ") && s.ends_with("\"$bwrap_path\""))
         .ok_or("缺少 bwrap 精简步骤")?;
@@ -257,6 +267,7 @@ fn linux(target: &str, workflow: &str, script: &str) -> Result<Value> {
     } else {
         Vec::new()
     };
+    upgrade::musl(target, script, &compiler, fallback, &flags)?;
     let mut cflags = between(script, "cflags=\"", "\"")?.to_owned();
     let mut cxxflags = between(script, "cxxflags=\"", "\"")?.to_owned();
     let c_target = between(script, "if [[ \"${TARGET}\" == \"", "\" ]]; then")?;
@@ -275,9 +286,8 @@ fn linux(target: &str, workflow: &str, script: &str) -> Result<Value> {
 fn platform(target: &str, workflow: &str, config: &Value, script: &str) -> Result<Value> {
     if target.ends_with("-pc-windows-msvc") {
         let cfg = r#"cfg(all(windows, target_env = "msvc"))"#;
-        let common = config["target"][cfg]["rustflags"]
-            .as_array()
-            .ok_or("MSVC 缺少通用 rustflags")?;
+        upgrade::msvc(config, cfg, target)?;
+        let common = &config["target"][cfg]["rustflags"];
         let specific = &config["target"][target]["rustflags"];
         let key = format!("CFLAGS_{}", target.replace('-', "_"));
         let cflags = config["env"][key].as_str().ok_or("MSVC 缺少 CFLAGS")?;
@@ -317,19 +327,11 @@ pub(super) fn report(repo: &Path, pin: &Pin) -> Result<Value> {
     let mut targets = json!({});
     for path in [RELEASE, WINDOWS] {
         let workflow = source(path)?;
-        let matrix = between(&workflow, "\n        target:\n", "\n        bundle:")?;
+        let matrix = upgrade::matrix(path, &workflow)?;
         let stable = between(&workflow, "STABLE_GIT_COMMIT=\"", "\"")?;
         let bins = "\"${build_args[@]}\"";
-        let command = workflow
-            .lines()
-            .map(str::trim)
-            .find(|line| line.starts_with("cargo build ") && line.contains(bins))
-            .ok_or_else(|| format!("{path} 缺少 Cargo 发行命令"))?;
-        for row in matrix.lines() {
-            let target = row.trim().strip_prefix("- ").ok_or("目标格式无效")?;
-            if !targets[target].is_null() {
-                return Err(format!("{path} 重复目标 {target}").into());
-            }
+        let command = upgrade::command(path, &workflow)?;
+        for target in matrix {
             let mut effective = release.clone();
             if path == RELEASE {
                 let expr = between(&workflow, "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ", "\n")?;
@@ -340,9 +342,18 @@ pub(super) fn report(repo: &Path, pin: &Pin) -> Result<Value> {
             let options = platform(target, &workflow, &config, &script)
                 .map_err(|e| format!("{path} {target} {e}"))?;
             let bundle = format!("target: {target}\n            bundle: primary");
-            let start = workflow.find(&bundle).ok_or("缺少 primary 发行包")?;
+            let start = workflow
+                .find(&bundle)
+                .ok_or_else(|| format!("{path} {target} 缺少 primary 发行包"))?;
             let section = workflow[start..].split("\n          - ").next().unwrap();
-            let args = between(section, "binaries: \"", "\"")?
+            let names = between(section, "binaries: \"", "\"")
+                .map_err(|_| format!("{path} {target} 缺少 primary.binaries"))?;
+            if !names.split_ascii_whitespace().any(|s| s == "codex")
+                || names.split_ascii_whitespace().any(|s| s.starts_with('-'))
+            {
+                return Err(format!("{path} {target} 未识别的 primary.binaries 参数").into());
+            }
+            let args = names
                 .split_ascii_whitespace()
                 .filter(|bin| *bin != "bwrap")
                 .map(|bin| format!("--bin {bin}"))
@@ -357,9 +368,6 @@ pub(super) fn report(repo: &Path, pin: &Pin) -> Result<Value> {
             });
         }
     }
-    if targets.as_object().unwrap().len() != 6 {
-        return Err("上游发行目标数量不符".into());
-    }
     Ok(json!({
         "tag": pin.tag, "commit": pin.commit, "patched_commit": head,
         "toolchain": { "source": TOOLCHAIN, "channel": channel },
@@ -370,7 +378,7 @@ pub(super) fn report(repo: &Path, pin: &Pin) -> Result<Value> {
 }
 
 pub(super) fn check(repo: &Path, pin: &Pin) -> Result<()> {
-    let report = report(repo, pin)?;
+    let report = report(repo, pin).map_err(|e| format!("上游 {} 阻断对齐，{e}", pin.commit))?;
     println!("{report}");
     if report["profile_diff"] != json!([]) {
         return Err(format!("补丁改变发行配置 {}", report["profile_diff"]).into());

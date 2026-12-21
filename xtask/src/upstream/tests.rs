@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+mod upgrade;
+
 use super::*;
 
 struct Fixture {
@@ -196,9 +198,9 @@ fn release_inputs(source: &Path) -> Result<()> {
 CFLAGS_aarch64_pc_windows_msvc = "-DARM"
 CFLAGS_x86_64_pc_windows_msvc = "-DX64"
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["crt"]
+rustflags = ["-C", "link-arg=/STACK:8388608", "-C", "target-feature=+crt-static"]
 [target.aarch64-pc-windows-msvc]
-rustflags = ["arm"]
+rustflags = ["-C", "link-arg=/STACK:8388608", "-C", "link-arg=/arm64hazardfree"]
 "#,
     )?;
     fs::write(
@@ -210,7 +212,10 @@ aarch64-unknown-linux-musl)
 libcap_version="2.70"
 libcap_sha256="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 if command -v "${arch}-linux-musl-gcc" >/dev/null; then
+  musl_linker="$(command -v "${arch}-linux-musl-gcc")"
 elif command -v musl-gcc >/dev/null; then
+  musl_linker="$(command -v musl-gcc)"
+fi
 OPENSSL_CC="${musl_linker}" bash install-musl-openssl.sh
 zig_target="${TARGET/-unknown-linux-musl/-linux-musl}"
 runner_temp="${RUNNER_TEMP:-/tmp}"
@@ -226,6 +231,7 @@ if [[ ! -f "${libcap_prefix}/lib/libcap.a" ]]; then
 fi
 sysroot=""
 if command -v zig >/dev/null; then
+  zig_bin="$(command -v zig)"
   cc="${tool_root}/zigcc"
   cxx="${tool_root}/zigcxx"
 if [[ "\${arg}" == /usr/include || "\${arg}" == /usr/include/* ]]; then
@@ -261,7 +267,8 @@ if [[ "${TARGET}" == "aarch64-unknown-linux-musl" ]]; then
     cxxflags="${cxxflags} -DARM"
 fi
 if [[ "${TARGET}" == "x86_64-unknown-linux-musl" && "${CODEX_MUSL_RELEASE_LINK_FLAGS:-}" == "1" ]]; then
-    link_flags=(-Clink-arg=target)
+    link_flags=(-Cllvm-args=--addrsig -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs)
+    echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }${link_flags[*]}" >> "$GITHUB_ENV"
 fi
 echo "CC=${cc}" >> "$GITHUB_ENV"
 echo "TARGET_CC=${cc}" >> "$GITHUB_ENV"
@@ -272,6 +279,7 @@ echo "TARGET_CXX=${cxx}" >> "$GITHUB_ENV"
 target_cxx_var="CXX_${TARGET}"
 echo "${target_cxx_var}=${cxx}" >> "$GITHUB_ENV"
 cargo_linker_var="CARGO_TARGET_${TARGET^^}_LINKER"
+cargo_linker_var="${cargo_linker_var//-/_}"
 echo "${cargo_linker_var}=${musl_linker}" >> "$GITHUB_ENV"
 echo "CMAKE_C_COMPILER=${cc}" >> "$GITHUB_ENV"
 echo "CMAKE_CXX_COMPILER=${cxx}" >> "$GITHUB_ENV"
@@ -316,6 +324,7 @@ name: Install Zig
     version: 0.13.0
 name: Install musl build tools
 CODEX_MUSL_RELEASE_LINK_FLAGS: "1"
+run: bash "${GITHUB_WORKSPACE}/.github/scripts/install-musl-build-tools.sh"
 echo "AWS_LC_SYS_NO_JITTER_ENTROPY=1" >> "$GITHUB_ENV"
 target_no_jitter="AWS_LC_SYS_NO_JITTER_ENTROPY_${{ matrix.target }}"
 echo "${target_no_jitter}=2" >> "$GITHUB_ENV"
@@ -329,6 +338,10 @@ name: Cargo build
 if [[ "$target" == "x86_64-pc-windows-msvc" ]]; then
     export LIBSQLITE3_FLAGS=SQLITE_DISABLE_INTRINSIC
 fi
+build_args=()
+for binary in ${{ matrix.binaries }}; do
+  build_args+=(--bin "$binary")
+done
 STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
 cargo build --target "$target" --release --timings "${build_args[@]}"
 "#;
@@ -356,8 +369,8 @@ fn reports_pinned_release_inputs_and_profile_drift() -> Result<()> {
         ".github/workflows/rust-release.yml"
     );
     let arm = &targets["aarch64-pc-windows-msvc"]["platform"];
-    assert_eq!(arm["cfg_rustflags"][0], "crt");
-    assert_eq!(arm["target_rustflags"][0], "arm");
+    assert_eq!(arm["cfg_rustflags"][3], "target-feature=+crt-static");
+    assert_eq!(arm["target_rustflags"][3], "link-arg=/arm64hazardfree");
     assert_eq!(arm["CFLAGS"], "-DARM");
     assert!(arm["LIBSQLITE3_FLAGS"].is_null());
     let x64 = &targets["x86_64-pc-windows-msvc"]["platform"];
@@ -368,7 +381,7 @@ fn reports_pinned_release_inputs_and_profile_drift() -> Result<()> {
         "cargo build --target x86_64-unknown-linux-musl --release --timings --bin codex"
     );
     let linux = &host["platform"];
-    assert_eq!(linux["rustflags"][0], "-Clink-arg=target");
+    assert_eq!(linux["rustflags"][1], "-Clink-arg=-fuse-ld=lld");
     let workflow = &linux["workflow_inputs"];
     assert_eq!(workflow["zig_version"], "0.13.0");
     assert_eq!(workflow["AWS_LC_SYS_NO_JITTER_ENTROPY"], "1");
