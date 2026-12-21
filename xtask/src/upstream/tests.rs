@@ -320,6 +320,11 @@ fi
                 ));
             }
         }
+        let skip = if file == "rust-release" {
+            "  if [[ \"$binary\" == \"bwrap\" ]]; then\n    continue\n  fi\n"
+        } else {
+            ""
+        };
         let cargo = r#"
 CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ contains(matrix.target, 'apple-darwin') && 'packed' || 'off' }}
 name: Install Zig
@@ -342,11 +347,12 @@ if [[ "$target" == "x86_64-pc-windows-msvc" ]]; then
 fi
 build_args=()
 for binary in ${{ matrix.binaries }}; do
-  build_args+=(--bin "$binary")
+@SKIP_BWRAP@  build_args+=(--bin "$binary")
 done
 STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
 cargo build --target "$target" --release --timings "${build_args[@]}"
 "#;
+        let cargo = cargo.replace("@SKIP_BWRAP@", skip);
         fs::write(
             source.join(format!(".github/workflows/{file}.yml")),
             format!("{matrix}        bundle: [primary]\n{primary}{cargo}"),

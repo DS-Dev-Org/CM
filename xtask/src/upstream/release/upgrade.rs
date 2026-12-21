@@ -58,14 +58,31 @@ pub(super) fn primary(target: &str, names: &str) -> bool {
 }
 
 pub(super) fn command<'a>(path: &str, workflow: &'a str) -> Result<&'a str> {
-    let mut lines = workflow
-        .lines()
-        .map(str::trim)
+    let init = "build_args=()";
+    let append = r#"build_args+=(--bin "$binary")"#;
+    let script = workflow.lines().map(str::trim);
+    let mut lines = script
+        .clone()
         .filter(|s| s.starts_with("build_args") || s.contains("build_args[@]"));
-    if lines.next() != Some("build_args=()")
-        || lines.next() != Some(r#"build_args+=(--bin "$binary")"#)
-    {
+    if lines.next() != Some(init) || lines.next() != Some(append) {
         return Err(format!("{path} 未识别的 Cargo build_args 参数").into());
+    }
+    if path == RELEASE {
+        let expected = [
+            init,
+            "for binary in ${{ matrix.binaries }}; do",
+            r#"if [[ "$binary" == "bwrap" ]]; then"#,
+            "continue",
+            "fi",
+            append,
+            "done",
+        ];
+        let body = script
+            .skip_while(|s| *s != init)
+            .filter(|s| !s.is_empty() && !s.starts_with('#'));
+        if !body.take(expected.len()).eq(expected) {
+            return Err(format!("{path} 无法确认主命令跳过单独构建的 bwrap").into());
+        }
     }
     let Some(command) = lines.next() else {
         return Err(format!("{path} 缺少 Cargo 发行命令").into());

@@ -61,7 +61,9 @@ fn rejects_unknown_primary_binaries_and_wrong_bwrap_selection() -> Result<()> {
     for change in [extra, darwin, linux] {
         reject(RELEASE, Some(change), "未识别的 primary.binaries")?;
     }
-    Ok(())
+    let missing = ("    continue\n", "");
+    let reason = "无法确认主命令跳过单独构建的 bwrap";
+    reject(RELEASE, Some(missing), reason)
 }
 
 #[test]
