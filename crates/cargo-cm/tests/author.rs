@@ -377,7 +377,11 @@ fn new_test_pack_update_and_rejections() {
     let sentinel = dir.join("executed");
     let src = dir.join("src/lib.rs");
     let code = fs::read_to_string(&src).unwrap();
-    let marker = format!("std::fs::write({sentinel:?}, b\"called\").unwrap();");
+    // 每次进入真实 greet 都追加一个字节。覆盖写会掩盖重复调用。
+    let marker = format!(
+        "std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true)\
+         .open({sentinel:?}).unwrap(), b\"1\").unwrap();"
+    );
     let code = code.replace("Ok(format!", &format!("{marker}\n    Ok(format!"));
     fs::write(&src, &code).unwrap();
     fs::write(dir.join("postinstall.sh"), "exit 1").unwrap();
@@ -414,15 +418,14 @@ fn new_test_pack_update_and_rejections() {
     runtime::create_home(&home).unwrap();
     let package = home.join("mods").join(file.file_name().unwrap());
     fs::write(&package, &before).unwrap();
-    call(&home, "hello, cm");
-    assert!(sentinel.exists());
-    fs::remove_file(&sentinel).unwrap();
+    let first = call(&home, &sentinel, "hello, cm");
     fs::write(src, code.replace("hello, {}", "hi, {}")).unwrap();
     cm(&dir, &["pack"], true);
     assert!(!sentinel.exists());
     assert_ne!(fs::read(&file).unwrap(), before);
     fs::copy(&file, &package).unwrap();
-    call(&home, "hi, cm");
+    let updated = call(&home, &sentinel, "hi, cm");
+    reject_invalid_receipts(&first, &updated);
     let mut routes = m.clone();
     routes["contributions"] = toml::Value::try_from(serde_json::json!([
        {"kind":"cli_command","id":"alpha","resource":"alpha","capability":"cli.command.v1"},
@@ -454,7 +457,7 @@ fn new_test_pack_update_and_rejections() {
     assert!(author::check_manifest(toml::to_string(&m).unwrap().as_bytes(), false).is_err());
 }
 
-fn call(home: &Path, result: &str) {
+fn native_command(dir: &Path, name: &str) -> Command {
     let mut child = Command::new(env::current_exe().unwrap());
     for key in [
         "LD_LIBRARY_PATH",
@@ -462,30 +465,116 @@ fn call(home: &Path, result: &str) {
         "LD_AUDIT",
         "DYLD_INSERT_LIBRARIES",
         "DYLD_LIBRARY_PATH",
+        "CM_AUTHOR_TEST_HOME",
+        "CM_AUTHOR_EXPECT",
+        "CM_AUTHOR_MARKER",
     ] {
         child.env_remove(key);
     }
-    assert!(
-        child
-            .args(["--exact", "invoke_native"])
-            .env("CM_AUTHOR_TEST_HOME", home)
-            .env("TEMP", home.parent().unwrap())
-            .env("TMP", home.parent().unwrap())
-            .env("CM_AUTHOR_EXPECT", result)
-            .status()
-            .unwrap()
-            .success()
+    child
+        .args(["--exact", name, "--ignored", "--color=never"])
+        .current_dir(dir)
+        .envs([("TEMP", dir), ("TMP", dir), ("TMPDIR", dir)])
+        .env("CM_AUTHOR_ID", dir.file_name().unwrap());
+    child
+}
+
+fn read_receipt(dir: &Path) -> Result<serde_json::Value, &'static str> {
+    match fs::read(dir.join("receipt.json")) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("missing receipt"),
+        Err(e) => panic!("reading native receipt: {e}"),
+    }
+}
+
+// 等待子进程退出后，保留请求目录和进程句柄供两次调用交叉核对。
+struct Invocation {
+    dir: tempfile::TempDir,
+    child: std::process::Child,
+    row: serde_json::Value,
+}
+
+fn check_receipt(
+    row: &serde_json::Value,
+    dir: &Path,
+    pid: u32,
+    expected: &str,
+) -> Result<(), &'static str> {
+    let id = dir.file_name().unwrap().to_str().unwrap();
+    if row["id"] != id {
+        return Err("stale receipt");
+    }
+    if row["pid"] != pid || row["case"] != "invoke_native" {
+        return Err("wrong child");
+    }
+    if row["calls"] != 1 {
+        return Err("wrong call count");
+    }
+    let checked = row["checked"].as_str().ok_or("missing assertion")?;
+    if checked != expected || row["expected"] != expected {
+        return Err("wrong output");
+    }
+    Ok(())
+}
+
+fn reject_invalid_receipts(first: &Invocation, updated: &Invocation) {
+    // 先只换请求目录，再只换进程号。两份回执都来自已经通过的实际调用。
+    let dir = updated.dir.path();
+    let old = first.child.id();
+    assert_eq!(
+        check_receipt(&first.row, dir, old, "hello, cm"),
+        Err("stale receipt")
     );
+    assert_eq!(
+        check_receipt(&updated.row, dir, old, "hi, cm"),
+        Err("wrong child")
+    );
+    let verify = |row: &serde_json::Value| check_receipt(row, dir, updated.child.id(), "hi, cm");
+    for (field, value, reason) in [
+        ("case", "other".into(), "wrong child"),
+        ("calls", 2.into(), "wrong call count"),
+        ("checked", "hello, cm".into(), "wrong output"),
+    ] {
+        let mut bad = updated.row.clone();
+        bad[field] = value;
+        assert_eq!(verify(&bad), Err(reason));
+    }
+    let mut bad = updated.row.clone();
+    bad.as_object_mut().unwrap().remove("checked").unwrap();
+    assert_eq!(verify(&bad), Err("missing assertion"));
+}
+
+fn call(home: &Path, marker: &Path, expected: &str) -> Invocation {
+    let temp = tempfile::tempdir_in(home.parent().unwrap()).unwrap();
+    let dir = temp.path();
+    let mut child = native_command(dir, "invoke_native")
+        .env("CM_AUTHOR_TEST_HOME", home)
+        .env("CM_AUTHOR_EXPECT", expected)
+        .env("CM_AUTHOR_MARKER", marker)
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let row = read_receipt(dir).unwrap();
+    check_receipt(&row, dir, child.id(), expected).unwrap();
+    assert_eq!(fs::read(marker).unwrap(), b"1");
+    fs::remove_file(marker).unwrap();
+    Invocation {
+        dir: temp,
+        child,
+        row,
+    }
 }
 
 #[test]
+#[ignore = "spawned only by new_test_pack_update_and_rejections"]
 fn invoke_native() {
-    let Some(dir) = env::var_os("CM_AUTHOR_TEST_HOME") else {
-        return;
-    };
+    let dir = env::var_os("CM_AUTHOR_TEST_HOME").expect("missing CM_AUTHOR_TEST_HOME");
+    let expected = env::var("CM_AUTHOR_EXPECT").expect("missing CM_AUTHOR_EXPECT");
+    let id = env::var("CM_AUTHOR_ID").expect("missing CM_AUTHOR_ID");
+    let marker = env::var_os("CM_AUTHOR_MARKER").expect("missing CM_AUTHOR_MARKER");
     let home = Path::new(&dir);
     host::bind_launch("0.1.0", "0.175.0", home).unwrap();
-    tokio::runtime::Builder::new_current_thread()
+    let actual = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap()
@@ -501,32 +590,32 @@ fn invoke_native() {
                 .unwrap()
                 .await
                 .unwrap();
-            assert_eq!(
-                serde_json::from_slice::<String>(&data).unwrap(),
-                env::var("CM_AUTHOR_EXPECT").unwrap()
-            );
+            serde_json::from_slice::<String>(&data).unwrap()
         });
+    assert_eq!(actual, expected);
+    let row = serde_json::json!({
+        "id": id, "case": std::thread::current().name().unwrap(), "pid": std::process::id(),
+        "calls": fs::read(marker).unwrap().len(), "expected": expected, "checked": actual,
+    });
+    serde_json::to_writer(fs::File::create_new("receipt.json").unwrap(), &row).unwrap();
 }
 
 #[test]
-fn legacy_invoke_native_passes_without_home_or_expectation() {
+fn native_helper_rejects_missing_home_and_zero_matches() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let output = Command::new(env::current_exe().unwrap())
-        .args(["--exact", "invoke_native"])
-        .args(["--format=pretty", "--color=never"])
-        .current_dir(dir)
-        .envs([("TEMP", dir), ("TMP", dir), ("TMPDIR", dir)])
-        .env_remove("CM_AUTHOR_TEST_HOME")
-        .env_remove("CM_AUTHOR_EXPECT")
+    let missing = native_command(dir, "invoke_native")
+        .arg("--nocapture")
         .output()
         .unwrap();
-    // 旧助手一旦到达原生结果断言，读取缺失的 CM_AUTHOR_EXPECT 就会失败。
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let mut lines = stdout.lines();
-    for expected in ["running 1 test", "test invoke_native ... ok"] {
-        assert!(lines.any(|line| line == expected), "{stdout}");
-    }
-    assert!(fs::read_dir(dir).unwrap().next().is_none());
+    assert_eq!(missing.status.code(), Some(101), "{missing:?}");
+    let text = String::from_utf8(missing.stderr).unwrap();
+    assert!(text.contains("missing CM_AUTHOR_TEST_HOME"), "{text}");
+    assert_eq!(read_receipt(dir), Err("missing receipt"));
+
+    let empty = native_command(dir, "no_match").output().unwrap();
+    assert!(empty.status.success(), "{empty:?}");
+    let text = String::from_utf8(empty.stdout).unwrap();
+    assert!(text.lines().any(|line| line == "running 0 tests"), "{text}");
+    assert_eq!(read_receipt(dir), Err("missing receipt"));
 }
