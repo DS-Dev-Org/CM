@@ -1,6 +1,7 @@
 """历史按最新相关尝试核验。强制样本只统计不同的真实执行。"""
 
 from datetime import datetime, timezone, timedelta
+import hashlib
 import unittest
 from unittest.mock import patch
 
@@ -226,6 +227,35 @@ class Execution(unittest.TestCase):
             self.assertEqual(set(hits), {"budget"})
             self.assertEqual(missing, {"rust": 1})
         self.assertFalse(execution.select(original, history, self.now)[1])
+
+    def test_nextest_group_and_timeout_only_expire_rust(self):
+        config = ".config/nextest.toml"
+        base = (Path(__file__).resolve().parents[3] / config).read_bytes()
+        plan = dict(stages=["test"], platform="windows-x64", environment={},
+                    worker=dict(sha256="c" * 64), toolchain="fixture")
+        programs = {"host": dict(sha256="1" * 64), "test-unit-lib-unit": dict(sha256="2" * 64)}
+
+        def keys(data):
+            manifest = {config: hashlib.sha256(data).hexdigest()}
+            scripts = execution.sources(plan, dict(execution=manifest))
+            scripts.update(cli="same", budget="same")
+            return execution.requests(dict(plan=plan, policy=dict(scope="same"), scripts=scripts), programs)
+
+        original = keys(base)
+        history = {key: [self.good(name, key)] for name, key in original.items()}
+        self.assertFalse(execution.select(original, history, self.now)[1])
+        for field, old, new in [
+            ("group", b"max-threads = 2", b"max-threads = 1"),
+            ("timeout", b'period = "30s"', b'period = "31s"'),
+        ]:
+            with self.subTest(field=field):
+                self.assertEqual(base.count(old), 1)
+                updated = keys(base.replace(old, new))
+                hits, missing = execution.select(updated, history, self.now)
+                self.assertEqual(set(hits), {"cli", "budget"})
+                self.assertEqual(missing, {"rust": 1})
+                self.assertNotEqual(original["rust"], updated["rust"])
+                print(f"M1-11 4.2 {field} rust={original['rust']} -> {updated['rust']} unchanged=cli,budget")
 
     def test_execution_changes_do_not_change_other_scopes(self):
         item = dict(
