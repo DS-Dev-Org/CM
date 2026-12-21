@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const REGISTRATION: &[u8] =
-    br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1","description":"Echo input.","parameters":{"type":"object"}}]"#;
+    br#"[{"id":"echo","kind":"tool","resource":"example__echo","capability":"runtime.tool.v1","description":"Echo the supplied input.","parameters":{"type":"object"}}]"#;
 
 struct State {
     host: *const HostApi,
@@ -385,7 +385,7 @@ unsafe fn register(host: *const HostApi, init: *const Init, output: *mut *const 
         }
         _ => {
             declaration=codex_modloader::registration([Tool{
-                id:"echo",name:"example__echo",description:"Echo input.",
+                id:"echo",name:"example__echo",description:"Echo the supplied input.",
                 parameters:json!({"type":"object"}),output_schema:None,
             }.registration()]);
             &declaration
