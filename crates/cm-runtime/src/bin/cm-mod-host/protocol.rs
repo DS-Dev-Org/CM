@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[derive(Debug)]
 pub struct Package {
     pub worker: PathBuf,
     pub target: String,
