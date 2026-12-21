@@ -14,6 +14,7 @@ mod protocol;
 use cm_runtime::plan::{PreparedPlan, prepare};
 use protocol::Package;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -82,20 +83,34 @@ fn worker_requires_package() {
 }
 
 fn spawn(worker: &Path) -> Process {
-    let child = Command::new(worker)
+    let mut command = Command::new(worker);
+    command
         .current_dir(worker.parent().unwrap())
         .env_clear()
-        .args(["--exact", "worker_requires_package", "--nocapture"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    Process(child)
+        .stdin(Stdio::piped());
+    if cfg!(feature = "mod-host-prototype") {
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+    } else {
+        command
+            .args(["--exact", "worker_requires_package", "--nocapture"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+    }
+    Process(command.spawn().unwrap())
+}
+
+#[cfg(feature = "mod-host-prototype")]
+fn replies(child: &mut Process) -> &mut Option<std::process::ChildStdout> {
+    &mut child.0.stdout
+}
+
+#[cfg(not(feature = "mod-host-prototype"))]
+fn replies(child: &mut Process) -> &mut Option<std::process::ChildStderr> {
+    &mut child.0.stderr
 }
 
 fn receive(child: &mut Process, expected: [u8; 16]) {
-    let mut pipe = child.0.stderr.take().unwrap();
+    let mut pipe = replies(child).take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = thread::spawn(move || {
         let mut reply = [0; 16];
@@ -105,7 +120,7 @@ fn receive(child: &mut Process, expected: [u8; 16]) {
     });
     let (reply, pipe) = rx.recv_timeout(TIMEOUT).expect("missing worker response");
     reader.join().unwrap();
-    child.0.stderr = Some(pipe);
+    *replies(child) = Some(pipe);
     assert_eq!(reply, expected);
 }
 
@@ -167,11 +182,25 @@ fn native_plans_have_separate_workers() {
         let file = root.join("cm-runtime-files.json");
         let mut inventory: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         let path = format!("bin/cm-mod-host{}", env::consts::EXE_SUFFIX);
-        fs::copy(&h.exe, root.join(&path)).unwrap();
+        #[cfg(feature = "mod-host-prototype")]
+        let program = Path::new(env!("CARGO_BIN_EXE_cm-mod-host"));
+        #[cfg(not(feature = "mod-host-prototype"))]
+        let program = h.exe.as_path();
+        assert!(program.is_absolute());
+        let worker = root.join(&path);
+        fs::copy(program, &worker).unwrap();
+        let sha = format!("{:x}", Sha256::digest(fs::read(&worker).unwrap()));
+        if env::var_os("CM_TEST_NEXTEST").is_some() {
+            let expected = env::var("CM_TEST_MOD_HOST_SHA256").ok();
+            let actual = cfg!(feature = "mod-host-prototype").then_some(sha.as_str());
+            assert_eq!(expected.as_deref(), actual);
+        }
         assert!(!completed(&h, "no_such_worker_test"));
         assert!(completed(&h, "worker_requires_package"));
         let files = inventory["files"].as_array_mut().unwrap();
-        let sha = files[0]["sha256"].clone();
+        if cfg!(feature = "mod-host-prototype") {
+            assert_ne!(files[0]["sha256"], sha);
+        }
         files.push(json!({"path":path,"mode":"100755","sha256":sha}));
         fs::write(file, serde_json::to_vec(&inventory).unwrap()).unwrap();
         assert!(completed(&h, "native_plans_have_separate_workers"));
@@ -209,7 +238,7 @@ fn native_plans_have_separate_workers() {
         let mut child = spawn(&package.worker);
         child.0.stdin.take().unwrap().write_all(&bad).unwrap();
         assert_eq!(child.finish(TIMEOUT).code(), Some(1));
-        let mut output = child.0.stderr.take().unwrap();
+        let mut output = replies(&mut child).take().unwrap();
         assert_eq!(output.read(&mut [0]).unwrap(), 0);
     }
     complete();

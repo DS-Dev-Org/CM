@@ -35,10 +35,12 @@ fn scope(
     helper: Option<&Path>,
     record: &mut Value,
 ) -> Result {
-    let dest = root
-        .join("target/rust-tests")
-        .join(platform.name)
-        .join(name);
+    let mut dest = root.join("target/rust-tests").join(platform.name);
+    if name == "mod-host" {
+        // 快检计量只接受一级目录内的冻结范围。
+        dest.push("prototypes");
+    }
+    dest.push(name);
     fs::create_dir_all(&dest)?;
     let result = dest.join("result.json");
     if result.try_exists()? {
@@ -126,6 +128,24 @@ pub(super) fn worker(
         return Err("列出的目标与编译清单不符".into());
     }
     Ok(())
+}
+
+pub(super) fn mod_host(root: &Path, platform: &Platform) -> Result {
+    let args = [
+        "--locked",
+        "-p",
+        "cm-runtime",
+        "--test",
+        "mod_host",
+        "--features",
+        "cm-runtime/mod-host-prototype",
+    ];
+    let mut record = json!({});
+    scope(root, platform, "mod-host", &args, None, &mut record)?;
+    let sha = record["inputs"]["binaries"]["aux-cm-mod-host"]
+        .as_str()
+        .ok_or("缺少 cm-mod-host 程序摘要")?;
+    summary(&format!("cm-mod-host · {} · SHA-256 `{sha}`", platform.name))
 }
 
 pub(super) fn quick(root: &Path, platform: &Platform, examples_only: bool) -> Result {
