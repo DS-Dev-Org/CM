@@ -4,6 +4,8 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 启动、成功和复用分开计数。一个 Cargo 进程可以生成多个程序。
+mod host_command;
+
 use super::{Result, save_report};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -38,6 +40,7 @@ fn begin(
         json!({"id":index+1,"started_ms":timestamp,"units":keys,"status":"running",
         "driver":driver,"cargo_build_jobs":jobs}),
     );
+    host_command::record(&mut runs[index], keys, cmd);
     for key in keys {
         let n = report["compile_counts"][key].as_u64().unwrap_or_default() + 1;
         report["compile_counts"][key] = json!(n);
@@ -149,11 +152,16 @@ mod tests {
         };
         assert!(launch_host(&mut report, &mut Command::new(root.path().join("absent"))).is_err());
         assert!(report.get("compile_counts").is_none());
+        assert!(report.get("compiler_runs").is_none());
         assert!(launch_host(&mut report, Command::new("rustc").arg("--cm-test-invalid")).is_err());
         let recorded: Value =
             serde_json::from_slice(&std::fs::read(root.path().join(super::super::REPORT)).unwrap())
                 .unwrap();
         assert_eq!(recorded["compile_counts"]["host"], 1);
         assert_eq!(recorded["compiler_runs"][0]["status"], "failed");
+        assert_eq!(
+            recorded["compiler_runs"][0]["host_command"],
+            json!({"status": "unrecognized"})
+        );
     }
 }
