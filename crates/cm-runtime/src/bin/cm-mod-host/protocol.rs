@@ -5,6 +5,7 @@
 
 //! 隔离原型仅支持握手和会话探测。没有动态库、服务或工具执行入口。
 use cm_runtime::{host::HostIdentity, index::read_transport_file};
+use object::{Architecture, BinaryFormat, Object, ObjectKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::env;
@@ -12,6 +13,34 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+// 原型只接受当前系统的单架构程序。HostIdentity 的 target 来自编译配置，
+// 不能代替对工作程序本身的检查。Linux PIE 和共享库使用相同的 ELF 类型。
+pub fn check_image(bytes: &[u8], target: &str) -> Result<()> {
+    let image = object::File::parse(bytes).map_err(|_| "invalid worker image")?;
+    let format = if cfg!(windows) {
+        BinaryFormat::Pe
+    } else {
+        BinaryFormat::native_object()
+    };
+    let executable = match (format, image.kind()) {
+        (_, ObjectKind::Executable) => true,
+        (BinaryFormat::Elf, ObjectKind::Dynamic) => image.entry() != 0,
+        _ => false,
+    };
+    if image.format() != format || !executable || !image.is_64() || !image.is_little_endian() {
+        return Err("invalid worker image".into());
+    }
+    let arch = match image.architecture() {
+        Architecture::X86_64 => "x86_64",
+        Architecture::Aarch64 => "aarch64",
+        _ => return Err("unsupported worker architecture".into()),
+    };
+    if image.sub_architecture().is_some() || target.split('-').next() != Some(arch) {
+        return Err("worker architecture mismatch".into());
+    }
+    Ok(())
+}
 
 #[derive(Debug)]
 pub struct Package {
@@ -21,7 +50,7 @@ pub struct Package {
 }
 
 impl Package {
-    pub fn read() -> Result<Self> {
+    pub fn read(expected: Option<(&HostIdentity, &str)>) -> Result<Self> {
         let exe = env::current_exe()?;
         let bin = exe.parent().filter(|p| p.ends_with("bin")).ok_or("bin")?;
         let root = bin.parent().ok_or("package")?;
@@ -30,6 +59,7 @@ impl Package {
         let limit = 4 * 1024 * 1024;
         let inventory = root.join("cm-runtime-files.json");
         let bytes = read_transport_file(&inventory, limit)?;
+        let digest = Sha256::digest(&bytes);
         let files: Value = serde_json::from_slice(&bytes)?;
         // 现役清单只要求 cm 等已有成员。另核实新目标没有被遗漏或改作链接。
         let entry = files["files"]
@@ -41,16 +71,27 @@ impl Package {
         cm_runtime::package::preflight()?;
         let record = read_transport_file(&root.join("cm-host.json"), limit)?;
         let record: Value = serde_json::from_slice(&record)?;
-        let identity = HostIdentity::for_executable(&record, &worker)?;
-        if entry["sha256"] != identity.executable_sha256
+        let host = bin.join(format!("cm{}", env::consts::EXE_SUFFIX));
+        let identity = HostIdentity::for_executable(&record, &host)?;
+        if let Some((planned, pinned)) = expected {
+            if exe != host || planned != &identity {
+                return Err("unexpected host".into());
+            }
+            if pinned != format!("{digest:x}") {
+                return Err("unexpected package".into());
+            }
+        }
+        let image = read_transport_file(&worker, 256 * 1024 * 1024)?;
+        if entry["sha256"] != format!("{:x}", Sha256::digest(&image))
             || read_transport_file(&inventory, limit)? != bytes
         {
             return Err("unverified worker".into());
         }
+        check_image(&image, &identity.target)?;
         Ok(Self {
             worker,
             target: identity.target,
-            inventory: Sha256::digest(bytes).into(),
+            inventory: digest.into(),
         })
     }
 
@@ -63,7 +104,7 @@ impl Package {
 }
 
 pub fn serve(mut input: impl Read, mut output: impl Write) -> Result<()> {
-    let package = Package::read()?;
+    let package = Package::read(None)?;
     if env::current_exe()? != package.worker {
         return Err("unexpected worker path".into());
     }

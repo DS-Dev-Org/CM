@@ -12,6 +12,8 @@ mod managed;
 mod protocol;
 
 use cm_runtime::plan::{PreparedPlan, prepare};
+use proptest::prelude::Rng;
+use proptest::test_runner::{Config, RngAlgorithm, RngSeed, TestRunner};
 use protocol::Package;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -37,14 +39,19 @@ impl Process {
             thread::sleep(Duration::from_millis(10));
         }
     }
+
+    fn terminate(&mut self) -> std::io::Result<ExitStatus> {
+        if let Ok(Some(status)) = self.0.try_wait() {
+            return Ok(status);
+        }
+        let _ = self.0.kill();
+        self.0.wait()
+    }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if !matches!(self.0.try_wait(), Ok(Some(_))) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
+        let _ = self.terminate();
     }
 }
 
@@ -54,8 +61,14 @@ fn complete() {
     println!("\ncm-mod-host {name} {}", std::process::id());
 }
 
-fn completed(h: &managed::Harness, name: &str) -> bool {
-    let child = h.child(name).stdout(Stdio::piped()).spawn().unwrap();
+fn completed(h: &managed::Harness, name: &str, inventory: &[u8]) -> bool {
+    let pin = format!("{:x}", Sha256::digest(inventory));
+    let child = h
+        .child(name)
+        .env("CM_FIXTURE_INVENTORY_SHA256", pin)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut host = Process(child);
     let receipt = format!("cm-mod-host {name} {}", host.0.id());
     assert!(host.finish(Duration::from_secs(120)).success());
@@ -69,7 +82,7 @@ fn completed(h: &managed::Harness, name: &str) -> bool {
 fn worker_requires_package() {
     let name = format!("cm-mod-host{}", env::consts::EXE_SUFFIX);
     if !env::current_exe().unwrap().ends_with(name) {
-        let error = Package::read().expect_err("unlisted worker accepted");
+        let error = Package::read(None).expect_err("unlisted worker accepted");
         if env::var_os("CM_FIXTURE_HOME").is_some() {
             assert_eq!(error.to_string(), "missing worker");
             complete();
@@ -118,25 +131,37 @@ fn receive(child: &mut Process, expected: [u8; 16]) {
             let _ = tx.send((reply, pipe));
         }
     });
-    let (reply, pipe) = rx.recv_timeout(TIMEOUT).expect("missing worker response");
+    let response = rx.recv_timeout(TIMEOUT);
+    if response.is_err() {
+        let _ = child.terminate();
+    }
     reader.join().unwrap();
+    let (reply, pipe) = response.expect("missing worker response");
     *replies(child) = Some(pipe);
-    assert_eq!(reply, expected);
+    assert!(reply == expected, "foreign worker response");
 }
 
-fn start(plan: &PreparedPlan, safe: bool, id: [u8; 16]) -> Option<Process> {
+fn start(plan: &PreparedPlan, safe: bool) -> Option<(Process, [u8; 16])> {
     let plan = plan.plan();
     if safe || !plan.mods.values().any(|m| m.payload_sha256.is_some()) {
         return None;
     }
-    let package = Package::read().unwrap();
-    assert_eq!(package.target, plan.host.target);
+    let pin = env::var("CM_FIXTURE_INVENTORY_SHA256").unwrap();
+    let package = Package::read(Some((&plan.host, &pin))).unwrap();
+    // 测试父进程使用独立的系统随机种子，不继承属性测试的固定种子。
+    let mut runner = TestRunner::new(Config {
+        rng_seed: RngSeed::Random,
+        rng_algorithm: RngAlgorithm::ChaCha,
+        ..Config::default()
+    });
+    let id: [u8; 16] = runner.rng().random();
+    assert!(id != [0; 16]);
     let mut child = spawn(&package.worker);
     let input = child.0.stdin.as_mut().unwrap();
     input.write_all(&package.greeting()).unwrap();
     input.write_all(&id).unwrap();
     receive(&mut child, id);
-    Some(child)
+    Some((child, id))
 }
 
 fn install_theme(home: &Path) {
@@ -174,72 +199,141 @@ fg="#123456"
     fs::write(home.join("mods").join(name), data).unwrap();
 }
 
+fn packaged_test() {
+    let h = managed::Harness::new();
+    let root = h.exe.parent().unwrap().parent().unwrap();
+    let file = root.join("cm-runtime-files.json");
+    let original = fs::read(&file).unwrap();
+    let mut inventory: Value = serde_json::from_slice(&original).unwrap();
+    let path = format!("bin/cm-mod-host{}", env::consts::EXE_SUFFIX);
+    #[cfg(feature = "mod-host-prototype")]
+    let program = Path::new(env!("CARGO_BIN_EXE_cm-mod-host"));
+    #[cfg(not(feature = "mod-host-prototype"))]
+    let program = h.exe.as_path();
+    assert!(program.is_absolute());
+    let worker = root.join(&path);
+    fs::copy(program, &worker).unwrap();
+    let image = fs::read(&worker).unwrap();
+    let sha = format!("{:x}", Sha256::digest(&image));
+    if env::var_os("CM_TEST_NEXTEST").is_some() {
+        let expected = env::var("CM_TEST_MOD_HOST_SHA256").ok();
+        let actual = cfg!(feature = "mod-host-prototype").then_some(sha.as_str());
+        assert_eq!(expected.as_deref(), actual);
+    }
+    let other = if cfg!(target_arch = "aarch64") {
+        "x86_64"
+    } else {
+        "aarch64"
+    };
+    let err = protocol::check_image(&image, other).unwrap_err();
+    assert_eq!(err.to_string(), "worker architecture mismatch");
+    drop(image);
+    assert!(!completed(&h, "no_such_worker_test", &original));
+    assert!(completed(&h, "worker_requires_package", &original));
+    let files = inventory["files"].as_array_mut().unwrap();
+    if cfg!(feature = "mod-host-prototype") {
+        assert_ne!(files[0]["sha256"], sha);
+    }
+    files.push(json!({"path":path,"mode":"100755","sha256":sha}));
+    let pinned = serde_json::to_vec(&inventory).unwrap();
+    fs::write(file, &pinned).unwrap();
+    assert!(completed(&h, "native_plans_have_separate_workers", &pinned));
+}
+
+fn separate_sessions(native: &PreparedPlan) {
+    let (mut one, first) = start(native, false).unwrap();
+    let second = fixture::fixture("normal", false);
+    let other = prepare(&second.home).unwrap();
+    let (mut two, id) = start(&other, false).unwrap();
+    assert_ne!(one.0.id(), two.0.id());
+    assert!(first != id, "workers shared a session");
+    one.0.stdin.as_mut().unwrap().write_all(&id).unwrap();
+    assert_eq!(one.finish(TIMEOUT).code(), Some(1));
+    assert_eof(&mut one);
+
+    // 只发送半帧，保留写端。强制终止等待后续字节的工作进程，另一实例继续服务。
+    let (mut lost, replacement) = start(native, false).unwrap();
+    assert!(replacement != first && replacement != id);
+    let input = lost.0.stdin.as_mut().unwrap();
+    input.write_all(&replacement[..8]).unwrap();
+    assert!(lost.0.try_wait().unwrap().is_none());
+    let status = lost.terminate().unwrap();
+    assert!(!status.success());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+    }
+    assert_eof(&mut lost);
+    two.0.stdin.as_mut().unwrap().write_all(&id).unwrap();
+    receive(&mut two, id);
+    assert!(two.finish(TIMEOUT).success());
+    assert_eof(&mut two);
+}
+
+fn assert_eof(child: &mut Process) {
+    let mut output = replies(child).take().unwrap();
+    assert_eq!(output.read(&mut [0]).unwrap(), 0);
+}
+
+fn rejected_handshakes(package: &Package) {
+    let reject = |frame: &[u8]| {
+        let mut child = spawn(&package.worker);
+        child.0.stdin.take().unwrap().write_all(frame).unwrap();
+        assert_eq!(child.finish(TIMEOUT).code(), Some(1));
+        assert_eof(&mut child);
+    };
+    let mut hello = package.greeting();
+    for position in [3, 4, hello.len() - 1] {
+        let mut bad = hello.clone();
+        bad[position] ^= 1;
+        bad.extend([3; 16]);
+        reject(&bad);
+    }
+    hello.extend([0; 16]);
+    reject(&hello);
+    // 截断样本保留非零前缀，避免仅凭空标识检查就误通过。
+    hello.truncate(hello.len() - 16);
+    hello.extend([3; 15]);
+    reject(&hello);
+}
+
 #[test]
 fn native_plans_have_separate_workers() {
     if env::var_os("CM_FIXTURE_HOME").is_none() {
-        let h = managed::Harness::new();
-        let root = h.exe.parent().unwrap().parent().unwrap();
-        let file = root.join("cm-runtime-files.json");
-        let mut inventory: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-        let path = format!("bin/cm-mod-host{}", env::consts::EXE_SUFFIX);
-        #[cfg(feature = "mod-host-prototype")]
-        let program = Path::new(env!("CARGO_BIN_EXE_cm-mod-host"));
-        #[cfg(not(feature = "mod-host-prototype"))]
-        let program = h.exe.as_path();
-        assert!(program.is_absolute());
-        let worker = root.join(&path);
-        fs::copy(program, &worker).unwrap();
-        let sha = format!("{:x}", Sha256::digest(fs::read(&worker).unwrap()));
-        if env::var_os("CM_TEST_NEXTEST").is_some() {
-            let expected = env::var("CM_TEST_MOD_HOST_SHA256").ok();
-            let actual = cfg!(feature = "mod-host-prototype").then_some(sha.as_str());
-            assert_eq!(expected.as_deref(), actual);
-        }
-        assert!(!completed(&h, "no_such_worker_test"));
-        assert!(completed(&h, "worker_requires_package"));
-        let files = inventory["files"].as_array_mut().unwrap();
-        if cfg!(feature = "mod-host-prototype") {
-            assert_ne!(files[0]["sha256"], sha);
-        }
-        files.push(json!({"path":path,"mode":"100755","sha256":sha}));
-        fs::write(file, serde_json::to_vec(&inventory).unwrap()).unwrap();
-        assert!(completed(&h, "native_plans_have_separate_workers"));
+        packaged_test();
         return;
     }
 
     let p = fixture::fixture("normal", false);
     let native = prepare(&p.home).unwrap();
-    assert!(start(&native, true, [1; 16]).is_none());
-    let mut one = start(&native, false, [1; 16]).unwrap();
-    let second = fixture::fixture("normal", false);
-    let other = prepare(&second.home).unwrap();
-    let mut two = start(&other, false, [2; 16]).unwrap();
-    assert_ne!(one.0.id(), two.0.id());
-    one.0.stdin.as_mut().unwrap().write_all(&[2; 16]).unwrap();
-    assert_eq!(one.finish(TIMEOUT).code(), Some(1));
-    two.0.stdin.as_mut().unwrap().write_all(&[2; 16]).unwrap();
-    receive(&mut two, [2; 16]);
-    assert!(two.finish(TIMEOUT).success());
+    let pin = env::var("CM_FIXTURE_INVENTORY_SHA256").unwrap();
+    let host = &native.plan().host;
+    let mut foreign = host.clone();
+    foreign.executable_sha256 = "0".repeat(64);
+    let err = Package::read(Some((&foreign, &pin))).unwrap_err();
+    assert_eq!(err.to_string(), "unexpected host");
+    let err = Package::read(Some((host, &"0".repeat(64)))).unwrap_err();
+    assert_eq!(err.to_string(), "unexpected package");
+    assert!(start(&native, true).is_none());
+    separate_sessions(&native);
     drop(native);
 
+    let selection = p.home.join("cm-runtime.toml");
+    fs::write(&selection, "format_version = 2\nenabled = []\n").unwrap();
+    let disabled = prepare(&p.home).unwrap();
+    assert!(disabled.plan().candidate_manifests.contains_key("example"));
+    assert!(disabled.plan().mods.is_empty());
+    assert!(start(&disabled, false).is_none());
+    drop(disabled);
+    fs::remove_file(selection).unwrap();
     fs::remove_file(&p.archive).unwrap();
-    assert!(start(&prepare(&p.home).unwrap(), false, [3; 16]).is_none());
+    assert!(start(&prepare(&p.home).unwrap(), false).is_none());
     install_theme(&p.home);
     let data = prepare(&p.home).unwrap();
     assert_eq!(data.plan().mods.len(), 1);
-    assert!(start(&data, false, [3; 16]).is_none());
+    assert!(start(&data, false).is_none());
 
-    let package = Package::read().unwrap();
-    let hello = package.greeting();
-    for position in [3, 4, hello.len() - 1] {
-        let mut bad = hello.clone();
-        bad[position] ^= 1;
-        bad.extend([3; 16]);
-        let mut child = spawn(&package.worker);
-        child.0.stdin.take().unwrap().write_all(&bad).unwrap();
-        assert_eq!(child.finish(TIMEOUT).code(), Some(1));
-        let mut output = replies(&mut child).take().unwrap();
-        assert_eq!(output.read(&mut [0]).unwrap(), 0);
-    }
+    rejected_handshakes(&Package::read(Some((&data.plan().host, &pin))).unwrap());
     complete();
 }
