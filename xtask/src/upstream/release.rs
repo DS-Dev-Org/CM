@@ -155,7 +155,9 @@ fn linux_workflow(target: &str, workflow: &str) -> Result<Value> {
     let setup = between(workflow, "name: Install Zig", install)?;
     let version = between(setup, "version: ", "\n")?;
     let aws = between(workflow, "target_no_jitter=\"", "\"")?;
-    let key = aws.replace("${{ matrix.target }}", target).replace('-', "_");
+    let key = aws
+        .replace("${{ matrix.target }}", target)
+        .replace('-', "_");
     let step = "name: Build bwrap and export digest";
     let bwrap = between(workflow, step, "name: Cargo build")?;
     let raw_path = between(bwrap, "bwrap_path=\"", "\"")?;
