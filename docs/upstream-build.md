@@ -7,9 +7,11 @@ Linux x64 快检的 `cargo xtask upstream check` 核实 `upstream.toml` 指定�
 | `codex-rs/rust-toolchain.toml` | `toolchain.channel` 和文件名 |
 | `codex-rs/Cargo.toml` | `release` 保留原始表，`profile_diff` 按字段列出补丁前后的值和文件名。出现差异时检查失败 |
 | `codex-rs/.cargo/config.toml` | 分列 MSVC 的通用和目标专用 Rust 参数、对应 C 编译参数及全局分配器配置 |
-| `.github/workflows/rust-release.yml` | macOS 与 Linux 的 Cargo 目标、主包命令、提交标记表达式与调试信息覆盖。Linux 的 bwrap 在主包命令前单独定稿 |
+| `.github/workflows/rust-release.yml` | macOS 与 Linux 的 Cargo 目标、主包命令、提交标记表达式与调试信息覆盖。Linux 的 `platform.workflow_inputs` 还记录 Zig 版本、全局与目标专用的 AWS-LC 环境变量、bwrap 预编译和精简命令及 `CODEX_BWRAP_SHA256` 的计算来源 |
 | `.github/workflows/rust-release-windows.yml` | Windows 的目标、主包命令、提交标记表达式与 x64 SQLite 选项 |
-| `.github/scripts/install-musl-build-tools.sh` | 按目标记录 musl GCC 驱动候选、C 和 C++ 参数，以及目标和发行开关共同选中的 Rust 链接参数 |
+| `.github/scripts/install-musl-build-tools.sh` | 按目标记录 musl GCC 驱动候选、C 和 C++ 参数，以及目标和发行开关共同选中的 Rust 链接参数。`platform.native` 分列 Zig 包装命令、目标变量、CMake 输入、OpenSSL 与 libcap 的 C 编译器以及 Cargo 链接器 |
+
+Linux 发行入口安装 Zig，C 与 C++ 包装脚本使用转换后的目标。OpenSSL、libcap 和 Rust 链接用的 `${musl_linker}` 取自 `linker_candidates`。bwrap 先单独编译和精简，再对精简后的字节计算摘要并传给主程序。报告中的变量和摘要表达式保留脚本来源，实际路径、版本和文件摘要需要在构建时记录。
 
 在 `rust-v0.175.0` 上，两个 macOS 目标的 `profile.split-debuginfo` 为 `packed`，两个 Linux 目标为 `off`。只有 Linux x64 的 `platform.rustflags` 追加 LLD、ICF 和相对重定位选项。快检用例 `reports_pinned_release_inputs_and_profile_drift` 在隔离仓库中将 LTO 从 `thin` 改为 `false`，要求报告指出 `codex-rs/Cargo.toml` 的 `profile.release.lto` 并拒绝该差异。
 

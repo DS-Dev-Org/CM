@@ -58,6 +58,96 @@ fn between<'a>(text: &'a str, start: &str, end: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("未识别的发行输入 {start} … {end}").into())
 }
 
+fn exported<'a>(script: &'a str, variable: &str) -> Result<&'a str> {
+    between(script, &format!("echo \"{variable}="), "\"")
+}
+
+fn linux_workflow(target: &str, workflow: &str) -> Result<Value> {
+    let install = "name: Install musl build tools";
+    let setup = between(workflow, "name: Install Zig", install)?;
+    let version = between(setup, "version: ", "\n")?;
+    let aws = between(workflow, "target_no_jitter=\"", "\"")?;
+    let key = aws.replace("${{ matrix.target }}", target).replace('-', "_");
+    let step = "name: Build bwrap and export digest";
+    let bwrap = between(workflow, step, "name: Cargo build")?;
+    let raw_path = between(bwrap, "bwrap_path=\"", "\"")?;
+    let path = raw_path.replace("${target}", target);
+    let mut lines = bwrap.lines().map(str::trim);
+    let build = lines
+        .find(|s| s.starts_with("cargo build ") && s.ends_with("--bin bwrap"))
+        .ok_or("缺少 bwrap 编译步骤")?;
+    let strip = lines
+        .find(|s| s.starts_with("strip ") && s.ends_with("\"$bwrap_path\""))
+        .ok_or("缺少 bwrap 精简步骤")?;
+    let digest = lines
+        .find(|s| s.starts_with("digest=\"$(sha256sum \"$bwrap_path\""))
+        .ok_or("缺少精简后的 bwrap 摘要")?;
+    let export = r#"echo "CODEX_BWRAP_SHA256=${digest}" >> "$GITHUB_ENV""#;
+    if !lines.any(|s| s == export) {
+        return Err("未将 bwrap 摘要交给主程序".into());
+    }
+    Ok(json!({
+        "source": RELEASE, "zig_version": version,
+        "AWS_LC_SYS_NO_JITTER_ENTROPY": exported(workflow, "AWS_LC_SYS_NO_JITTER_ENTROPY")?,
+        (key): exported(workflow, "${target_no_jitter}")?,
+        "bwrap": {
+            "command": build.replace("\"$target\"", target),
+            "strip": strip.replace("\"$bwrap_path\"", &path),
+            "CODEX_BWRAP_SHA256": digest.replace("\"$bwrap_path\"", &path)
+        }
+    }))
+}
+
+fn native(target: &str, script: &str) -> Result<Value> {
+    let subst = between(script, "zig_target=\"${TARGET/", "}\"")?;
+    let (from, to) = subst.split_once('/').ok_or("未识别的 Zig 目标")?;
+    let triple = target.replacen(from, to, 1);
+    let zig = between(script, "if command -v zig ", "  chmod +x ")?;
+    let mut wrappers = zig
+        .lines()
+        .filter(|s| s.starts_with("exec \"${zig_bin}\" "))
+        .map(|s| s.replace("${zig_target}", &triple));
+    let cc = between(zig, "  cc=\"", "\"")?;
+    let cxx = between(zig, "  cxx=\"", "\"")?;
+    let linker = between(script, "cargo_linker_var=\"", "\"")?;
+    let linker = linker.replace("${TARGET^^}", &target.to_ascii_uppercase());
+    let mut inputs = json!({
+        "zig_target": triple,
+        "zigcc": wrappers.next().ok_or("缺少 Zig C 包装命令")?,
+        "zigcxx": wrappers.next().ok_or("缺少 Zig C++ 包装命令")?,
+        "OPENSSL_CC": between(script, "OPENSSL_CC=\"", "\"")?,
+        "libcap_CC": between(script, "\n    CC=\"", "\"")?,
+        (linker.replace('-', "_")): exported(script, "${cargo_linker_var}")?,
+        "CMAKE_ARGS": exported(script, "CMAKE_ARGS")?
+    });
+    for name in [
+        "CC",
+        "TARGET_CC",
+        "${target_cc_var}",
+        "CMAKE_C_COMPILER",
+        "CXX",
+        "TARGET_CXX",
+        "${target_cxx_var}",
+        "CMAKE_CXX_COMPILER",
+    ] {
+        let path = match exported(script, name)? {
+            "${cc}" => cc,
+            "${cxx}" => cxx,
+            _ => return Err(format!("{name} 指向未知编译器").into()),
+        };
+        let key = if let Some(var) = name.strip_prefix("${") {
+            let prefix = format!("{}=\"", var.trim_end_matches('}'));
+            between(script, &prefix, "\"")?
+                .replace("${TARGET}", target)
+                .replace('-', "_")
+        } else {
+            name.to_owned()
+        };
+        inputs[key] = path.into();
+    }
+    Ok(inputs)
+}
+
 fn linux(target: &str, workflow: &str, script: &str) -> Result<Value> {
     let arch = between(script, &format!("{target})\n    arch=\""), "\"")?;
     let pattern = between(script, "command -v \"", "\"")?;
@@ -87,6 +177,7 @@ fn linux(target: &str, workflow: &str, script: &str) -> Result<Value> {
     }
     Ok(json!({
         "source": MUSL, "linker_candidates": [compiler, fallback],
+        "native": native(target, script)?,
         "CODEX_MUSL_RELEASE_LINK_FLAGS": switch, "rustflags": flags,
         "CFLAGS": cflags, "CXXFLAGS": cxxflags,
     }))
@@ -112,7 +203,9 @@ fn platform(target: &str, workflow: &str, config: &Value, script: &str) -> Resul
         }
         Ok(windows)
     } else if target.ends_with("-unknown-linux-musl") {
-        linux(target, workflow, script).map_err(|e| format!("{MUSL} {e}").into())
+        let mut options = linux(target, workflow, script).map_err(|e| format!("{MUSL} {e}"))?;
+        options["workflow_inputs"] = linux_workflow(target, workflow)?;
+        Ok(options)
     } else if target.ends_with("-apple-darwin") {
         Ok(json!({}))
     } else {

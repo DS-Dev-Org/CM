@@ -209,6 +209,16 @@ aarch64-unknown-linux-musl)
     arch="aarch64"
 if command -v "${arch}-linux-musl-gcc" >/dev/null; then
 elif command -v musl-gcc >/dev/null; then
+OPENSSL_CC="${musl_linker}" bash install-musl-openssl.sh
+zig_target="${TARGET/-unknown-linux-musl/-linux-musl}"
+    CC="${musl_linker}" \
+if command -v zig >/dev/null; then
+  cc="${tool_root}/zigcc"
+  cxx="${tool_root}/zigcxx"
+exec "${zig_bin}" cc -target "${zig_target}" "\${args[@]}" -fno-sanitize=undefined
+exec "${zig_bin}" c++ -target "${zig_target}" "\${args[@]}" -fno-sanitize=undefined
+  chmod +x "${cc}" "${cxx}"
+fi
 cflags="-pthread"
 cxxflags="-pthread"
 if [[ "${TARGET}" == "aarch64-unknown-linux-musl" ]]; then
@@ -218,6 +228,19 @@ fi
 if [[ "${TARGET}" == "x86_64-unknown-linux-musl" && "${CODEX_MUSL_RELEASE_LINK_FLAGS:-}" == "1" ]]; then
     link_flags=(-Clink-arg=target)
 fi
+echo "CC=${cc}" >> "$GITHUB_ENV"
+echo "TARGET_CC=${cc}" >> "$GITHUB_ENV"
+target_cc_var="CC_${TARGET}"
+echo "${target_cc_var}=${cc}" >> "$GITHUB_ENV"
+echo "CXX=${cxx}" >> "$GITHUB_ENV"
+echo "TARGET_CXX=${cxx}" >> "$GITHUB_ENV"
+target_cxx_var="CXX_${TARGET}"
+echo "${target_cxx_var}=${cxx}" >> "$GITHUB_ENV"
+cargo_linker_var="CARGO_TARGET_${TARGET^^}_LINKER"
+echo "${cargo_linker_var}=${musl_linker}" >> "$GITHUB_ENV"
+echo "CMAKE_C_COMPILER=${cc}" >> "$GITHUB_ENV"
+echo "CMAKE_CXX_COMPILER=${cxx}" >> "$GITHUB_ENV"
+echo "CMAKE_ARGS=-DCMAKE_HAVE_THREADS_LIBRARY=1" >> "$GITHUB_ENV"
 "#,
     )?;
     for (file, systems) in [
@@ -230,14 +253,29 @@ fi
             for arch in ["aarch64", "x86_64"] {
                 let target = format!("{arch}-{system}");
                 matrix.push_str(&format!("          - {target}\n"));
+                let linux = system.contains("linux");
+                let helper = if linux { " bwrap" } else { "" };
                 primary.push_str(&format!(
-                    "            target: {target}\n            bundle: primary\n            binaries: \"codex\"\n"
+                    "            target: {target}\n            bundle: primary\n            binaries: \"codex{helper}\"\n"
                 ));
             }
         }
         let cargo = r#"
 CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: ${{ contains(matrix.target, 'apple-darwin') && 'packed' || 'off' }}
+name: Install Zig
+    version: 0.13.0
+name: Install musl build tools
 CODEX_MUSL_RELEASE_LINK_FLAGS: "1"
+echo "AWS_LC_SYS_NO_JITTER_ENTROPY=1" >> "$GITHUB_ENV"
+target_no_jitter="AWS_LC_SYS_NO_JITTER_ENTROPY_${{ matrix.target }}"
+echo "${target_no_jitter}=2" >> "$GITHUB_ENV"
+name: Build bwrap and export digest
+cargo build --target "$target" --release --timings --bin bwrap
+bwrap_path="target/${target}/release/bwrap"
+strip --strip-debug --strip-unneeded "$bwrap_path"
+digest="$(sha256sum "$bwrap_path" | awk '{print $1}')"
+echo "CODEX_BWRAP_SHA256=${digest}" >> "$GITHUB_ENV"
+name: Cargo build
 if [[ "$target" == "x86_64-pc-windows-msvc" ]]; then
     export LIBSQLITE3_FLAGS=SQLITE_DISABLE_INTRINSIC
 fi
@@ -272,13 +310,55 @@ fn reports_pinned_release_inputs_and_profile_drift() -> Result<()> {
     assert_eq!(arm["target_rustflags"][0], "arm");
     assert_eq!(arm["CFLAGS"], "-DARM");
     assert!(arm["LIBSQLITE3_FLAGS"].is_null());
-    let linux = &targets["x86_64-unknown-linux-musl"]["platform"];
+    let x64 = &targets["x86_64-pc-windows-msvc"]["platform"];
+    assert_eq!(x64["LIBSQLITE3_FLAGS"], "SQLITE_DISABLE_INTRINSIC");
+    let host = &targets["x86_64-unknown-linux-musl"];
+    assert_eq!(
+        host["command"],
+        "cargo build --target x86_64-unknown-linux-musl --release --timings --bin codex"
+    );
+    let linux = &host["platform"];
     assert_eq!(linux["rustflags"][0], "-Clink-arg=target");
+    let workflow = &linux["workflow_inputs"];
+    assert_eq!(workflow["zig_version"], "0.13.0");
+    assert_eq!(workflow["AWS_LC_SYS_NO_JITTER_ENTROPY"], "1");
+    let aws = "AWS_LC_SYS_NO_JITTER_ENTROPY_x86_64_unknown_linux_musl";
+    assert_eq!(workflow[aws], "2");
+    let helper = &workflow["bwrap"];
+    assert_eq!(
+        helper["command"],
+        "cargo build --target x86_64-unknown-linux-musl --release --timings --bin bwrap"
+    );
+    assert_eq!(
+        helper["strip"],
+        "strip --strip-debug --strip-unneeded target/x86_64-unknown-linux-musl/release/bwrap"
+    );
+    assert_eq!(
+        helper["CODEX_BWRAP_SHA256"],
+        "digest=\"$(sha256sum target/x86_64-unknown-linux-musl/release/bwrap | awk '{print $1}')\""
+    );
+    let native = &linux["native"];
+    assert_eq!(native["CC"], "${tool_root}/zigcc");
+    assert_eq!(native["CMAKE_C_COMPILER"], native["CC"]);
+    assert_eq!(native["CMAKE_CXX_COMPILER"], native["CXX"]);
+    assert_eq!(native["CMAKE_ARGS"], "-DCMAKE_HAVE_THREADS_LIBRARY=1");
+    assert_eq!(native["CC_x86_64_unknown_linux_musl"], native["CC"]);
+    assert_eq!(native["CXX_x86_64_unknown_linux_musl"], native["CXX"]);
+    assert_eq!(native["OPENSSL_CC"], "${musl_linker}");
+    assert_eq!(native["libcap_CC"], "${musl_linker}");
+    let linker = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER";
+    assert_eq!(native[linker], "${musl_linker}");
+    assert_eq!(linux["linker_candidates"][0], "x86_64-linux-musl-gcc");
     let script = ".github/scripts/install-musl-build-tools.sh";
     assert_eq!(linux["source"], script);
     let other = &targets["aarch64-unknown-linux-musl"]["platform"];
     assert_eq!(other["rustflags"], serde_json::json!([]));
     assert_eq!(other["CFLAGS"], "-pthread -DARM");
+    assert_eq!(other["native"]["zig_target"], "aarch64-linux-musl");
+    assert_eq!(
+        other["native"]["zigcxx"],
+        r#"exec "${zig_bin}" c++ -target "aarch64-linux-musl" "\${args[@]}" -fno-sanitize=undefined"#
+    );
 
     let path = fixture.repo.join("codex-rs/Cargo.toml");
     let changed = fs::read_to_string(&path)?.replace("lto='thin'", "lto=false");
