@@ -162,3 +162,33 @@ jobs:
           path: target/ci-performance/diagnostic.json
           retention-days: 7
           if-no-files-found: ignore
+
+  verify-test-restore:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 准备隔离的工作区验证
+        id: prepare
+        shell: bash
+        run: |
+          sh xtask/src/ci/jobs.sh
+          echo 'CARGO_ALIAS_XTASK=run --quiet --locked --package xtask --' >> "$GITHUB_ENV"
+      - name: 核对分组和超时变更的影响范围
+        run: python -I -B xtask/src/ci/test_execution.py -v Execution.test_nextest_group_and_timeout_only_expire_rust
+      - name: 核对编译次数和旧清单补建后的完整恢复
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: cargo xtask ci verify-preparation windows-x64
+      - name: 搬迁作者测试与配套程序并核对错误输入
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: cargo xtask ci verify-test-move windows-x64
+      - name: 保存测试清单和执行报告
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restore-evidence-windows-x64
+          path: target/restore-evidence
+          if-no-files-found: error
+          retention-days: 14
