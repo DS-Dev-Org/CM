@@ -39,6 +39,18 @@ fn value(home: &Path) -> Vec<u8> {
     fs::read(Path::new(row["path"].as_str().unwrap()).join("value")).unwrap()
 }
 
+fn checked_start(test: &str, expected: serde_json::Value) -> Option<std::path::PathBuf> {
+    assert_eq!(std::thread::current().name(), Some(test));
+    let is_child = std::env::var_os("CM_FIXTURE_HOME").is_some();
+    assert_eq!(is_child, std::env::var_os(receipt::RECEIPT).is_some());
+    if is_child {
+        return managed::start(test);
+    }
+    let harness = managed::Harness::new();
+    receipt::run(&mut harness.child(test), test, expected);
+    None
+}
+
 #[test]
 fn query_and_ownership() {
     let Some(home) = managed::start("query_and_ownership") else {
@@ -57,7 +69,7 @@ fn query_and_ownership() {
 
 #[test]
 fn restart_and_rollback() {
-    let Some(home) = managed::start("restart_and_rollback") else {
+    let Some(home) = checked_start("restart_and_rollback", json!([b"42", true])) else {
         return;
     };
     let options = Options::default();
@@ -98,18 +110,19 @@ fn restart_and_rollback() {
     .unwrap()
     .change(Change::Remove("example"))
     .unwrap();
-    assert_eq!(value(&home), b"42");
-    assert!(
-        state::run(
-            &home,
-            State::Clean {
-                id: "example",
-                confirm: "other"
-            },
-            &options
-        )
-        .is_err()
-    );
+    let saved = value(&home);
+    assert_eq!(saved, b"42");
+    let refused = state::run(
+        &home,
+        State::Clean {
+            id: "example",
+            confirm: "other",
+        },
+        &options,
+    )
+    .is_err();
+    assert!(refused);
+    receipt::finish(json!([saved, refused]));
 }
 
 #[test]
@@ -154,6 +167,7 @@ fn rejects_skipped_or_incomplete_helper() {
         .output()
         .unwrap();
     assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("running 0 tests"));
     let result = json!([b"42", b"restarted", "state_busy"]);
     let expected = receipt::record(&path, "read_after_restart", result);
     let check = |ok| receipt::verify(ok, &path, &expected);
@@ -175,6 +189,7 @@ fn rejects_skipped_or_incomplete_helper() {
         .output()
         .unwrap();
     assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("invalid-test-option"));
     assert_eq!(check(failed.status.success()), Err("子进程异常退出"));
     check(true).unwrap();
 }
@@ -197,7 +212,8 @@ fn lease_holder() {
 
 #[test]
 fn stdio_lease_and_interruption() {
-    let Some(home) = managed::start("stdio_lease_and_interruption") else {
+    let expected = json!(["state_busy", "state_busy", true, b"42"]);
+    let Some(home) = checked_start("stdio_lease_and_interruption", expected) else {
         return;
     };
     install(&home);
@@ -213,16 +229,21 @@ fn stdio_lease_and_interruption() {
     assert!(lines.any(|s| s.unwrap().contains("lease-held")));
     let busy = state::run(&home, State::Checkpoint, &Options::default()).unwrap_err();
     assert_eq!(busy.code, "state_busy");
-    assert!(state::write(&home, "example", "value", b"43").is_err());
+    let write = state::write(&home, "example", "value", b"43").unwrap_err();
+    assert_eq!(write.code, "state_busy");
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
-    assert_eq!(run(&home, State::Checkpoint)["complete"], true);
-    assert_eq!(value(&home), b"42");
+    let checkpoint = run(&home, State::Checkpoint);
+    let complete = checkpoint["complete"].as_bool().unwrap();
+    assert!(complete);
+    let saved = value(&home);
+    assert_eq!(saved, b"42");
+    receipt::finish(json!([busy.code, write.code, complete, saved]));
 }
 
 #[test]
 fn terminal_lease() {
-    let Some(home) = managed::start("terminal_lease") else {
+    let Some(home) = checked_start("terminal_lease", json!(true)) else {
         return;
     };
     install(&home);
@@ -239,7 +260,10 @@ fn terminal_lease() {
         "terminal_owner",
         json!({"tty": true, "value": b"42", "writer": true}),
     );
-    assert_eq!(run(&home, State::Checkpoint)["complete"], true);
+    let checkpoint = run(&home, State::Checkpoint);
+    let complete = checkpoint["complete"].as_bool().unwrap();
+    assert!(complete);
+    receipt::finish(json!(complete));
 }
 
 #[test]
