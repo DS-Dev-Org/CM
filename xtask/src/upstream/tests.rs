@@ -270,6 +270,7 @@ if [[ "${TARGET}" == "x86_64-unknown-linux-musl" && "${CODEX_MUSL_RELEASE_LINK_F
     link_flags=(-Cllvm-args=--addrsig -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs)
     echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }${link_flags[*]}" >> "$GITHUB_ENV"
 fi
+# RUSTFLAGS 和 cargo_linker_var 出现在说明中，不构成额外赋值。
 echo "CC=${cc}" >> "$GITHUB_ENV"
 echo "TARGET_CC=${cc}" >> "$GITHUB_ENV"
 target_cc_var="CC_${TARGET}"
@@ -307,6 +308,7 @@ fi
     ] {
         let mut matrix = String::from("matrix:\n        target:\n");
         let mut primary = String::new();
+        let bins = "codex codex-code-mode-host codex-exec-server codex-responses-api-proxy";
         for system in systems {
             for arch in ["aarch64", "x86_64"] {
                 let target = format!("{arch}-{system}");
@@ -314,7 +316,7 @@ fi
                 let linux = system.contains("linux");
                 let helper = if linux { " bwrap" } else { "" };
                 primary.push_str(&format!(
-                    "            target: {target}\n            bundle: primary\n            binaries: \"codex{helper}\"\n"
+                    "            target: {target}\n            bundle: primary\n            binaries: \"{bins}{helper}\"\n"
                 ));
             }
         }
@@ -378,7 +380,10 @@ fn reports_pinned_release_inputs_and_profile_drift() -> Result<()> {
     let host = &targets["x86_64-unknown-linux-musl"];
     assert_eq!(
         host["command"],
-        "cargo build --target x86_64-unknown-linux-musl --release --timings --bin codex"
+        concat!(
+            "cargo build --target x86_64-unknown-linux-musl --release --timings --bin codex ",
+            "--bin codex-code-mode-host --bin codex-exec-server --bin codex-responses-api-proxy"
+        )
     );
     let linux = &host["platform"];
     assert_eq!(linux["rustflags"][1], "-Clink-arg=-fuse-ld=lld");

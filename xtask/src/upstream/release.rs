@@ -348,9 +348,7 @@ pub(super) fn report(repo: &Path, pin: &Pin) -> Result<Value> {
             let section = workflow[start..].split("\n          - ").next().unwrap();
             let names = between(section, "binaries: \"", "\"")
                 .map_err(|_| format!("{path} {target} 缺少 primary.binaries"))?;
-            if !names.split_ascii_whitespace().any(|s| s == "codex")
-                || names.split_ascii_whitespace().any(|s| s.starts_with('-'))
-            {
+            if !upgrade::primary(target, names) {
                 return Err(format!("{path} {target} 未识别的 primary.binaries 参数").into());
             }
             let args = names

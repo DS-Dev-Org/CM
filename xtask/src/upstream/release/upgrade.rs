@@ -21,13 +21,14 @@ pub(super) fn matrix<'a>(path: &str, workflow: &'a str) -> Result<Vec<&'a str>> 
     let rows = between(workflow, "\n        target:\n", "\n        bundle:")
         .map_err(|_| format!("{path} 缺少发行目标矩阵"))?;
     let mut targets = Vec::new();
-    for row in rows.lines() {
+    for (index, row) in rows.lines().enumerate() {
+        let item = index + 1;
         let name = row
             .trim()
             .strip_prefix("- ")
-            .ok_or_else(|| format!("{path} 目标格式无效"))?;
+            .ok_or_else(|| format!("{path} 发行矩阵第 {item} 项格式无效"))?;
         if targets.contains(&name) {
-            return Err(format!("{path} 重复目标 {name}").into());
+            return Err(format!("{path} 发行矩阵第 {item} 项目标重复").into());
         }
         targets.push(name);
     }
@@ -36,10 +37,24 @@ pub(super) fn matrix<'a>(path: &str, workflow: &'a str) -> Result<Vec<&'a str>> 
             return Err(format!("{path} 发行矩阵缺少目标 {name}").into());
         }
     }
-    if let Some(name) = targets.iter().find(|name| !required.contains(name)) {
-        return Err(format!("{path} 未核对的发行目标 {name}").into());
+    if let Some(index) = targets.iter().position(|name| !required.contains(name)) {
+        let item = index + 1;
+        return Err(format!("{path} 发行矩阵第 {item} 项目标未经核对").into());
     }
     Ok(targets)
+}
+
+pub(super) fn primary(target: &str, names: &str) -> bool {
+    let binaries = [
+        "codex",
+        "codex-code-mode-host",
+        "codex-exec-server",
+        "codex-responses-api-proxy",
+    ];
+    let helper = target.ends_with("-unknown-linux-musl").then_some("bwrap");
+    names
+        .split_ascii_whitespace()
+        .eq(binaries.into_iter().chain(helper))
 }
 
 pub(super) fn command<'a>(path: &str, workflow: &'a str) -> Result<&'a str> {
@@ -88,10 +103,13 @@ pub(super) fn musl(
     flags: &[&str],
 ) -> Result<()> {
     // 同时检查探测、赋值和交给 Cargo 的值。仅探测 GCC 不能证明脚本选中了它。
-    let lines = script.lines().map(str::trim);
+    let lines = script
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.starts_with('#'));
     let drivers = lines.clone().filter(|s| {
-        s.starts_with("musl_linker=")
-            || s.starts_with("zig_bin=")
+        s.contains("musl_linker=")
+            || s.contains("zig_bin=")
             || s.contains("cargo_linker_var")
             || s.contains("_LINKER=")
     });

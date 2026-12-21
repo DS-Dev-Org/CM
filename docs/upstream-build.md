@@ -26,15 +26,15 @@ Linux 发行工作流声明安装 Zig，并安排先编译和精简 bwrap，再�
 
 ## 升级时如何复核
 
-1. 保存旧版快检的 JSON 和来源，逐文件比较上表六个输入在旧、新锁定提交中的差异。尤其要检查工作流是否仍调用原来的 musl 脚本，两个矩阵是否仍为每个架构提供 `primary` 包。
+1. 保存旧版快检的 JSON 和来源，逐文件比较上表六个输入在旧、新锁定提交中的差异。检查工作流是否仍调用原来的 musl 脚本。六端的 `primary.binaries` 依次为 `codex`、`codex-code-mode-host`、`codex-exec-server`、`codex-responses-api-proxy`。只有 Linux 两端还在末尾列出单独编译的 `bwrap`。
 2. 在 GitHub Actions 的 Linux x64 快检核对 `cargo xtask upstream check`。下列变化会阻断对齐，错误给出锁定提交、来源文件和失败项。按来源查看原始变更，避免把未知参数值带入诊断。
 
 | 变化 | 核对内容 |
 | --- | --- |
 | 脚本缺失 | 两份工作流、musl 脚本能从新提交读取，Linux 安装步骤仍引用该脚本 |
-| 目标丢失 | 两份矩阵分别核对 macOS、Linux musl 及 Windows MSVC 的 x64 和 ARM64 三元组。重复、额外目标或等量替换均需重审 |
+| 目标丢失 | 两份矩阵分别核对 macOS、Linux musl 及 Windows MSVC 的 x64 和 ARM64 三元组。重复或额外目标按矩阵位置报告，等量替换时指出缺少的已知目标 |
 | 未知参数 | 主包的 `build_args`、Cargo 命令、bwrap 编译命令、MSVC 两层 `rustflags` 和 Linux 的 `link_flags` 及其导出 |
 | 工具替换 | musl GCC 的探测、赋值及向 Cargo 导出的变量，Zig 可执行文件的赋值，x64 的 LLD 选项和 MSVC 的链接器覆盖 |
 
 3. 识别出合法改动后，同步更新[提取逻辑](../xtask/src/upstream/release.rs)、[升级核对规则](../xtask/src/upstream/release/upgrade.rs)和[隔离用例](../xtask/src/upstream/tests/upgrade.rs)。用例在临时上游仓库中创建新提交和标签，保留原检出，断言检查拒绝新输入并指出来源。即使是等效的脚本改写，也要先核对匹配到的片段。
-4. 复查同一候选的 `rust-tests-linux-x64` 工件，确认 JUnit 中 `upstream::tests::upgrade` 下四项和原有 profile 差异用例均已执行并通过。再检查真实上游报告的提交、六个目标与 `profile_diff`，保存作业链接和工件摘要。按目标另行复验实际构建命令和工具版本。
+4. 复查同一候选的 `rust-tests-linux-x64` 工件，确认 JUnit 中 `upstream::tests::upgrade` 下六项和原有 profile 差异用例均已执行并通过。再检查真实上游报告的提交、六个目标与 `profile_diff`，保存作业链接和工件摘要。按目标另行复验实际构建命令和工具版本。
