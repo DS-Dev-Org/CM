@@ -59,8 +59,10 @@ fn stage(
     let digest = fingerprint::hash_file(&folder.join("programs.json"))?;
     let keys = index.programs.keys().collect::<Vec<_>>();
     println!("fixture run={run}/1 index_sha256={digest} units={keys:?}");
-    Ok(json!({"id":run+100,"run":run,"attempt":1,"sha":plan["source"]["sha"],
-        "digest":format!("sha256:{digest}")}))
+    Ok(
+        json!({"id":run+100,"run":run,"attempt":1,"sha":plan["source"]["sha"],
+        "digest":format!("sha256:{digest}")}),
+    )
 }
 
 fn sources(staging: &Path, origins: &[Value]) -> Result {
@@ -103,14 +105,30 @@ fn execute(
     let run = &report["rust_tests"][0];
     let expected = if case == "move" {
         json!([
-            ["cargo-cm::author", "commands_and_portable_package", "selected"],
+            [
+                "cargo-cm::author",
+                "commands_and_portable_package",
+                "selected"
+            ],
             ["cargo-cm::author", "invoke_native", "selected"],
-            ["cargo-cm::author", "new_test_pack_update_and_rejections", "selected"],
+            [
+                "cargo-cm::author",
+                "new_test_pack_update_and_rejections",
+                "selected"
+            ],
             ["cargo-cm::author", "template_without_nextest", "selected"],
-            ["cargo-cm::author", "tool_errors_do_not_fall_back", "selected"]
+            [
+                "cargo-cm::author",
+                "tool_errors_do_not_fall_back",
+                "selected"
+            ]
         ])
     } else {
-        json!([["unit", "runs_in_its_own_directory_with_prebuilt_mod", "selected"]])
+        json!([[
+            "unit",
+            "runs_in_its_own_directory_with_prebuilt_mod",
+            "selected"
+        ]])
     };
     let junit = run["junit"].as_str().ok_or("缺少本轮 JUnit")?;
     let sha = fingerprint::sha(junit.as_bytes());
@@ -654,7 +672,11 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         return Ok(());
     }
     println!("M1-11 4.3 检查 {initial} 个 PATH 目录，无备用 cargo-cm");
-    let temp = tempfile::tempdir()?;
+    // Windows 默认 TEMP 可能含 8.3 短名称，搬迁后的测试程序须通过原生完整路径校验。
+    let temp = match super::windows_temp(platform)? {
+        Some(dir) => dir,
+        None => tempfile::tempdir()?,
+    };
     let before = temp.path().join("before");
     let after = temp.path().join("after");
     let files = capture(command(source, "git").args([
