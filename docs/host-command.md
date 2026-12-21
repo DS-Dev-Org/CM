@@ -24,9 +24,10 @@
 
 对照调度记录、工作流提交、运行号、尝试号和报告工件摘要，检查同次 `compiler_runs` 的 `host_link`。
 
-- `status = observed` 表示在本次 Cargo 子树观测到唯一的 `cm` 链接。采样前后核对父子关系、启动时间和程序文件身份，允许 GCC 通过 `collect2` 启动后端。驱动和后端的输出参数须指向该 rustc 调用的目标文件。初始无旧产物，结束时目标文件与最终 `cm` 须为同一文件，且 `output_sha256` 与 `programs.host.sha256` 一致。
-- `rustc`、`driver`、`backend` 各自记录名称、数字版本和 SHA-256。先在固定工具链和系统工具目录独立查询版本，再按设备、文件编号、大小和时间戳匹配实际进程映像。进程参数不参与版本探测。未显式传入目标时，`target` 取已匹配的 rustc 本机目标 `x86_64-unknown-linux-gnu`。
-- `target_explicit`、`opt_level_3`、`codegen_units_4`、`strip_symbols`、`lto_off`、`fuse_ld_lld`、`icf_safe`、`pack_relative_relocs` 仅表示对应参数是否出现。缺少显式参数时不推断默认值。两层过滤只输出固定字段，不读取响应文件。
+- `status = observed` 表示在本次 Cargo 子树观测到唯一的 `cm` 链接。采样前后核对父子关系、启动时间和程序文件身份，允许 GCC 通过 `collect2` 启动后端。驱动和后端的 `-o` 须指向该 rustc 调用的目标文件。初始无旧产物，结束时目标文件与最终 `cm` 须为同一文件，且 `output_sha256` 与 `programs.host.sha256` 一致。
+- `output_seen = true` 表示在采样期间见过目标文件，所见设备号和 inode 均与结束时一致。若文件直到链接结束才出现，`output_seen = false`，只能核对输出参数与结束时的文件。两种情况都无法排除两次检查之间的替换或再次写入，不能据此证明最终字节完全来自该次链接或判定已对齐。
+- `rustc`、`driver`、`backend` 各自记录名称、数字版本和 SHA-256。采样结束后，仅对固定工具链和系统目录中与采样映像匹配的工具独立查询版本。探测前后按设备号、inode、大小和时间戳核对身份。进程参数不参与版本探测。未显式传入目标时，`target` 取已匹配的 rustc 本机目标 `x86_64-unknown-linux-gnu`。
+- `target_explicit`、`opt_level_3`、`codegen_units_4`、`strip_symbols`、`lto_off`、`fuse_ld_lld`、`icf_safe`、`pack_relative_relocs` 仅表示对应参数是否出现。最后一项识别后端的 `-z pack-relative-relocs` 和 `-zpack-relative-relocs` 两种写法。缺少显式参数时不推断默认值。两层过滤只输出固定字段，不读取响应文件。
 - `status = unverified` 表示证据不足。按 `reason` 区分缺少后代链、匹配不唯一、工具未匹配、参数无法确认、输出不符或采样不可用。短时进程、分离的缓存服务和文件复制都可能导致缺测。字段缺失或未核实时，不能据此判断对齐。采样结果不决定编译退出状态。
 
 ## 还需核对的证据

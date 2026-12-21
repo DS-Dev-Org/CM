@@ -27,8 +27,8 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def inventory():
-    """预先探测固定工具，既不查找进程给出的文件，也不继承凭据。"""
+def inventory(expected):
+    """采样结束后仅探测与所见映像身份相符的固定工具，不继承凭据。"""
     tools = {}
 
     def probe(directory, name, flags, pattern):
@@ -38,6 +38,8 @@ def inventory():
             if real.parent != directory or not real.is_file():
                 return
             key = identity(real)
+            if key not in expected:
+                return
             out = subprocess.run([path, *flags], cwd="/", env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  check=True, timeout=3).stdout
@@ -85,6 +87,15 @@ def option(args, key):
     return values[0] if values else None
 
 
+def packs_relocations(args):
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        if arg == "-zpack-relative-relocs" or (arg == "-z" and args[i+1:i+2] == ["pack-relative-relocs"]):
+            return True
+    return False
+
+
 def command(rust, driver, backend, release):
     if any(arg.startswith("@") or ",@" in arg for args in (rust, driver, backend) for arg in args):
         raise ValueError
@@ -105,10 +116,10 @@ def command(rust, driver, backend, release):
                         codegen_units_4=option(codegen, "codegen-units") == "4",
                         strip_symbols=option(codegen, "strip") == "symbols", lto_off=option(codegen, "lto") == "off",
                         fuse_ld_lld=option(driver, "-fuse-ld") == "lld", icf_safe=option(backend, "--icf") == "safe",
-                        pack_relative_relocs="pack-relative-relocs" in backend)
+                        pack_relative_relocs=packs_relocations(backend))
 
 
-def inspect(root, birth, leaf, rows, tools, release):
+def inspect(root, birth, leaf, rows, release):
     # 先核对祖先关系与启动时间，再读参数。读取后验证 PID 未复用，映像未替换。
     chain = {}
     pid = leaf
@@ -140,22 +151,20 @@ def inspect(root, birth, leaf, rows, tools, release):
     chain[root] = birth
     if any(stamp(p) != old for p, old in chain.items()) or list(map(identity, files)) != keys:
         return None
-    for role, key in zip(("rustc", "driver", "backend"), keys):
-        if key not in tools:
-            raise LookupError
-        evidence[role] = tools[key]
-    return (leaf, chain[leaf][1]), output, evidence
+    return (leaf, chain[leaf][1]), output, keys, evidence
 
 
-def finish(output, release, evidence):
+def finish(output, release, evidence, seen):
     host = release / "cm"
     key = identity(output)
+    if seen and seen != {key[:2]}:
+        raise ValueError
     if output.resolve() != output or host.resolve() != host or identity(host) != key:
         raise ValueError
     sha = digest(output)
     if identity(output) != key or identity(host) != key:
         raise ValueError
-    return dict(evidence, output_sha256=sha)
+    return dict(evidence, output_sha256=sha, output_seen=bool(seen))
 
 
 def watch(root, period):
@@ -166,9 +175,9 @@ def watch(root, period):
         return dict(reason="missing")
     release = Path.cwd() / "target/upstream/codex/codex-rs/target/release"
     fresh = not (release / "cm").exists() and not any((release / "deps").glob("cm-*"))
-    tools = inventory() if fresh else {}
     found = {}
-    reason = "missing" if tools else ("tool" if fresh else "output")
+    seen = set()
+    reason = "missing" if fresh else "output"
 
     def samples():
         nonlocal reason
@@ -177,31 +186,42 @@ def watch(root, period):
             selected = metrics["tree"](rows, root, os.getpid())
             links = {p for p, _, name, _, _ in rows
                      if p in selected and selected[p][0] == "linker" and name != "collect2"}
-            yield time.monotonic(), links
+            now = time.monotonic()
+            yield now, links
             parents = {p: (parent, name) for p, parent, name, _, _ in rows if p in selected}
-            for leaf in (links if tools else ()):
+            for leaf in (links if fresh else ()):
                 try:
-                    hit = inspect(root, birth, leaf, parents, tools, release)
+                    hit = inspect(root, birth, leaf, parents, release)
                     if hit:
-                        key, output, evidence = hit
-                        if key in found and found[key] != (output, evidence):
+                        key, output, keys, evidence = hit
+                        if key in found and found[key] != (output, keys, evidence):
                             reason = "ambiguous"
-                        found[key] = (output, evidence)
+                        found[key] = (output, keys, evidence)
+                        # 链接器可能在退出前才发布输出。写入期间只比较设备号和 inode。
+                        try:
+                            seen.add(identity(output)[:2])
+                        except FileNotFoundError:
+                            pass
+                        except OSError:
+                            reason = "output"
                 except (OSError, IndexError, KeyError):
                     continue
-                except LookupError:
-                    reason = "tool"
                 except ValueError:
                     reason = "arguments"
-            if done.wait(period / 1000):
+            if done.wait(max(0, period / 1000 - (time.monotonic() - now))):
                 return
 
     result = metrics["link_intervals"](samples(), period)
     if len(found) != 1 or reason != "missing":
         return dict(result, reason="ambiguous" if len(found) > 1 else reason)
-    output, evidence = next(iter(found.values()))
+    output, keys, evidence = next(iter(found.values()))
+    tools = inventory(keys)
+    for role, key in zip(("rustc", "driver", "backend"), keys):
+        if key not in tools:
+            return dict(result, reason="tool")
+        evidence[role] = tools[key]
     try:
-        return dict(result, cm=finish(output, release, evidence))
+        return dict(result, cm=finish(output, release, evidence, seen))
     except (OSError, ValueError):
         return dict(result, reason="output")
 

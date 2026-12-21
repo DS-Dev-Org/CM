@@ -39,7 +39,7 @@ fn links_only_matching_program_bytes_and_drops_untrusted_fields() {
     let sample = json!({
         "samples":10, "period_ms":250, "processes":2, "env":"private",
         "cm":{
-            "output_sha256":sha, "command":"private",
+            "output_sha256":sha, "output_seen":true, "command":"private",
             "rustc":{"name":"rustc","version":"1.99.1","sha256":sha},
             "driver":{"name":"gcc","version":"14.2.0","sha256":sha,"path":"private"},
             "backend":{"name":"rust-lld","version":"23.1.1","sha256":sha},
@@ -62,6 +62,7 @@ fn links_only_matching_program_bytes_and_drops_untrusted_fields() {
         "/cm/backend/version",
         "/cm/rustc/sha256",
         "/cm/strip_symbols",
+        "/cm/output_seen",
         "/cm/output_sha256",
     ] {
         let mut bad = sample.clone();

@@ -77,6 +77,7 @@ fn evidence(sample: &Value) -> Option<Value> {
         link[role] = json!({"name":name, "version":version, "sha256":sha});
     }
     for field in [
+        "output_seen",
         "target_explicit",
         "opt_level_3",
         "codegen_units_4",
