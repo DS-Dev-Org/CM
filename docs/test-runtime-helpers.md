@@ -1,4 +1,6 @@
-# 状态租约与崩溃恢复的子进程证据
+# 运行时测试的子进程证据
+
+## 状态租约与崩溃恢复
 
 核对同一提交、平台和运行尝试的 nextest 选择与 JUnit。下表四个父用例各计一次独立行为。完整执行一轮另有三次管理副本启动和七次助手调用，两类进程均不增加独立通过数。
 
@@ -7,7 +9,7 @@
 
 | 父用例 | 助手 | 父用例要求的证据 |
 | --- | --- | --- |
-| [state / restart_and_rollback](../crates/cm-runtime/tests/state.rs) | `read_after_restart` | 回滚后独立进程读到 `42`，真实 mod 回显 `restarted`，重复加载返回 `state_busy`。移除后仍读到原值，确认名称不符时拒绝清理。 |
+| [state / restart_and_rollback](../crates/cm-runtime/tests/state.rs) | `read_after_restart` | 回滚后独立进程读到 `42`，真实 mod 回显 `restarted`，重复加载返回 `state_busy`。移除后仍读到原值，确认名称不符时清理必须返回 `state_ownership`。 |
 | state / stdio_lease_and_interruption | `lease_holder` | 收到 `lease-held` 后检查点和写入各返回 `state_busy`。管理副本中断并回收持锁进程，随后检查点完成，值仍为 `42`。 |
 | state / terminal_lease | `terminal_owner` → `busy_writer` | 终端输入输出均已连接。持锁时写入和检查点各返回 `state_busy`，值仍为 `42`。两份助手回执分别匹配，终端夹具看到 `terminal-checked`，管理副本在释放后确认检查点完成。 |
 | [crash / fault_then_two_restarts](../crates/cm-runtime/tests/crash.rs) | `run_fault` → `run_recovered` → `run_enabled` | 故障分派前出现 `trigger-test-fault`，Unix 核对 `SIGSEGV`，Windows 核对 `0xc0000005`。首次重启无活动绑定，状态和标准错误均有恢复提示，禁用记录核对所有者、模块、地址及指令。再次重启显式启用后回显 `recovered`。 |
@@ -16,4 +18,18 @@
 
 `state / rejects_skipped_or_incomplete_helper` 单独计为一项检查。零匹配进程须正常退出且标准输出含 `running 0 tests`，非法参数进程须失败且标准错误含 `invalid-test-option`。另用临时文件替换调用标识、用例名或删去最后一项结果，逐一核对拒绝原因。夹具生成的对照结果不计入真实重启次数。
 
-父用例缺失、跳过、失败或取消时，不能按助手的发现记录补算通过。状态与崩溃涉及进程和原生库，须按各端记录核对。本文不覆盖 Windows 信任校验助手，也不调整测试选择。
+## Windows 校验器的 Job
+
+Windows x64 和 ARM64 分别核对 [`trust::windows::tests::verifier_native_job_preserves_arguments_and_bounds_process_tree`](../crates/cm-runtime/src/trust/windows.rs) 的实际执行。它依赖同一测试程序内故意忽略的 `trust::windows::tests::controlled_child`。父用例完整执行一次，启动六个直接子进程和一个孙进程，只计一个独立通过。Linux 和 macOS 没有 Windows Job，这一项记为不适用。该用例验证进程管理，签名和发布来源仍需独立核验。
+
+助手先核对实际用例名、带引号和反斜线的 Unicode 参数及环境值。正常分支必须返回 `verified bytes`。测试版[收集器](../crates/cm-runtime/src/trust/mod.rs)依据同次 Job 的标准错误标记、退出状态和实际读取长度区分以下拒绝原因，每轮清空观测。轮询、读取或启动失败均不能抵扣预期拒绝。
+
+| 标记 | 同轮条件 |
+| --- | --- |
+| `fail` | 输出未超限，退出码为 3。另一次同标记对照必须读到 4。 |
+| `sleep` | 输出未超限，等待达到两秒期限时进程仍未退出。 |
+| `large` | 进程退出码为 0，标准输出实际读到 2 MiB 加 1 字节。 |
+
+进程树场景中，直接子进程从独立管道收到孙进程的 `sleep` 标记，确认它仍存活后才回传进程号并退出。父用例在 Job 回收后核对孙进程已经消失或在等待期内退出。试图覆盖 `SYSTEMROOT` 或使用相对程序路径的请求须在启动前返回 `InvalidInput`。
+
+父用例缺失、跳过、失败或取消时，不能按助手的发现记录补算通过。状态与崩溃涉及进程和原生库，须按各端记录核对。本文不调整测试选择。

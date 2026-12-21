@@ -69,7 +69,8 @@ fn query_and_ownership() {
 
 #[test]
 fn restart_and_rollback() {
-    let Some(home) = checked_start("restart_and_rollback", json!([b"42", true])) else {
+    let expected = json!([b"42", "state_ownership"]);
+    let Some(home) = checked_start("restart_and_rollback", expected) else {
         return;
     };
     let options = Options::default();
@@ -120,9 +121,9 @@ fn restart_and_rollback() {
         },
         &options,
     )
-    .is_err();
-    assert!(refused);
-    receipt::finish(json!([saved, refused]));
+    .unwrap_err();
+    assert_eq!(refused.code, "state_ownership");
+    receipt::finish(json!([saved, refused.code]));
 }
 
 #[test]
