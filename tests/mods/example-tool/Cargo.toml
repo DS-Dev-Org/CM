@@ -12,3 +12,6 @@ crate-type = ["cdylib"]
 codex-modloader = { path = "../../../crates/codex-modloader" }
 
 [workspace]
+
+[profile.dev.package.example-tool]
+opt-level = 1
