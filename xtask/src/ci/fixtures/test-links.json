@@ -1,6 +1,9 @@
 {
   "schema": "cm/test-links/1",
   "history": "9e10997e0910bca47dcfcd6a30fac4931a39ebbc",
+  "templates": [
+    ["templates/mod/src/lib.rs", "tests::greets", "28048e2bc2fca64f3fef809fb5556c2367f38f87"]
+  ],
   "missing_entries": [
     ["m01-zip-traversal", "m01-zip-total-byte-limit", 19, "原 package 验证入口已移动，需对照 loader"],
     ["g01-qualification-matrix", "g01-unsupported-signature", 32, "未指定旧钩子的替代入口"],

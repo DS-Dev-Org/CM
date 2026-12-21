@@ -10,6 +10,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import lanes
 import nextest
 import smoke
 from storage_inventory import check, digest, load
@@ -31,9 +32,14 @@ def source_files():
     return files
 
 
-def cargo_targets():
+def manifests(files, parent):
+    return sorted(path.removesuffix("/Cargo.toml") for path in files
+                  if re.fullmatch(parent + r"/[^/]+/Cargo\.toml", path))
+
+
+def cargo_targets(files):
     targets = []
-    for root in (".", "examples/mods", "tests/mods/example-tool", "fuzz"):
+    for root in (".", "examples/mods", "fuzz", *manifests(files, "tests/mods")):
         raw = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps",
                                        "--format-version=1"], cwd=root)
         for package in json.loads(raw)["packages"]:
@@ -51,7 +57,7 @@ def cargo_targets():
     return targets
 
 
-def other_entries(files, targets, plans):
+def other_entries(files, targets, plans, templates):
     # 这里只登记入口。Python 文件用 AST 读取，不导入候选测试，不运行工作流或 Host。
     for path, blob in sorted(files.items()):
         if path.endswith((".yml", ".yaml")) and path.startswith((".github/", "xtask/src/ci/")):
@@ -73,11 +79,17 @@ def other_entries(files, targets, plans):
             yield ["doctest", path], files[path]
         if t["kind"] == "bench":
             yield ["benchmark", path], files[path]
-        if t["root"] in ("examples/mods", "tests/mods/example-tool", "fuzz"):
-            kind = {"examples/mods": "example", "tests/mods/example-tool": "mod", "fuzz": "fuzz"}[t["root"]]
+        if t["root"] != ".":
+            kind = {"examples/mods": "example", "fuzz": "fuzz"}.get(t["root"], "mod")
             yield [kind, t["package"], t["name"], path], files[path]
+    for path, name, blob in templates:
+        # 生成项目内的测试不在工作区的 JUnit 中。模板有改动时只登记文件，等待复核新入口。
+        yield (["template", path, name] if files[path] == blob else ["template", path]), files[path]
     for suite in (HERE / "suites.txt").read_text(encoding="utf-8").splitlines():
-        yield ["host", suite], files["xtask/src/ci/smoke.py"]
+        if suite == "artifact-probe":
+            yield ["manual-test-failure", suite], files["xtask/src/ci/build.rs"]
+        else:
+            yield ["host", suite], files["xtask/src/ci/smoke.py"]
     for worker in plans["workers"]:
         platform = worker["platform"]
         yield ["host-plan", worker["backend"], platform], dict(
@@ -115,6 +127,44 @@ def current_results(scope, command):
     return result
 
 
+def check_receipts(commands, results, files):
+    packs = {Path(p).name: 0 for p in manifests(files, "examples/mods")}
+    check(packs and set(commands) == set(results) and results["examples"]["pack_helper"] is None,
+          "示例或命令范围不符")
+    helper = results["workspace"]["pack_helper"]
+    tool = {"source": "cargo"}
+    if helper is not None:
+        check(re.fullmatch("[0-9a-f]{64}", helper), "打包程序摘要无效")
+        tool = dict(source="nextest", sha256=helper)
+    expected = digest([0, packs, tool])
+
+    def matches(work=commands["workspace"], examples=commands["examples"], runs=results):
+        if digest([work.get("doc_exit"), examples.get("pack"), examples.get("helper")]) != expected:
+            return False
+        for scope, cmd in (("workspace", work), ("examples", examples)):
+            row = runs[scope]
+            binaries = row["inputs"]["binaries"]
+            # nextest 允许目标内没有用例，选中清单只能是已发现目标的子集。
+            if not (row.get("targets") == sorted(binaries)
+                    and cmd.get("listed_binaries") == row.get("listed_binaries") == len(binaries)
+                    and all(re.fullmatch("[0-9a-f]{64}", h) for h in binaries.values())
+                    and all(b in binaries for b, _, _ in row["selection"])):
+                return False
+        return True
+
+    check(matches(), "文档、示例打包或二进制回执与发现清单不符")
+    # 只变更已读取记录的副本。检查失败时不发布关联表。
+    work, examples = commands["workspace"], commands["examples"]
+    check(not matches(work={k: v for k, v in work.items() if k != "doc_exit"})
+          and not matches(work=dict(work, doc_exit=1))
+          and not matches(examples=dict(examples, pack={}))
+          and not matches(examples=dict(examples, pack=dict.fromkeys(packs, 1)))
+          and not matches(examples=dict(examples, helper={}))
+          and not matches(examples=dict(examples, listed_binaries=0))
+          and not matches(runs=dict(results, workspace=dict(results["workspace"], targets=[]))),
+          "未拒绝缺失或矛盾的命令与二进制回执")
+
+
 def implementation(table, entry, **inputs):
     identity = dict(entry=entry, **inputs)
     key = digest(identity)
@@ -124,9 +174,12 @@ def implementation(table, entry, **inputs):
 
 def archive(table, executions, plans):
     baseline = plans["execution_baseline"]
+    check(baseline == lanes.execution_baseline(), "历史选择、用例终态或计划来源不符")
+    workers = {(w["id"], w["name"], w["platform"], w["backend"]) for w in plans["workers"]}
+    expected = {(k, w["name"], w["platform"], w["backend"]) for k, w in lanes.registry(load(lanes.POLICY)).items()
+                if w["backend"] in ("standard", "mbx")}
+    check(workers == expected and len(plans["workers"]) == len(workers) == 12, "构建库计划缺失或重名")
     history = load(FIXTURES / "execution-baseline.json")
-    check(history["runs"] == baseline["runs"] and history["campaigns"] == baseline["campaigns"],
-          "找不到计划对应的历史结果")
     previous = set()
     for i, run in enumerate(baseline["runs"]):
         campaign = baseline["campaigns"][run["sample"]]
@@ -162,10 +215,11 @@ def feature_flags(args):
     return flags
 
 
-def observe(table, executions, source, commands, targets):
+def observe(table, executions, source, commands, targets, files):
     observed = {}
-    for scope in ("workspace", "examples"):
-        result = current_results(scope, commands[scope])
+    results_by_scope = {s: current_results(s, commands[s]) for s in ("workspace", "examples")}
+    check_receipts(commands, results_by_scope, files)
+    for scope, result in results_by_scope.items():
         inputs = result["inputs"]
         args = inputs["arguments"]
         features = feature_flags(args)
@@ -240,6 +294,8 @@ def associate(bindings, files, previous, observed, table):
 
 def examples_of_changes():
     """隔离的关联反例。只在内存中运行，不向真实记录写入测试结果。"""
+    paths = ["tests/mods/a/Cargo.toml", "tests/mods/b/Cargo.toml", "tests/mods/b/inner/Cargo.toml"]
+    check(manifests(paths, "tests/mods") == ["tests/mods/a", "tests/mods/b"], "同级测试 mod 发现错误")
     old = ("workspace", "first::integration", "original")
     renamed = ("workspace", "second::integration", "renamed")
     split = ("workspace", "second::integration", "second_half")
@@ -272,7 +328,7 @@ def examples_of_changes():
         ids, moves, issues = test(rule)
         check(not ids and not moves and key in issues and old in issues["unmapped_removal"],
               f"失效映射未报告 {key}")
-    return ["renamed", "split", "features_changed", "assertion_changed", "unregistered",
+    return ["mod_discovery", "renamed", "split", "features_changed", "assertion_changed", "unregistered",
             "invalid_previous", "unmapped_removal"]
 
 
@@ -308,17 +364,17 @@ def report():
     check(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == source["sha"],
           "当前检出与执行候选不符")
     files = source_files()
-    targets = cargo_targets()
+    targets = cargo_targets(files)
     table, executions = {}, {}
     previous = archive(table, executions, plans)
-    observed = observe(table, executions, source, commands, targets)
+    observed = observe(table, executions, source, commands, targets, files)
     linked, moves, issues, helpers = associate(registry["bindings"], files, previous, observed, table)
     for key, behavior in behaviors.items():
         behavior["implementations"] = linked.get(key, [])
 
     # 非 nextest 入口只有命令级结果或待核查的来源。不伪造 JUnit、作业或实跑。
     unresolved = defaultdict(list)
-    for entry, origin in other_entries(files, targets, plans):
+    for entry, origin in other_entries(files, targets, plans, registry["templates"]):
         key = implementation(table, entry, source=source["sha"], registration=origin, status="discovered")
         unresolved[entry[0]].append(key)
     issues["discovered_only"] = dict(unresolved)
@@ -330,7 +386,7 @@ def report():
                 behaviors=behaviors, bindings=registry["bindings"], helpers=helpers, implementations=table,
                 executions=executions, campaigns=plans["execution_baseline"]["campaigns"],
                 cargo=targets, commands=commands, changes=moves, diagnostics=issues,
-                checks=examples_of_changes())
+                checks=[*examples_of_changes(), "command_receipts"])
 
 
 if __name__ == "__main__":
