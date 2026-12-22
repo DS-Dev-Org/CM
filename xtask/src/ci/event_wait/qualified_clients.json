@@ -1,0 +1,7 @@
+{
+  "client": {"name": "codex-mcp-client", "version": "0.177.4"},
+  "protocol": "2025-06-18",
+  "transport": {"wrapper": "codex app-server stdio", "tool_timeout_sec": 1900},
+  "deadline_sec": 1835,
+  "platforms": []
+}

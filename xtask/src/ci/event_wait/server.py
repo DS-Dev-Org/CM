@@ -2,12 +2,13 @@
 
 import json
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import threading
 import time
 
-from wait import GitHub, LocalFeed, Schedule, wait_for_event
+from wait import GitHub, IDENTITY, LocalFeed, Schedule, wait_for_event
 
 
 TOOL = {
@@ -32,6 +33,7 @@ class Server:
         self.worker = None
         self.previous = None
         self.client_info = {}
+        self.protocol = None
 
     def trace(self, event, **facts):
         if self.trace_path:
@@ -73,15 +75,25 @@ class Server:
             self.send(id=request_id, result={"content": [{"type": "text", "text": json.dumps(result)}]})
 
     def wait(self, plan):
+        if isinstance(self.plan, Path) and not self.qualified(plan):
+            return {"status": "unqualified_transport", "cursor": plan.get("cursor", []),
+                    "targets": [{key: target[key] for key in IDENTITY} for target in plan["targets"]],
+                    "network_queries": 0, "main_model_requests": None}
         source_config = plan["source"]
         if source_config["kind"] == "local":
             source = LocalFeed(source_config)
         elif source_config["kind"] == "github":
-            source = GitHub()
+            source = GitHub(cancel=self.cancel)
         else:
             raise ValueError("观察来源无效")
         schedule = Schedule(plan["schedule"]) if plan.get("schedule") else None
         return wait_for_event(plan, source, self.cancel, schedule=schedule)
+
+    def qualified(self, plan):
+        facts = json.loads(Path(__file__).with_name("qualified_clients.json").read_text(encoding="utf-8"))
+        return (sys.platform in facts["platforms"] and platform.machine().lower() in {"x86_64", "amd64"}
+                and self.client_info == facts["client"] and self.protocol == facts["protocol"]
+                and plan.get("transport") == facts["transport"] and 0 < plan["deadline_sec"] <= facts["deadline_sec"])
 
     def receive(self, message):
         method = message.get("method")
@@ -90,7 +102,8 @@ class Server:
         if method == "initialize":
             info = params.get("clientInfo", {})
             self.client_info = {key: info.get(key) for key in ("name", "version")}
-            self.trace("initialized", client=self.client_info, protocol=params.get("protocolVersion"))
+            self.protocol = params.get("protocolVersion")
+            self.trace("initialized", client=self.client_info, protocol=self.protocol)
             self.send(id=request_id, result={
                 "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}},

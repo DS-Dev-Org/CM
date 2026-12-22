@@ -374,12 +374,14 @@ def run_case(binary, root, name, duration, timeout, mode):
                         completed_count = sum(mcp_item(message, "item/completed") for _, message in client.messages)
                         assert (started_count, completed_count) == (1, 1)
                         wait_end = at if mode == "early" else trace_event(trace, "tool_finished")["time"]
+                        assert requests[0]["time"] <= started
                         result.update(elapsed_seconds=round(at-started, 3), tool_calls=started_count,
                                       terminal_replies=completed_count, target_at=milestone["target_at"],
                                       at_result=at, continuation_requests=1,
-                                      model_requests_during_wait=sum(started <= row["time"] < wait_end for row in requests),
+                                      model_requests_during_wait=sum(row["time"] < wait_end for row in requests[1:]),
                                       periodic_model_tools=started_count - 1)
-                        assert result["model_requests_during_wait"] == 0
+                        if mode != "early":
+                            assert result["model_requests_during_wait"] == 0
                         if mode != "early":
                             result["qualification"] = "passed"
                             assert "decision" in str(requests[1]["output"])

@@ -11,6 +11,7 @@ import threading
 from urllib.error import HTTPError, URLError
 
 from client_fixture import TARGET
+from server import Server
 from wait import GitHub, Limited, LocalFeed, Schedule, retry_delay, wait_for_event
 
 
@@ -140,6 +141,17 @@ def github_binding():
     assert result["changes"][0]["job"] == 73 and result["network_queries"] == 2
     run["head_sha"] = "d"*40
     assert not source.current([TARGET])
+
+    cancel = threading.Event()
+
+    def cancel_after_run(request, timeout):
+        assert "/jobs" not in request.full_url
+        cancel.set()
+        return io.BytesIO(json.dumps(dict(run, repository={"full_name": TARGET["repo"]})).encode())
+
+    run["head_sha"] = TARGET["tested"]
+    stopped = run_wait(GitHub(cancel_after_run, cancel), cancel=cancel)
+    assert stopped["status"] == "cancelled" and stopped["network_queries"] == 1
     run["head_sha"] = TARGET["tested"]
     run["repository"]["full_name"] = "fixture/forged"
     assert not source.current([TARGET])
@@ -169,6 +181,7 @@ class SchedulingFixture:
         self.directory = root/"openspec/scheduling"
         (self.directory/"history").mkdir(parents=True)
         (root/"openspec/changes/m1-90-fixture").mkdir(parents=True)
+        self.tasks = root/"openspec/changes/m1-90-fixture/tasks.md"
         self.state = self.directory/"state.json"
         put(self.state, {"revision": 17, "updated_at": "2026-01-02T03:04:05Z", "repo": TARGET["repo"],
                          "mode": "running", "coordinator": "fixture-session", "reconcile_required": False,
@@ -183,7 +196,7 @@ class SchedulingFixture:
             "version: 2\nlimits:\n  active_default: 1\n  active_independent: 2\n  active_temporary: 3\n"
             "  heavy_batches: 2\n  product_reserve: 1\n  awaiting_heavy_batches: 1\n  integration_batches: 1\n"
             "rules:\n  - tasks: [m1-90/1.1]\n    develop: fixture\n", encoding="utf-8")
-        (root/"openspec/changes/m1-90-fixture/tasks.md").write_text("# Tasks\n\n- [ ] 1.1 Fixture\n", encoding="utf-8")
+        self.tasks.write_text("# Tasks\n\n- [x] 1.1 Fixture\n", encoding="utf-8")
         (self.directory/"history/events.jsonl").write_text('{"revision":17,"event":"fixture"}\n', encoding="utf-8")
         (self.directory/"dashboard.md").write_text("# 看板\n\n修订 17 · 夹具\n", encoding="utf-8")
         self.record("target", "intent", intent=intent())
@@ -225,10 +238,13 @@ def readiness():
         state["batches"]["replacement"]["phase"] = "released"
         put(fixture.state, state)
         source = Query([event()])
+        fixture.tasks.write_text("# Tasks\n\n- [ ] 1.1 Fixture\n", encoding="utf-8")
         light = fixture.light()
         assert len(fixture.schedule().command("summary")["capacity"]["active"]) == 2
         result = run_wait(source, schedule=fixture.schedule(checks=[light]))
         assert result["status"] == "work_ready" and not source.armed
+        assert run_wait(source, schedule=fixture.schedule())["status"] == "work_ready"
+        fixture.tasks.write_text("# Tasks\n\n- [x] 1.1 Fixture\n", encoding="utf-8")
         assert run_wait(source, schedule=fixture.schedule(user_decisions=True))["status"] == "work_ready"
         before = fixture.revision()
         def no_write_lock():
@@ -240,7 +256,10 @@ def readiness():
         repeated = run_wait(Query([event(conclusion="success")]), schedule=fixture.schedule(),
                             cursor=available["cursor"])
         assert repeated["status"] == "settled" and fixture.revision() == before + 1
-        return {"light": result["status"], "terminal": available, "duplicate": repeated["status"]}
+        fixture.record("completion", "finish_batch", batch="verified")
+        capacity = fixture.schedule().command("summary")["capacity"]
+        assert len(capacity["active"]) == 1
+        return {"light": result["status"], "terminal": available, "duplicate": repeated["status"], "capacity": capacity}
 
 
 def schedule_reconcile():
@@ -274,7 +293,26 @@ def schedule_reconcile():
                 "disconnect": disconnected["status"], "reopened": restored, "repeated": duplicate["status"]}
 
 
+def manual_fallback():
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)/"plan.json"
+        plan = {"targets": [TARGET], "source": {"kind": "github"}, "cursor": [event("in_progress", None)],
+                "deadline_sec": 90, "transport": {"wrapper": "codex app-server stdio", "tool_timeout_sec": 60}}
+        put(path, plan)
+        server = Server(path)
+        server.client_info = {"name": "codex-mcp-client", "version": "0.177.4"}
+        server.protocol = "2025-06-18"
+        before = path.read_bytes()
+        result = server.wait(plan)
+        assert result["status"] == "unqualified_transport" and result["network_queries"] == 0
+        assert result["cursor"] == plan["cursor"] and result["targets"][0]["attempt"] == TARGET["attempt"]
+        assert path.read_bytes() == before
+        return result
+
+
 if __name__ == "__main__":
-    report = {test.__name__: test() for test in (early_and_duplicate, polling, github_binding, readiness, schedule_reconcile)}
+    report = {test.__name__: test() for test in (
+        early_and_duplicate, polling, github_binding, readiness, schedule_reconcile, manual_fallback,
+    )}
     put(Path(os.environ["CM_WAIT_EVIDENCE"])/"fixtures.json", report)
     print(json.dumps({key: "pass" for key in report}, ensure_ascii=False))

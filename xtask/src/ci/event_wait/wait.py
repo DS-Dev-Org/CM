@@ -97,14 +97,17 @@ class NoRedirect(HTTPRedirectHandler):
 class GitHub:
     mode = "query"
 
-    def __init__(self, opener=None):
+    def __init__(self, opener=None, cancel=None):
         self.open = opener or build_opener(NoRedirect()).open
+        self.cancel = cancel
         self.queries = 0
 
     def subscribe(self):
         pass
 
     def get(self, path):
+        if self.cancel is not None and self.cancel.is_set():
+            raise InterruptedError("等待已取消")
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "cm-event-wait"}
         token = os.environ.get("CM_EVENT_WAIT_READ_TOKEN")
         if token:
@@ -181,9 +184,18 @@ class Schedule:
             return "ownership_changed"
         if snapshot["revision"] != self.revision or snapshot["reconcile_required"] or snapshot["lock_present"]:
             return "reconcile_required"
-        if check_ready and (self.settings["handoffs_pending"] or self.settings["user_decisions"]
-                            or any(self.command("check", request)["allowed"] for request in self.settings["checks"])):
-            return "work_ready"
+        if check_ready:
+            if self.settings["handoffs_pending"] or self.settings["user_decisions"]:
+                return "work_ready"
+            ready = set(snapshot["readiness"]["dependency_ready"])
+            ready.difference_update(row["task"] for row in snapshot["occupied"])
+            for request in self.settings["checks"]:
+                checked = self.command("check", request)
+                if checked["allowed"]:
+                    return "work_ready"
+                ready.discard(checked["task"])
+            if ready:
+                return "work_ready"
         return None
 
     def changed(self):
@@ -195,6 +207,10 @@ class Schedule:
 
     def save(self, target, event, cancel):
         intent = target["intent"]
+        workflow = intent["target"]
+        if (intent["repo"], intent["candidate"], workflow["kind"], workflow["tested"], workflow["workflow"]) != (
+                event["repo"], event["candidate"], "workflow", event["tested"], Path(event["workflow"]).name):
+            return "reconcile_required"
         status = {"success": "passed", "skipped": "skipped", "cancelled": "cancelled"}.get(
             event["conclusion"], "failed")
         if not event["started"] and status != "skipped":
@@ -317,6 +333,8 @@ def wait_for_event(plan, source, cancel, clock=time.monotonic, sleep=None, sched
                 return result("settled")
         except Limited as limit:
             next_delay = limit.seconds
+        except InterruptedError:
+            return result("cancelled")
         except (URLError, TimeoutError):
             transient += 1
             if transient >= 3:
