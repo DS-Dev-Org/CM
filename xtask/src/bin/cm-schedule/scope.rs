@@ -13,6 +13,8 @@ pub struct Policy {
     pub version: u32,
     pub limits: Limits,
     pub rules: Vec<Rule>,
+    #[serde(skip)]
+    pub fingerprint: String,
     #[serde(default)]
     manual_only: Vec<String>,
     #[serde(default)]
@@ -92,8 +94,8 @@ pub type TaskIndex = BTreeMap<String, Vec<bool>>;
 
 impl Policy {
     pub fn load(path: &Path) -> Result<Self> {
-        let policy: Self =
-            yaml_serde::from_str(&fs::read_to_string(path)?).map_err(|_| "依赖表格式无效")?;
+        let contents = fs::read_to_string(path)?;
+        let mut policy: Self = yaml_serde::from_str(&contents).map_err(|_| "依赖表格式无效")?;
         let limits = &policy.limits;
         if !matches!(policy.version, 1 | 2)
             || limits.heavy_batches == 0
@@ -107,6 +109,7 @@ impl Policy {
         {
             return Err("依赖表版本或容量无效".into());
         }
+        policy.fingerprint = crate::journal::digest(contents.as_bytes());
         Ok(policy)
     }
 

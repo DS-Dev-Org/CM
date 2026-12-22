@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::{Input, Origin, Verdict, compare, measure};
 use crate::Result;
 use crate::journal::Snapshot;
+use crate::scope::Policy;
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Admission {
@@ -21,6 +22,8 @@ struct Failure {
     id: String,
     scope: String,
     strategy: String,
+    #[serde(default)]
+    policy: String,
     limit: usize,
     members: [String; 3],
 }
@@ -54,12 +57,17 @@ pub fn observe(
     comparison: &str,
     epoch: u64,
     authorized_limit: usize,
-    policy_limit: Option<usize>,
+    policy: &Policy,
 ) -> Result<Option<Value>> {
     if input.origin != Origin::Natural && !cfg!(test) {
         return Err("合成样本只用于报告与托管回放".into());
     }
-    if authorized_limit == 0 || policy_limit.is_none_or(|limit| authorized_limit > limit) {
+    if authorized_limit == 0
+        || policy
+            .limits
+            .active_temporary
+            .is_none_or(|limit| authorized_limit > limit)
+    {
         return Err("开发上限超出当前调度策略".into());
     }
     let mut state = Admission::read(&snapshot.state)?;
@@ -86,6 +94,7 @@ pub fn observe(
             && verdict.window.start >= state.observed_through
             && prior.scope == verdict.scope
             && prior.strategy == verdict.strategy
+            && prior.policy == policy.fingerprint
             && prior.limit == current
             && !prior.members.iter().any(|id| verdict.members.contains(id))
     });
@@ -108,7 +117,7 @@ pub fn observe(
         state.last_reduction = Some(entry);
         Some(detail)
     } else {
-        state.last_failure = sequential_failure.then(|| failure(&verdict));
+        state.last_failure = sequential_failure.then(|| failure(&verdict, &policy.fingerprint));
         None
     };
     state.store(snapshot)?;
@@ -118,11 +127,12 @@ pub fn observe(
     ))
 }
 
-fn failure(verdict: &Verdict) -> Failure {
+fn failure(verdict: &Verdict, policy: &str) -> Failure {
     Failure {
         id: verdict.id.clone(),
         scope: verdict.scope.clone(),
         strategy: verdict.strategy.clone(),
+        policy: policy.into(),
         limit: verdict.limit,
         members: verdict.members.clone(),
     }

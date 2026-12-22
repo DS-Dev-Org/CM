@@ -272,7 +272,9 @@ impl Request {
                 merge(&mut self.tokens.output, &other.tokens.output),
                 merge(&mut self.tokens.reasoning, &other.tokens.reasoning),
                 merge(&mut self.tokens.context, &other.tokens.context),
-            ].into_iter().all(|agrees| agrees)
+            ]
+            .into_iter()
+            .all(|agrees| agrees)
     }
 }
 
@@ -512,7 +514,9 @@ fn measure<'a>(input: &'a Input, snapshot: &Snapshot) -> Result<BTreeMap<&'a str
                 .push(json!({"source": key(&row.source), "tokens": row.tokens}));
             continue;
         };
-        let known = identified.entry((&row.source, id)).or_insert_with(|| row.clone());
+        let known = identified
+            .entry((&row.source, id))
+            .or_insert_with(|| row.clone());
         if !known.merge(row) {
             conflicts.extend([known.batch.clone(), row.batch.clone()]);
         }
@@ -691,8 +695,11 @@ fn compare(pair: &Comparison, metrics: &BTreeMap<&str, Metric<'_>>) -> Result<Ve
         && pair.registered_at != 0
         && pair.registered_at <= new.batch.window.start
         && new.batch.mode == Mode::New
-        && single.is_some_and(|m| m.batch.mode == Mode::Single
-            && m.batch.development_limit == 1 && m.batch.scope == *scope)
+        && single.is_some_and(|m| {
+            m.batch.mode == Mode::Single
+                && m.batch.development_limit == 1
+                && m.batch.scope == *scope
+        })
         && old.is_some_and(|m| m.batch.mode == Mode::OldParallel && m.batch.scope == *scope);
     let ready =
         verified && new.usable && single.is_some_and(|m| m.usable) && old.is_some_and(|m| m.usable);

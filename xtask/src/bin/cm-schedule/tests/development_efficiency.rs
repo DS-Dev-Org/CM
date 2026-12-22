@@ -374,8 +374,11 @@ fn compares_all_thresholds_including_equal_and_missing_samples() {
         read_report(&fixture, &unequal)["comparisons"][0]["status"],
         "pending"
     );
-    save_report("04-thresholds", &json!({"boundary":matched,"more_expensive":gap,"too_slow":late,
-        "quality_mismatch":read_report(&fixture,&unequal)["comparisons"][0]}));
+    save_report(
+        "04-thresholds",
+        &json!({"boundary":matched,"more_expensive":gap,"too_slow":late,
+        "quality_mismatch":read_report(&fixture,&unequal)["comparisons"][0]}),
+    );
     println!(
         "three equality gates passed, 25% single-agent excess despite 60% saving, time failure and pending baselines verified"
     );
@@ -410,7 +413,10 @@ fn admission_requires_distinct_failures_and_rolls_back_without_touching_work() {
         false
     );
     let overlap = pair(&fixture, 3050, 3, 120);
-    assert!(observe(&fixture, "overlap", overlap, 0, 3)["development_efficiency"]["reduction"].is_null());
+    assert!(
+        observe(&fixture, "overlap", overlap, 0, 3)["development_efficiency"]["reduction"]
+            .is_null()
+    );
     let mut no_control = pair(&fixture, 4000, 3, 120);
     no_control["comparisons"][0]["old"] = Value::Null;
     assert!(
@@ -467,10 +473,49 @@ fn admission_requires_distinct_failures_and_rolls_back_without_touching_work() {
     assert_eq!(end.state["tasks"], before["tasks"]);
     assert_eq!(end.state["batches"], before["batches"]);
     assert_eq!(end.state["development_efficiency"]["limit"], 2);
-    let decisions: Vec<_> = end.history.iter().filter_map(|event| event.get("development_efficiency")).collect();
-    save_report("05-admission", &json!({"decisions":decisions,"final":end.state["development_efficiency"],
-        "active_work_preserved": true, "independent_review_allowed": true}));
+    let decisions: Vec<_> = end
+        .history
+        .iter()
+        .filter_map(|event| event.get("development_efficiency"))
+        .collect();
+    save_report(
+        "05-admission",
+        &json!({"decisions":decisions,"final":end.state["development_efficiency"],
+        "active_work_preserved": true, "independent_review_allowed": true}),
+    );
     println!("admission controls: 3 -> 2 -> 1 -> 2, in-flight and independent review retained");
+}
+
+#[test]
+fn changed_dependency_rules_interrupt_the_failure_sequence() {
+    let fixture = Fixture::new("running");
+    let first = pair(&fixture, 2000, 3, 120);
+    assert!(
+        observe(&fixture, "before-rule-change", first, 0, 3)["development_efficiency"]["limit"]
+            .is_null()
+    );
+    fs::write(
+        fixture.path("dependencies.yaml"),
+        POLICY.replace("有独立输入", "新准入条件"),
+    )
+    .unwrap();
+    let changed = pair(&fixture, 3000, 3, 120);
+    assert!(
+        observe(&fixture, "first-with-new-rules", changed, 0, 3)["development_efficiency"]["limit"]
+            .is_null()
+    );
+    let second = pair(&fixture, 4000, 3, 120);
+    let result = observe(&fixture, "second-with-new-rules", second, 0, 3);
+    assert_eq!(result["development_efficiency"]["limit"], 2);
+    let revision = fixture.root.snapshot().unwrap().revision().unwrap();
+    fixture
+        .write(
+            revision,
+            "restore-user-policy",
+            json!({"action":"rollback_efficiency","expected_limit":2,"authorized_limit":3}),
+        )
+        .unwrap();
+    assert!(fixture.root.snapshot().unwrap().state["development_efficiency"]["limit"].is_null());
 }
 
 #[test]
@@ -510,10 +555,19 @@ fn released_binary_rejects_fixture_for_automatic_admission() {
         "epoch":0,"authorized_limit":3,"revision":17,"coordinator":"session-a","id":"from-fixture","at":AT}).to_string())
         .unwrap();
     let before = fixture.hash("state.json");
-    let result = Command::new(program).arg("--root").arg(fixture.dir.path())
-        .arg("record").arg(request).output().unwrap();
+    let result = Command::new(program)
+        .arg("--root")
+        .arg(fixture.dir.path())
+        .arg("record")
+        .arg(request)
+        .output()
+        .unwrap();
     assert!(!result.status.success());
-    assert!(String::from_utf8(result.stderr).unwrap().contains("合成样本"));
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("合成样本")
+    );
     assert_eq!(before, fixture.hash("state.json"));
     assert!(!fixture.root.locked());
     println!("released binary blocks synthetic admission and preserves schedule state");

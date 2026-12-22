@@ -399,7 +399,7 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
                 comparison,
                 *epoch,
                 *authorized_limit,
-                policy.limits.active_temporary,
+                &policy,
             )?;
             if efficiency_event.is_none() {
                 return Ok(json!({"revision": snapshot.revision()?, "applied": false}));
