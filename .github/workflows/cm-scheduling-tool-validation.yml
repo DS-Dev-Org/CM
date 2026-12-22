@@ -1,0 +1,75 @@
+name: CM 调度记录工具验收
+
+on:
+  push:
+    branches: [validation/maintain-02-scheduling-tool]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  schedule-tool:
+    name: 调度记录 / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-x64, runner: ubuntu-24.04, binary: cm-schedule}
+          - {target: windows-x64, runner: windows-2022, binary: cm-schedule.exe}
+    env:
+      CM_SCHEDULE_TARGET: ${{ matrix.target }}
+      CM_SCHEDULE_BINARY: ${{ matrix.binary }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 核对候选与托管环境
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/schedule-evidence"
+          printf '%s\n' "base=$(git merge-base HEAD origin/main)" "candidate=$GITHUB_SHA" \
+            "platform=$CM_SCHEDULE_TARGET" "arch=$RUNNER_ARCH" "run=$GITHUB_RUN_ID" \
+            "attempt=$GITHUB_RUN_ATTEMPT" "job=$GITHUB_JOB" > "$RUNNER_TEMP/schedule-evidence/run.txt"
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+      - name: 运行脱敏回放与故障注入
+        run: |
+          cargo fmt -p xtask
+          cargo test -p xtask --bin cm-schedule --release -- --test-threads=1 \
+            2>&1 | tee "$RUNNER_TEMP/schedule-evidence/tests.log"
+      - name: 核对锁定依赖和格式
+        if: always()
+        run: |
+          git diff --binary -- Cargo.lock xtask/src/bin/cm-schedule/ > "$RUNNER_TEMP/schedule-evidence/generated.patch"
+          test ! -s "$RUNNER_TEMP/schedule-evidence/generated.patch"
+      - name: 构建并核对交付程序
+        run: |
+          cargo build -p xtask --bin cm-schedule --release --locked
+          mkdir -p "$RUNNER_TEMP/schedule-binary"
+          cp "target/release/$CM_SCHEDULE_BINARY" "$RUNNER_TEMP/schedule-binary/"
+          cd "$RUNNER_TEMP/schedule-binary"
+          "./$CM_SCHEDULE_BINARY" --version | tee version.txt
+          sha256sum "$CM_SCHEDULE_BINARY" > SHA256SUMS
+      - name: 保存测试和来源记录
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cm-schedule-evidence-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/schedule-evidence
+          if-no-files-found: error
+          retention-days: 30
+      - name: 保存预编译程序
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cm-schedule-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/schedule-binary
+          if-no-files-found: error
+          retention-days: 30
