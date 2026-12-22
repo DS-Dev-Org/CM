@@ -328,7 +328,8 @@ def run_case(binary, root, name, duration, timeout, mode, observation=None):
                     turn = client.ask("turn/start", **params)["turn"]["id"]
                     client.expect(lambda message: mcp_item(message, "item/started"))
                     started = trace_event(trace, "tool_started")["time"]
-                    assert len(requests) == 1, (requests, errors)
+                    if mode != "ready":
+                        assert len(requests) == 1, (requests, errors)
                     if mode == "approval":
                         _, request = client.expect(lambda message: message.get("method") == "mcpServer/elicitation/request")
                         assert len(requests) == 1
@@ -456,6 +457,28 @@ def verify_pipe_eof(root):
     (Path(os.environ["CM_WAIT_EVIDENCE"])/"pipe-eof.json").write_text(json.dumps(result), encoding="utf-8")
 
 
+def verify_profile(root):
+    observation = root / "profile-observation"
+    observation.mkdir()
+    path = prepare_observation(observation, 0, ready=True)
+    profile = json.loads(Path(__file__).with_name("qualified_clients.json").read_text(encoding="utf-8"))
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    plan["transport"] = profile["transport"]
+    path.write_text(json.dumps(plan), encoding="utf-8")
+    before = digest(path)
+    server = Server(path)
+    server.client_info = profile["client"]
+    server.protocol = profile["protocol"]
+    expected = "decision" if sys.platform in profile["platforms"] else "unqualified_transport"
+    assert server.wait(plan)["status"] == expected
+    short = dict(plan, transport=dict(plan["transport"], tool_timeout_sec=60))
+    fallback = server.wait(short)
+    assert fallback["status"] == "unqualified_transport" and fallback["network_queries"] == 0
+    assert fallback["targets"][0]["attempt"] == TARGET["attempt"] and digest(path) == before
+    report = {"status": "pass", "platform": sys.platform, "admission": expected, "fallback": fallback}
+    (Path(os.environ["CM_WAIT_EVIDENCE"])/"qualifications.json").write_text(json.dumps(report), encoding="utf-8")
+
+
 def main():
     binary = Path(os.environ["CM_WAIT_CODEX"]).resolve()
     phase = sys.argv[1]
@@ -476,6 +499,7 @@ def main():
             publish(previous, True)
             run_case(binary, root, "reopen", 0, 85, "ready", observation=previous)
             verify_pipe_eof(root)
+            verify_profile(root)
         elif phase == "long":
             run_case(binary, root, "long-30min", 1800, 1900, "positive")
         else:

@@ -2,7 +2,7 @@ name: CM 调度等待验收
 
 on:
   push:
-    branches: [validation/maintain-03-event-wait]
+    branches: [validation/maintain-03-event-wait, validation/maintain-03-event-wait-probe]
 
 permissions:
   contents: read
@@ -19,11 +19,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        target: [linux-x64, windows-x64]
+        phase: ${{ github.ref_name == 'validation/maintain-03-event-wait' && fromJSON('["probe","long"]') || fromJSON('["probe"]') }}
         include:
-          - {target: linux-x64, runner: ubuntu-24.04, python: python3, phase: probe}
-          - {target: linux-x64, runner: ubuntu-24.04, python: python3, phase: long}
-          - {target: windows-x64, runner: windows-2022, python: python, phase: probe}
-          - {target: windows-x64, runner: windows-2022, python: python, phase: long}
+          - {target: linux-x64, runner: ubuntu-24.04, python: python3}
+          - {target: windows-x64, runner: windows-2022, python: python}
     env:
       CM_WAIT_PLATFORM: ${{ matrix.target }}
       PYTHONUTF8: "1"
