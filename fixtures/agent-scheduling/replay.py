@@ -74,12 +74,14 @@ def reserve(limits, records, name, purpose, *, lightweight=False):
     if lightweight:
         return "轻量可继续"
     heavy = {key: kind for key, kind, stage in records if stage in {"reserved", "auto", "dispatched", "running"}}
-    waiting = {key for key, _, stage in records if stage == "waiting"} - heavy.keys()
+    waiting = {key: kind for key, kind, stage in records if stage == "waiting" and key not in heavy}
     if name in heavy:
         return "同批复用"
-    product_space = limits["heavy_batches"] - limits["product_reserve"]
-    fills_reserved = purpose != "product" and list(heavy.values()).count("maintenance") >= product_space
-    if len(heavy) < limits["heavy_batches"] and not fills_reserved:
+    maintenance_space = limits["heavy_batches"] - limits["product_reserve"]
+    maintenance_room = list(heavy.values()).count("maintenance") < maintenance_space
+    if len(heavy) < limits["heavy_batches"] and (purpose == "product" or maintenance_room):
+        if name not in waiting and any(kind == "product" or maintenance_room for kind in waiting.values()):
+            return "已有积压优先"
         return "重型预留"
     if name in waiting:
         return "原批仍待验"
@@ -119,6 +121,8 @@ def capacity_cases(report, limits):
     check(report, "1.3", "积压里的原批保留", reserve(limits, records, "waiting-0", "maintenance"), "原批仍待验")
     check(report, "1.3", "已有积压可转入释放的重型位",
           reserve(limits, [couple[1], *backlog], "waiting-0", "maintenance"), "重型预留")
+    check(report, "1.3", "名额释放后已有积压优先",
+          reserve(limits, [couple[1], *backlog], "new", "maintenance"), "已有积压优先")
     check(report, "1.3", "轻量任务不消耗预留",
           reserve(limits, records, "report", "maintenance", lightweight=True), "轻量可继续")
     active_integrations = ["verified-group"]
@@ -271,6 +275,7 @@ def run(report, data, directory, windows):
     ))
     fresh, inherit = re.findall(r'fork_turns="([^"]+)"', data["skill"])
     model, = re.findall(r"GPT-[\d.]+ [A-Za-z ]+", data["skill"])
+    assert "禁止为摘要、轮询或状态同步另发模型调用" in data["skill"]
     check(report, "1.2", "单任务由主代理推进", admit(limits, 0), "主代理")
     check(report, "1.2", "没有独立收益时不追加", admit(limits, 1), "缺少独立收益或审查需求")
     check(report, "1.2", "第二项有独立收益", admit(limits, 1, useful="平行整理平台证据"), "平行整理平台证据")
