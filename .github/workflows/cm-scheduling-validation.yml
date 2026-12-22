@@ -1,0 +1,36 @@
+name: CM 调度策略夹具
+
+on:
+  push:
+    branches: [validation/maintain-01-agent-scheduling]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    name: 调度夹具 / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-x64, runner: ubuntu-24.04, python: python3}
+          - {target: windows-x64, runner: windows-2022, python: python}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 回放调度规则
+        env:
+          CM_FIXTURE_PLATFORM: ${{ matrix.target }}
+        run: ${{ matrix.python }} -B fixtures/agent-scheduling/replay.py
+      - name: 保存脱敏决策记录
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-scheduling-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/agent-scheduling.json
+          if-no-files-found: error
+          retention-days: 30
