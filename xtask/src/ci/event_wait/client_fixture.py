@@ -251,18 +251,17 @@ def prepare_client(directory, plan, url, tool_limit, approval):
     home = directory / "codex-home"
     home.mkdir()
     trace = directory / "mcp.jsonl"
-    args = ["-u", str(Path(__file__).resolve()), "mcp", str(plan), str(trace)]
+    args = ["-B", "-u", str(Path(__file__).resolve()), "mcp", str(plan), str(trace)]
     if approval:
         args.append("approval")
     (home / "config.toml").write_text(f"""
-model = "gpt-5.5"
+model = "mock-model"
 model_provider = "fixture"
 web_search = "disabled"
 features.plugins = false
 features.daemon_auto_start = false
-notice.model_migrations."gpt-5.5" = "gpt-6-sol"
 approval_policy = "never"
-sandbox_mode = "danger-full-access"
+sandbox_mode = "read-only"
 [projects.{json.dumps(str(directory))}]
 trust_level = "trusted"
 [model_providers.fixture]
@@ -305,7 +304,8 @@ def run_case(binary, root, name, duration, timeout, mode):
     result = {"case": name, "mode": mode, "target_seconds": duration, "client_timeout_sec": timeout}
 
     def finish():
-        milestone["target_at"] = publish(observation, True)
+        milestone["target_at"] = time.monotonic()
+        publish(observation, True)
 
     try:
         with model_service() as (url, requests, errors):
@@ -323,8 +323,8 @@ def run_case(binary, root, name, duration, timeout, mode):
                     params = {"threadId": thread, "input": [
                         {"type": "text", "text": "Wait for the fixture CI event.", "textElements": []}]}
                     turn = client.ask("turn/start", **params)["turn"]["id"]
-                    started = trace_event(trace, "tool_started")["time"]
                     client.expect(lambda message: mcp_item(message, "item/started"))
+                    started = trace_event(trace, "tool_started")["time"]
                     assert len(requests) == 1, (requests, errors)
                     if mode == "approval":
                         _, request = client.expect(lambda message: message.get("method") == "mcpServer/elicitation/request")
@@ -361,7 +361,8 @@ def run_case(binary, root, name, duration, timeout, mode):
                             assert done["params"]["item"]["status"] == "failed", done
                             timer.join(40)
                             assert milestone["target_at"] > at
-                            result["qualification"] = "unsupported"
+                            assert digest(plan) == plan_hash
+                            result.update(qualification="unsupported", plan_retained=True, target=TARGET)
                         else:
                             assert done["params"]["item"]["status"] == "completed", done
                             assert milestone["target_at"] <= at + 0.25
@@ -370,10 +371,11 @@ def run_case(binary, root, name, duration, timeout, mode):
                         started_count = sum(mcp_item(message, "item/started") for _, message in client.messages)
                         completed_count = sum(mcp_item(message, "item/completed") for _, message in client.messages)
                         assert (started_count, completed_count) == (1, 1)
+                        wait_end = at if mode == "early" else trace_event(trace, "tool_finished")["time"]
                         result.update(elapsed_seconds=round(at-started, 3), tool_calls=started_count,
                                       terminal_replies=completed_count, target_at=milestone["target_at"],
                                       at_result=at, continuation_requests=1,
-                                      model_requests_during_wait=sum(started <= row["time"] < at for row in requests),
+                                      model_requests_during_wait=sum(started <= row["time"] < wait_end for row in requests),
                                       periodic_model_tools=started_count - 1)
                         assert result["model_requests_during_wait"] == 0
                         if mode != "early":
@@ -395,7 +397,9 @@ def run_case(binary, root, name, duration, timeout, mode):
         result["model_requests"] = requests
         result["model_errors"] = errors
         if client:
-            result["notifications"] = [message for _, message in client.messages if message.get("method")]
+            result["notifications"] = [message for _, message in client.messages if message.get("method") in {
+                "error", "turn/completed", "mcpServer/startupStatus/updated", "item/completed",
+            }]
         print(json.dumps(result, ensure_ascii=False)[-7200:], file=sys.stderr)
         if (work/"mcp.jsonl").exists():
             result["mcp_trace"] = read_trace(work/"mcp.jsonl")

@@ -97,6 +97,8 @@ class Server:
             })
         elif method == "tools/list":
             self.send(id=request_id, result={"tools": [TOOL]})
+        elif method in ("resources/list", "resources/templates/list"):
+            self.send(id=request_id, result={"resources" if method == "resources/list" else "resourceTemplates": []})
         elif method == "ping":
             self.send(id=request_id, result={})
         elif method == "tools/call" and request_id is not None:
