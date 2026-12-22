@@ -1,0 +1,56 @@
+name: CM 调度等待验收
+
+on:
+  push:
+    branches: [validation/maintain-03-event-wait]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  client:
+    name: Codex stdio / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-x64, runner: ubuntu-24.04, python: python3}
+          - {target: windows-x64, runner: windows-2022, python: python}
+    env:
+      CM_WAIT_PLATFORM: ${{ matrix.target }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 核对托管环境与官方客户端
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          case "$RUNNER_OS/$CM_WAIT_PLATFORM" in
+            Linux/linux-x64|Windows/windows-x64) ;;
+            *) exit 1 ;;
+          esac
+          export CM_WAIT_EVIDENCE="$RUNNER_TEMP/cm-event-wait"
+          printf '%s\n' "CM_WAIT_EVIDENCE=$CM_WAIT_EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$CM_WAIT_EVIDENCE"
+          printf '%s\n' "repository=$GITHUB_REPOSITORY" "candidate=$GITHUB_SHA" "workflow=$GITHUB_WORKFLOW_SHA" \
+            "run=$GITHUB_RUN_ID" "attempt=$GITHUB_RUN_ATTEMPT" "job=$GITHUB_JOB" "arch=$RUNNER_ARCH" \
+            > "$CM_WAIT_EVIDENCE/run.txt"
+          ${{ matrix.python }} -B xtask/src/ci/event_wait/client_fixture.py download "$RUNNER_TEMP/cm-wait-client"
+      - name: 核实 stdio 期限和交互
+        run: ${{ matrix.python }} -B xtask/src/ci/event_wait/client_fixture.py probe
+      - if: always()
+        name: 保存请求计数、身份和事件时间线
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cm-event-wait-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ env.CM_WAIT_EVIDENCE }}
+          if-no-files-found: error
+          retention-days: 30

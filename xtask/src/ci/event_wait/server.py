@@ -1,0 +1,132 @@
+"""按需启动的 stdio MCP 等待入口。"""
+
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+
+from wait import GitHub, LocalFeed, Schedule, wait_for_event
+
+
+TOOL = {
+    "name": "wait_for_event",
+    "description": "Wait for the configured CI target to require a scheduling decision.",
+    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    "annotations": {"readOnlyHint": False, "idempotentHint": True, "openWorldHint": True},
+}
+
+
+class Server:
+    def __init__(self, plan, *, trace=None, approval=False):
+        self.plan = plan
+        self.trace_path = trace
+        self.approval = approval
+        self.output = threading.Lock()
+        self.cancel = threading.Event()
+        self.answered = threading.Event()
+        self.closed = threading.Event()
+        self.answer = None
+        self.rpc_id = None
+        self.worker = None
+
+    def trace(self, event, **facts):
+        if self.trace_path:
+            with self.trace_path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(dict(event=event, time=time.monotonic(), **facts)) + "\n")
+
+    def send(self, **message):
+        with self.output:
+            if self.closed.is_set():
+                return
+            try:
+                print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+            except (BrokenPipeError, OSError):
+                self.closed.set()
+                self.cancel.set()
+
+    def call(self, request_id):
+        self.trace("tool_started")
+        try:
+            if self.approval:
+                self.send(id="fixture-approval", method="elicitation/create", params={
+                    "message": "Confirm the isolated wait fixture.",
+                    "requestedSchema": {"type": "object", "properties": {"confirm": {"type": "boolean"}},
+                                        "required": ["confirm"]},
+                })
+                if not self.answered.wait(25) or self.answer != "accept" or self.cancel.is_set():
+                    result = {"status": "cancelled"}
+                else:
+                    self.trace("approval_received")
+                    result = self.wait()
+            else:
+                result = self.wait()
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            self.trace("adapter_error", kind=type(error).__name__)
+            result = {"status": "reconcile_required"}
+        self.trace("tool_finished", status=result["status"])
+        if not self.cancel.is_set():
+            self.send(id=request_id, result={"content": [{"type": "text", "text": json.dumps(result)}]})
+
+    def wait(self):
+        source_config = self.plan["source"]
+        if source_config["kind"] == "local":
+            source = LocalFeed(source_config)
+        elif source_config["kind"] == "github":
+            source = GitHub()
+        else:
+            raise ValueError("观察来源无效")
+        schedule = Schedule(self.plan["schedule"]) if self.plan.get("schedule") else None
+        return wait_for_event(self.plan, source, self.cancel, schedule=schedule)
+
+    def receive(self, message):
+        method = message.get("method")
+        request_id = message.get("id")
+        params = message.get("params", {})
+        if method == "initialize":
+            self.send(id=request_id, result={
+                "protocolVersion": params.get("protocolVersion", "2024-11-05"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "cm-event-wait", "version": "1"},
+            })
+        elif method == "tools/list":
+            self.send(id=request_id, result={"tools": [TOOL]})
+        elif method == "ping":
+            self.send(id=request_id, result={})
+        elif method == "tools/call" and request_id is not None:
+            if params.get("name") != TOOL["name"] or params.get("arguments") or self.worker is not None:
+                self.send(id=request_id, error={"code": -32602, "message": "Invalid or repeated wait request"})
+                return
+            self.rpc_id = request_id
+            self.worker = threading.Thread(target=self.call, args=(request_id,), daemon=True)
+            self.worker.start()
+        elif method == "notifications/cancelled" and params.get("requestId") == self.rpc_id:
+            self.trace("cancel_received")
+            self.cancel.set()
+            self.answered.set()
+        elif method is None and request_id == "fixture-approval":
+            self.answer = (message.get("result") or {}).get("action")
+            self.answered.set()
+        elif method is not None and request_id is not None:
+            self.send(id=request_id, error={"code": -32601, "message": "Unsupported MCP method"})
+
+    def run(self):
+        try:
+            for line in sys.stdin:
+                try:
+                    self.receive(json.loads(line))
+                except json.JSONDecodeError:
+                    self.send(id=None, error={"code": -32700, "message": "Invalid JSON"})
+        finally:
+            self.closed.set()
+            self.cancel.set()
+            self.answered.set()
+            if self.worker:
+                self.worker.join(12)
+            self.trace("pipe_closed")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("用法 server.py <已登记观察计划.json>")
+    Server(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))).run()
