@@ -53,6 +53,7 @@ class Server:
         try:
             if self.approval:
                 self.send(id="fixture-approval", method="elicitation/create", params={
+                    "mode": "form",
                     "message": "Confirm the isolated wait fixture.",
                     "requestedSchema": {"type": "object", "properties": {"confirm": {"type": "boolean"}},
                                         "required": ["confirm"]},

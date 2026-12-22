@@ -260,7 +260,7 @@ model_provider = "fixture"
 web_search = "disabled"
 features.plugins = false
 features.daemon_auto_start = false
-approval_policy = "never"
+approval_policy = "{'on-request' if approval else 'never'}"
 sandbox_mode = "read-only"
 [projects.{json.dumps(str(directory))}]
 trust_level = "trusted"
@@ -278,6 +278,8 @@ args = {json.dumps(args)}
 startup_timeout_sec = 20
 tool_timeout_sec = {tool_limit}
 required = true
+[mcp_servers.cm_wait.tools.wait_for_event]
+approval_mode = "approve"
 """, encoding="utf-8")
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith(("OPENAI_", "CODEX_", "CHATGPT_"))
