@@ -216,12 +216,12 @@ def trace_event(path, event, timeout=20):
     raise TimeoutError(f"工具没有记录 {event}")
 
 
-def prepare_observation(root, duration, ready=False):
+def prepare_observation(root, duration, ready=False, deadline=None):
     plan = root / "plan.json"
     if not plan.exists():
         plan.write_text(json.dumps({
             "source": {"kind": "local", "snapshot": str(root/"state.json"), "events": str(root/"events.jsonl")},
-            "targets": [TARGET], "deadline_sec": max(30, duration + 35),
+            "targets": [TARGET], "deadline_sec": deadline or max(30, duration + 35),
         }), encoding="utf-8")
         (root / "events.jsonl").touch()
         publish(root, ready)
@@ -292,11 +292,12 @@ approval_mode = "approve"
     return env, trace
 
 
-def run_case(binary, root, name, duration, timeout, mode):
+def run_case(binary, root, name, duration, timeout, mode, observation=None):
     work = root / name
-    observation = root / f"{name}-observation"
+    observation = observation or root / f"{name}-observation"
     observation.mkdir(exist_ok=True)
-    plan = prepare_observation(observation, duration, ready=mode == "ready")
+    plan = prepare_observation(observation, duration, ready=mode == "ready",
+                               deadline=2 if mode == "server-limit" else None)
     plan_hash = digest(plan)
     milestone = {}
     timer = None
@@ -337,18 +338,21 @@ def run_case(binary, root, name, duration, timeout, mode):
                     if mode in ("cancel", "input"):
                         if mode == "input":
                             steered = client.ask("turn/steer", threadId=thread, expectedTurnId=turn,
-                                                 input=[{"type": "text", "text": "Pause this wait."}])
+                                                 input=[{"type": "text", "text": "Pause this wait.", "textElements": []}])
                             assert steered["turnId"] == turn
                             result["input_seen"] = True
                         client.ask("turn/interrupt", threadId=thread, turnId=turn)
                         _, end = client.expect(lambda message: message.get("method") == "turn/completed")
                         assert end["params"]["turn"]["status"] == "interrupted"
+                        assert trace_event(trace, "tool_finished")["status"] == "cancelled"
+                        assert len(requests) == 1
                         result["interrupted"] = True
                     elif mode == "disconnect":
                         client.close()
-                        trace_event(trace, "pipe_closed")
+                        assert client.proc.returncode == 0
+                        trace_event(trace, "cancel_received")
                         assert len(requests) == 1 and digest(plan) == plan_hash
-                        result["pipe_closed"] = True
+                        result.update(client_exit=client.proc.returncode, plan_retained=True, target=TARGET)
                     else:
                         if mode == "ready":
                             milestone["target_at"] = started
@@ -365,6 +369,12 @@ def run_case(binary, root, name, duration, timeout, mode):
                             assert milestone["target_at"] > at
                             assert digest(plan) == plan_hash
                             result.update(qualification="unsupported", plan_retained=True, target=TARGET)
+                        elif mode == "server-limit":
+                            assert done["params"]["item"]["status"] == "completed", done
+                            assert 2 <= at - started < duration
+                            timer.join(10)
+                            assert milestone["target_at"] > at
+                            result.update(qualification="server_limit", plan_retained=digest(plan) == plan_hash)
                         else:
                             assert done["params"]["item"]["status"] == "completed", done
                             assert milestone["target_at"] <= at + 0.25
@@ -382,9 +392,11 @@ def run_case(binary, root, name, duration, timeout, mode):
                                       periodic_model_tools=started_count - 1)
                         if mode != "early":
                             assert result["model_requests_during_wait"] == 0
-                        if mode != "early":
+                        if mode not in ("early", "server-limit"):
                             result["qualification"] = "passed"
                             assert "decision" in str(requests[1]["output"])
+                        elif mode == "server-limit":
+                            assert "transport_limit" in str(requests[1]["output"])
                     result["mcp_trace"] = read_trace(trace)
                     result["model_requests_total"] = len(requests)
                     result["status"] = "pass"
@@ -415,6 +427,35 @@ def run_case(binary, root, name, duration, timeout, mode):
     return result
 
 
+def verify_pipe_eof(root):
+    observation = root / "pipe-observation"
+    observation.mkdir()
+    plan = prepare_observation(observation, 30)
+    trace = root / "pipe.jsonl"
+    before = digest(plan)
+    args = [sys.executable, "-B", "-u", str(Path(__file__).resolve()), "mcp", str(plan), str(trace)]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          text=True, encoding="utf-8") as child:
+        try:
+            for request in (
+                {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                {"method": "notifications/initialized"},
+                {"id": 2, "method": "tools/call", "params": {"name": "wait_for_event", "arguments": {}}},
+            ):
+                child.stdin.write(json.dumps(dict(request, jsonrpc="2.0")) + "\n")
+            child.stdin.flush()
+            trace_event(trace, "tool_started")
+            child.stdin.close()
+            assert child.wait(12) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+    trace_event(trace, "pipe_closed")
+    assert trace_event(trace, "tool_finished")["status"] == "cancelled" and digest(plan) == before
+    result = {"status": "pass", "plan_retained": True, "mcp_trace": read_trace(trace)}
+    (Path(os.environ["CM_WAIT_EVIDENCE"])/"pipe-eof.json").write_text(json.dumps(result), encoding="utf-8")
+
+
 def main():
     binary = Path(os.environ["CM_WAIT_CODEX"]).resolve()
     phase = sys.argv[1]
@@ -426,18 +467,15 @@ def main():
             run_case(binary, root, "positive-65s", 65, 140, "positive")
             if os.environ["RUNNER_OS"] == "Linux":
                 run_case(binary, root, "outer-60s-target-90s", 90, 60, "early")
+                run_case(binary, root, "server-2s-target-5s", 5, 85, "server-limit")
             run_case(binary, root, "approval", 1, 85, "approval")
             run_case(binary, root, "user-input", 14, 85, "input")
             run_case(binary, root, "cancel", 14, 85, "cancel")
             run_case(binary, root, "disconnect", 14, 85, "disconnect")
             previous = root / "disconnect-observation"
             publish(previous, True)
-            previous.rename(root / "reopen-observation")
-            # 保留同一目标，按新进程中的实际路径重新连接观察源。
-            plan = root / "reopen-observation" / "plan.json"
-            plan.write_text(plan.read_text(encoding="utf-8").replace(
-                str(previous).replace("\\", "\\\\"), str(plan.parent).replace("\\", "\\\\")), encoding="utf-8")
-            run_case(binary, root, "reopen", 0, 85, "ready")
+            run_case(binary, root, "reopen", 0, 85, "ready", observation=previous)
+            verify_pipe_eof(root)
         elif phase == "long":
             run_case(binary, root, "long-30min", 1800, 1900, "positive")
         else:
