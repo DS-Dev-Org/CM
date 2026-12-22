@@ -32,7 +32,9 @@ pub struct Intent {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
-    DraftPr { branch: String },
+    DraftPr {
+        branch: String,
+    },
     Workflow {
         workflow: String,
         tested: String,
@@ -52,7 +54,10 @@ pub struct Receipt {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reference {
-    DraftPr { number: u64, draft: bool },
+    DraftPr {
+        number: u64,
+        draft: bool,
+    },
     Job {
         run: u64,
         attempt: u32,
@@ -97,7 +102,12 @@ impl Intent {
                     return Err("PR 意图分支身份无效".into());
                 }
             }
-            Target::Workflow { tested, workflow, batch, .. } => {
+            Target::Workflow {
+                tested,
+                workflow,
+                batch,
+                ..
+            } => {
                 if !sha(tested) || !safe_id(workflow) || !safe_id(batch) {
                     return Err("运行意图须标明受测结果、工作流和批次".into());
                 }
@@ -114,23 +124,42 @@ impl Receipt {
         }
         self.observed.validate()?;
         match (&self.observed.target, &mut self.reference) {
-            (Target::DraftPr { .. }, Reference::DraftPr { number, draft }) if *number > 0 && *draft => {}
-            (Target::Workflow { .. }, Reference::Job { run, attempt, job, platform, arch, started, status, run_complete, artifacts })
-                if *run > 0 && *attempt > 0 && *job > 0 && safe_id(platform) && safe_id(arch) =>
-            {
-                if matches!(status, Status::Queued | Status::NotStarted | Status::Skipped) && *started
+            (Target::DraftPr { .. }, Reference::DraftPr { number, draft })
+                if *number > 0 && *draft => {}
+            (
+                Target::Workflow { .. },
+                Reference::Job {
+                    run,
+                    attempt,
+                    job,
+                    platform,
+                    arch,
+                    started,
+                    status,
+                    run_complete,
+                    artifacts,
+                },
+            ) if *run > 0 && *attempt > 0 && *job > 0 && safe_id(platform) && safe_id(arch) => {
+                if matches!(
+                    status,
+                    Status::Queued | Status::NotStarted | Status::Skipped
+                ) && *started
                     || matches!(status, Status::Running | Status::Passed) && !*started
                     || !*started && !artifacts.is_empty()
                     || *run_complete && matches!(status, Status::Queued | Status::Running)
                 {
                     return Err("作业状态、启动标记与工件冲突".into());
                 }
-                if artifacts.iter().any(|artifact| artifact.id == 0 || artifact.sha256.len() != 64
-                    || !artifact.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                {
+                if artifacts.iter().any(|artifact| {
+                    artifact.id == 0
+                        || artifact.sha256.len() != 64
+                        || !artifact.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+                }) {
                     return Err("工件身份或摘要无效".into());
                 }
-                artifacts.iter_mut().for_each(|artifact| artifact.sha256.make_ascii_lowercase());
+                artifacts
+                    .iter_mut()
+                    .for_each(|artifact| artifact.sha256.make_ascii_lowercase());
                 artifacts.sort_unstable();
                 artifacts.dedup();
                 if artifacts.windows(2).any(|pair| pair[0].id == pair[1].id) {
@@ -152,26 +181,56 @@ impl Ledger {
         if self.receipts.contains(&row) {
             return Ok(false);
         }
-        for old in self.receipts.iter().rev().filter(|old| old.observed.repo == row.observed.repo) {
+        for old in self
+            .receipts
+            .iter()
+            .rev()
+            .filter(|old| old.observed.repo == row.observed.repo)
+        {
             match (&old.reference, &row.reference) {
                 (Reference::DraftPr { number, .. }, Reference::DraftPr { number: new, .. }) => {
                     if (old.operation == row.operation) != (number == new) {
                         return Err("PR 与意图的对应关系冲突，须对账".into());
                     }
                 }
-                (Reference::Job { run, attempt, job, platform, arch, started, status, run_complete, artifacts },
-                    Reference::Job { run: new_run, attempt: new_attempt, job: new_job, platform: new_platform,
-                        arch: new_arch, started: new_started, status: new_status, run_complete: new_complete, artifacts: new_artifacts }) =>
-                {
+                (
+                    Reference::Job {
+                        run,
+                        attempt,
+                        job,
+                        platform,
+                        arch,
+                        started,
+                        status,
+                        run_complete,
+                        artifacts,
+                    },
+                    Reference::Job {
+                        run: new_run,
+                        attempt: new_attempt,
+                        job: new_job,
+                        platform: new_platform,
+                        arch: new_arch,
+                        started: new_started,
+                        status: new_status,
+                        run_complete: new_complete,
+                        artifacts: new_artifacts,
+                    },
+                ) => {
                     if (old.operation == row.operation) != (run == new_run) {
                         return Err("运行与意图的对应关系冲突，须对账".into());
                     }
                     if run != new_run || attempt != new_attempt || job != new_job {
                         continue;
                     }
-                    if platform != new_platform || arch != new_arch || (*started && !*new_started)
-                        || (*run_complete && !*new_complete) || !status.allows(*new_status)
-                        || artifacts.iter().any(|artifact| !new_artifacts.contains(artifact))
+                    if platform != new_platform
+                        || arch != new_arch
+                        || (*started && !*new_started)
+                        || (*run_complete && !*new_complete)
+                        || !status.allows(*new_status)
+                        || artifacts
+                            .iter()
+                            .any(|artifact| !new_artifacts.contains(artifact))
                     {
                         return Err("平台、作业状态或工件变更冲突，须对账".into());
                     }
@@ -189,12 +248,17 @@ impl Ledger {
         let mut references = Vec::new();
         for receipt in self.receipts.iter().rev() {
             let key = match &receipt.reference {
-                Reference::DraftPr { number, .. } => format!("{}/pr/{number}", receipt.observed.repo),
-                Reference::Job { run, attempt, job, .. } => format!("{}/{run}/{attempt}/{job}", receipt.observed.repo),
+                Reference::DraftPr { number, .. } => {
+                    format!("{}/pr/{number}", receipt.observed.repo)
+                }
+                Reference::Job {
+                    run, attempt, job, ..
+                } => format!("{}/{run}/{attempt}/{job}", receipt.observed.repo),
             };
             if visited.insert(key) {
                 let mut value = json!(receipt);
-                if matches!(&receipt.reference, Reference::Job { status: Status::Passed, artifacts, .. } if artifacts.is_empty()) {
+                if matches!(&receipt.reference, Reference::Job { status: Status::Passed, artifacts, .. } if artifacts.is_empty())
+                {
                     value["evidence"] = json!("待采集");
                 }
                 references.push(value);
@@ -204,7 +268,10 @@ impl Ledger {
     }
 
     pub fn pending(&self) -> Vec<&String> {
-        self.intents.keys().filter(|id| !self.receipts.iter().any(|row| &row.operation == *id)).collect()
+        self.intents
+            .keys()
+            .filter(|id| !self.receipts.iter().any(|row| &row.operation == *id))
+            .collect()
     }
 }
 
@@ -212,6 +279,7 @@ impl Status {
     fn allows(self, next: Self) -> bool {
         self == next
             || self == Self::Queued
-            || (self == Self::Running && matches!(next, Self::Failed | Self::Passed | Self::Cancelled))
+            || (self == Self::Running
+                && matches!(next, Self::Failed | Self::Passed | Self::Cancelled))
     }
 }

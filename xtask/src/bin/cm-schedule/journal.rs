@@ -48,7 +48,9 @@ impl Root {
         }
         let protected_file = |name: &str| -> Result<PathBuf> {
             let path = directory.join(name);
-            if !fs::symlink_metadata(&path)?.is_file() || !path.canonicalize()?.starts_with(&directory) {
+            if !fs::symlink_metadata(&path)?.is_file()
+                || !path.canonicalize()?.starts_with(&directory)
+            {
                 return Err("调度输入必须是规划根内的普通文件".into());
             }
             Ok(path)
@@ -68,7 +70,11 @@ impl Root {
     }
 
     pub fn acquire(&self, actor: &str) -> Result<Lock> {
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&self.lock) {
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.lock)
+        {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                 return Err("写锁由他人持有或需核实，保留原锁并重新对账".into());
@@ -82,14 +88,19 @@ impl Root {
         );
         file.write_all(owner.as_bytes())?;
         file.sync_all()?;
-        Ok(Lock { path: self.lock.clone(), owner })
+        Ok(Lock {
+            path: self.lock.clone(),
+            owner,
+        })
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         let state = fs::read(&self.state)?;
-        let state: Value = serde_json::from_slice(strip_bom(&state)).map_err(|_| "状态 JSON 无法核实")?;
+        let state: Value =
+            serde_json::from_slice(strip_bom(&state)).map_err(|_| "状态 JSON 无法核实")?;
         let ledger = if let Some(ledger) = state.get("cm_schedule") {
-            let ledger: Ledger = serde_json::from_value(ledger.clone()).map_err(|_| "工具记录格式无效")?;
+            let ledger: Ledger =
+                serde_json::from_value(ledger.clone()).map_err(|_| "工具记录格式无效")?;
             if ledger.format != Some(1) {
                 return Err("工具记录版本不受支持".into());
             }
@@ -98,13 +109,23 @@ impl Root {
             Ledger::default()
         };
         let history_bytes = fs::read(&self.history)?;
-        let history = std::str::from_utf8(strip_bom(&history_bytes))?.lines()
+        let history = std::str::from_utf8(strip_bom(&history_bytes))?
+            .lines()
             .map(|line| serde_json::from_str(line).map_err(|_| "历史含不完整或无效事件"))
             .collect::<std::result::Result<Vec<Value>, _>>()?;
         let dashboard = fs::read_to_string(&self.dashboard)?;
-        let snapshot = Snapshot { state, ledger, history, history_bytes, dashboard };
+        let snapshot = Snapshot {
+            state,
+            ledger,
+            history,
+            history_bytes,
+            dashboard,
+        };
         snapshot.revision()?;
-        if !matches!(snapshot.state["mode"].as_str(), Some("paused" | "reconciling" | "running")) {
+        if !matches!(
+            snapshot.state["mode"].as_str(),
+            Some("paused" | "reconciling" | "running")
+        ) {
             return Err("调度模式无法核实".into());
         }
         object(&snapshot.state, "tasks")?;
@@ -120,10 +141,18 @@ impl Root {
         checkpoint: impl Fn(&str) -> Result<()>,
     ) -> Result<()> {
         lock.verify()?;
-        if snapshot.repair()? != (Repair { event: false, dashboard: false }) {
+        if snapshot.repair()?
+            != (Repair {
+                event: false,
+                dashboard: false,
+            })
+        {
             return Err("前一修订待恢复，先对账".into());
         }
-        let revision = snapshot.revision()?.checked_add(1).ok_or("修订号已达上限")?;
+        let revision = snapshot
+            .revision()?
+            .checked_add(1)
+            .ok_or("修订号已达上限")?;
         if event["revision"].as_u64() != Some(revision) {
             return Err("事件修订号不匹配".into());
         }
@@ -190,12 +219,18 @@ impl Drop for Lock {
 
 impl Snapshot {
     pub fn revision(&self) -> Result<u64> {
-        self.state["revision"].as_u64().ok_or_else(|| "状态缺少有效修订号".into())
+        self.state["revision"]
+            .as_u64()
+            .ok_or_else(|| "状态缺少有效修订号".into())
     }
 
     pub fn dashboard_revision(&self) -> Option<u64> {
         self.dashboard.lines().find_map(|line| {
-            line.strip_prefix("修订 ")?.split_whitespace().next()?.parse().ok()
+            line.strip_prefix("修订 ")?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
         })
     }
 
@@ -221,8 +256,10 @@ impl Snapshot {
             }
             false
         } else if last.checked_add(1) == Some(revision)
-            && transaction.is_some_and(|entry| entry.event["revision"].as_u64() == Some(revision)
-                && entry.previous_history == digest(&self.history_bytes))
+            && transaction.is_some_and(|entry| {
+                entry.event["revision"].as_u64() == Some(revision)
+                    && entry.previous_history == digest(&self.history_bytes)
+            })
         {
             true
         } else {
@@ -231,29 +268,53 @@ impl Snapshot {
         if board > revision || (event && board == revision) {
             return Err("看板先于可核实的历史，保留现场".into());
         }
-        Ok(Repair { event, dashboard: board < revision })
+        Ok(Repair {
+            event,
+            dashboard: board < revision,
+        })
     }
 
     fn render(&self) -> Result<String> {
         let revision = self.revision()?;
         let mode = self.state["mode"].as_str().ok_or("缺少调度模式")?;
-        let mut lines = vec!["# CM 并行开发看板".to_string(), String::new(),
-            format!("修订 {revision} · {mode}"), String::new(), "## 占用".to_string()];
+        let mut lines = vec![
+            "# CM 并行开发看板".to_string(),
+            String::new(),
+            format!("修订 {revision} · {mode}"),
+            String::new(),
+            "## 占用".to_string(),
+        ];
         for (id, task) in object(&self.state, "tasks")? {
             let phase = task["phase"].as_str().unwrap_or("待核实");
             if phase != "handed_off" {
-                lines.push(format!("- {id} · {phase} · {}", strings(&task["paths"]).collect::<Vec<_>>().join(", ")));
+                lines.push(format!(
+                    "- {id} · {phase} · {}",
+                    strings(&task["paths"]).collect::<Vec<_>>().join(", ")
+                ));
             }
         }
         lines.push(String::new());
         lines.push("## 外部动作".to_string());
         for (id, intent) in &self.ledger.intents {
-            let observations = self.ledger.receipts.iter().filter(|entry| &entry.operation == id).count();
-            lines.push(format!("- {id} · {} · {observations} 条已核实回执", intent.repo));
+            let observations = self
+                .ledger
+                .receipts
+                .iter()
+                .filter(|entry| &entry.operation == id)
+                .count();
+            lines.push(format!(
+                "- {id} · {} · {observations} 条已核实回执",
+                intent.repo
+            ));
         }
-        let original = self.dashboard.split_once(DASHBOARD_HISTORY)
+        let original = self
+            .dashboard
+            .split_once(DASHBOARD_HISTORY)
             .map_or(self.dashboard.as_str(), |(_, history)| history);
-        Ok(format!("{}\n{DASHBOARD_HISTORY}{original}", lines.join("\n")))
+        Ok(format!(
+            "{}\n{DASHBOARD_HISTORY}{original}",
+            lines.join("\n")
+        ))
     }
 }
 

@@ -30,15 +30,34 @@ struct Record {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
-    Claim { claim: Claim, owner: Option<String> },
-    Handoff { task: String, owner: String, candidate: Option<String> },
-    Intent { intent: Intent },
-    Receipt { receipt: Receipt },
-    Failure { code: Failure },
-    FinishBatch { batch: String },
+    Claim {
+        claim: Claim,
+        owner: Option<String>,
+    },
+    Handoff {
+        task: String,
+        owner: String,
+        candidate: Option<String>,
+    },
+    Intent {
+        intent: Intent,
+    },
+    Receipt {
+        receipt: Receipt,
+    },
+    Failure {
+        code: Failure,
+    },
+    FinishBatch {
+        batch: String,
+    },
     Pause,
-    Resume { confirmed: bool },
-    ConfirmReconciled { confirmed: bool },
+    Resume {
+        confirmed: bool,
+    },
+    ConfirmReconciled {
+        confirmed: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -97,7 +116,9 @@ fn run(args: &[String]) -> Result<Value> {
         ("record", [input]) => record(&root, request(input)?, |_| Ok(())),
         ("reconcile", []) => reconcile(&root, Reconcile::default(), false),
         ("reconcile", [input]) => reconcile(&root, request(input)?, false),
-        ("reconcile", [input, flag]) if flag == "--apply" => reconcile(&root, request(input)?, true),
+        ("reconcile", [input, flag]) if flag == "--apply" => {
+            reconcile(&root, request(input)?, true)
+        }
         _ => Err("参数或子命令无效".into()),
     }
 }
@@ -114,8 +135,10 @@ fn summary(root: &Root, since: Option<u64>) -> Result<Value> {
     let mut occupied = Vec::new();
     for (task, row) in object(&snapshot.state, "tasks")? {
         if row["phase"] != "handed_off" {
-            occupied.push(json!({"task": task, "owner": row["owner"], "phase": row["phase"],
-                "paths": row["paths"], "interfaces": row["interfaces"]}));
+            occupied.push(
+                json!({"task": task, "owner": row["owner"], "phase": row["phase"],
+                "paths": row["paths"], "interfaces": row["interfaces"]}),
+            );
         }
     }
     let changes: Vec<_> = snapshot.history.iter().filter(|event| {
@@ -149,7 +172,12 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     } else {
         None
     };
-    if let Action::Handoff { task, candidate: Some(candidate), .. } = &request.action {
+    if let Action::Handoff {
+        task,
+        candidate: Some(candidate),
+        ..
+    } = &request.action
+    {
         let before = root.snapshot()?;
         let scope = &before.state["tasks"][task];
         let claim: Claim = serde_json::from_value(json!({
@@ -167,7 +195,10 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     if repair.event || repair.dashboard {
         return Err("前一修订待恢复，先对账".into());
     }
-    let identity = digest(&serde_json::to_vec(&(&request.coordinator, &request.action))?);
+    let identity = digest(&serde_json::to_vec(&(
+        &request.coordinator,
+        &request.action,
+    ))?);
     let operation = if matches!(&request.action, Action::Receipt { .. }) {
         None
     } else {
@@ -175,9 +206,13 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     };
     let matching_actor = snapshot.state["coordinator"] == request.coordinator;
     let valid_resume = matches!(&request.action, Action::Resume { confirmed: true })
-        && snapshot.state["mode"] == "paused" && snapshot.state["coordinator"].is_null()
+        && snapshot.state["mode"] == "paused"
+        && snapshot.state["coordinator"].is_null()
         && snapshot.state["reconcile_required"] == true;
-    if let Some((prior, revision)) = operation.as_ref().and_then(|key| snapshot.ledger.operations.get(key)) {
+    if let Some((prior, revision)) = operation
+        .as_ref()
+        .and_then(|key| snapshot.ledger.operations.get(key))
+    {
         if prior == &identity {
             return Ok(json!({"revision": revision, "applied": false}));
         }
@@ -201,8 +236,14 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     if snapshot.revision()? != request.revision {
         return Err("修订冲突，请重新读取".into());
     }
-    let running = snapshot.state["mode"] == "running" && snapshot.state["reconcile_required"] == false;
-    if !running && matches!(&request.action, Action::Claim { .. } | Action::Handoff { .. } | Action::Intent { .. }) {
+    let running =
+        snapshot.state["mode"] == "running" && snapshot.state["reconcile_required"] == false;
+    if !running
+        && matches!(
+            &request.action,
+            Action::Claim { .. } | Action::Handoff { .. } | Action::Intent { .. }
+        )
+    {
         return Err("暂停或对账期间保留占用，先完成恢复".into());
     }
     let mut affected = Vec::new();
@@ -215,10 +256,22 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
             if !safe_id(owner) {
                 return Err("执行者身份无效".into());
             }
-            apply_claim(&root.planning, &policy, &tasks, &mut snapshot, claim, work, owner)?;
+            apply_claim(
+                &root.planning,
+                &policy,
+                &tasks,
+                &mut snapshot,
+                claim,
+                work,
+                owner,
+            )?;
             affected.push(claim.task.as_str());
         }
-        Action::Handoff { task, owner, candidate } => {
+        Action::Handoff {
+            task,
+            owner,
+            candidate,
+        } => {
             let entry = snapshot.state["tasks"].get(task).ok_or("任务占用不存在")?;
             if entry["owner"] != *owner || entry["phase"] == "handed_off" {
                 return Err("只有已核实的原执行者可以交接当前占用".into());
@@ -243,23 +296,41 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
             if snapshot.ledger.intents.contains_key(&request.id) {
                 return Err("外部意图已登记，须先核实现有动作".into());
             }
-            if let Target::Workflow { batch, automatic, .. } = &intent.target {
+            if let Target::Workflow {
+                batch, automatic, ..
+            } = &intent.target
+            {
                 let existing = &snapshot.state["batches"][batch];
-                let repo = existing["repo"].as_str().or(snapshot.state["repo"].as_str());
+                let repo = existing["repo"]
+                    .as_str()
+                    .or(snapshot.state["repo"].as_str());
                 if repo != Some(intent.repo.as_str()) || existing["head"] != intent.candidate {
                     return Err("批次的仓库或候选与意图不同".into());
                 }
-                if matches!(existing["phase"].as_str(), Some("queued" | "awaiting_heavy")) {
+                if matches!(
+                    existing["phase"].as_str(),
+                    Some("queued" | "awaiting_heavy")
+                ) {
                     let policy = Policy::load(&root.dependencies)?;
-                    let proposed = scope::Batch { id: batch.clone(), product: existing["product"].as_bool().unwrap_or(false) };
-                    if capacity(&snapshot.state, &policy.limits)?.admit(&policy.limits, &proposed, &intent.candidate)? != "reserved" {
+                    let proposed = scope::Batch {
+                        id: batch.clone(),
+                        product: existing["product"].as_bool().unwrap_or(false),
+                    };
+                    if capacity(&snapshot.state, &policy.limits)?.admit(
+                        &policy.limits,
+                        &proposed,
+                        &intent.candidate,
+                    )? != "reserved"
+                    {
                         return Err("待验批次还没有可用重型名额".into());
                     }
                     snapshot.state["batches"][batch]["phase"] = json!("reserved");
                 }
                 let existing = &mut snapshot.state["batches"][batch];
-                if !matches!(existing["phase"].as_str(), Some("reserved" | "auto" | "dispatched" | "running"))
-                {
+                if !matches!(
+                    existing["phase"].as_str(),
+                    Some("reserved" | "auto" | "dispatched" | "running")
+                ) {
                     return Err("工作流意图缺少匹配候选的批次预留".into());
                 }
                 existing["repo"] = json!(intent.repo);
@@ -267,7 +338,10 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
                     existing["phase"] = json!("auto");
                 }
             }
-            snapshot.ledger.intents.insert(request.id.clone(), intent.clone());
+            snapshot
+                .ledger
+                .intents
+                .insert(request.id.clone(), intent.clone());
         }
         Action::Receipt { receipt } => {
             snapshot.ledger = observed.ok_or("缺少已核对的回执")?;
@@ -286,7 +360,10 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
             if !snapshot.ledger.intents.contains_key(&request.id) {
                 return Err("失败缺少对应意图".into());
             }
-            let code = serde_json::to_value(code)?.as_str().ok_or("失败码无效")?.to_string();
+            let code = serde_json::to_value(code)?
+                .as_str()
+                .ok_or("失败码无效")?
+                .to_string();
             snapshot.ledger.failures.insert(request.id.clone(), code);
         }
         Action::FinishBatch { batch } => finish_batch(&mut snapshot, batch)?,
@@ -299,7 +376,9 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
             snapshot.state["mode"] = json!("reconciling");
             snapshot.state["coordinator"] = json!(request.coordinator);
         }
-        Action::ConfirmReconciled { confirmed: true } if snapshot.state["mode"] == "reconciling" => {
+        Action::ConfirmReconciled { confirmed: true }
+            if snapshot.state["mode"] == "reconciling" =>
+        {
             snapshot.state["mode"] = json!("running");
             snapshot.state["reconcile_required"] = json!(false);
         }
@@ -307,7 +386,10 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     }
     let revision = request.revision.checked_add(1).ok_or("修订号已达上限")?;
     if let Some(operation) = operation {
-        snapshot.ledger.operations.insert(operation, (identity, revision));
+        snapshot
+            .ledger
+            .operations
+            .insert(operation, (identity, revision));
     }
     let event = json!({"revision": revision, "at": request.at, "session": request.coordinator,
         "operation_id": request.id, "tasks": affected, "event": request.action.name(), "mode": snapshot.state["mode"]});
@@ -332,8 +414,13 @@ impl Action {
 }
 
 fn apply_claim(
-    planning: &Path, policy: &Policy, tasks: &TaskIndex, snapshot: &mut Snapshot, claim: &Claim,
-    work: &Worktree, owner: &str,
+    planning: &Path,
+    policy: &Policy,
+    tasks: &TaskIndex,
+    snapshot: &mut Snapshot,
+    claim: &Claim,
+    work: &Worktree,
+    owner: &str,
 ) -> Result<()> {
     let result = policy.check(planning, tasks, &snapshot.state, claim, work)?;
     if result["allowed"] != true {
@@ -341,12 +428,17 @@ fn apply_claim(
     }
     let previous = &snapshot.state["tasks"][&claim.task];
     let mut next = previous.as_object().cloned().unwrap_or_default();
-    next.extend(json!({
-        "owner": owner, "phase": "claimed", "repo": claim.repo, "worktree": work.root,
-        "base": claim.base, "head": work.head, "branch": claim.branch,
-        "paths": claim.paths, "interfaces": claim.interfaces, "released": [],
-        "batch": claim.batch.as_ref().map(|batch| &batch.id),
-    }).as_object().ok_or("任务对象无效")?.clone());
+    next.extend(
+        json!({
+            "owner": owner, "phase": "claimed", "repo": claim.repo, "worktree": work.root,
+            "base": claim.base, "head": work.head, "branch": claim.branch,
+            "paths": claim.paths, "interfaces": claim.interfaces, "released": [],
+            "batch": claim.batch.as_ref().map(|batch| &batch.id),
+        })
+        .as_object()
+        .ok_or("任务对象无效")?
+        .clone(),
+    );
     snapshot.state["tasks"][&claim.task] = Value::Object(next);
     if let Some(batch) = &claim.batch {
         let existing = &mut snapshot.state["batches"][&batch.id];
@@ -360,7 +452,9 @@ fn apply_claim(
             if reservation == "reserved" {
                 existing["phase"] = json!("reserved");
             }
-            let consumers = existing["consumers"].as_array_mut().ok_or("批次消费者需核实")?;
+            let consumers = existing["consumers"]
+                .as_array_mut()
+                .ok_or("批次消费者需核实")?;
             if !consumers.iter().any(|row| row == &claim.task) {
                 consumers.push(json!(claim.task));
             }
@@ -370,7 +464,9 @@ fn apply_claim(
 }
 
 fn bind_candidate(snapshot: &mut Snapshot, batch: &str, candidate: &str) -> Result<()> {
-    let state = snapshot.state["batches"].get_mut(batch).ok_or("批次不存在")?;
+    let state = snapshot.state["batches"]
+        .get_mut(batch)
+        .ok_or("批次不存在")?;
     if state["head"] == candidate {
         return Ok(());
     }
@@ -387,7 +483,9 @@ fn bind_candidate(snapshot: &mut Snapshot, batch: &str, candidate: &str) -> Resu
 }
 
 fn release_unstarted(snapshot: &mut Snapshot, batch: &str, task: &str) -> Result<()> {
-    let state = snapshot.state["batches"].get_mut(batch).ok_or("批次不存在")?;
+    let state = snapshot.state["batches"]
+        .get_mut(batch)
+        .ok_or("批次不存在")?;
     if matches!(state["phase"].as_str(), Some("queued" | "reserved"))
         && !snapshot.ledger.intents.values().any(|intent| {
             matches!(&intent.target, Target::Workflow { batch: known, .. } if known == batch)
@@ -403,7 +501,9 @@ fn release_unstarted(snapshot: &mut Snapshot, batch: &str, task: &str) -> Result
 }
 
 fn finish_batch(snapshot: &mut Snapshot, batch: &str) -> Result<()> {
-    let state = snapshot.state["batches"].get_mut(batch).ok_or("批次不存在")?;
+    let state = snapshot.state["batches"]
+        .get_mut(batch)
+        .ok_or("批次不存在")?;
     let actions = snapshot.ledger.intents.iter().filter(|(_, intent)| {
         matches!(&intent.target, Target::Workflow { batch: known, .. } if known == batch)
     }).collect::<Vec<_>>();
@@ -411,11 +511,20 @@ fn finish_batch(snapshot: &mut Snapshot, batch: &str) -> Result<()> {
         return Err("批次缺少可核实的运行意图".into());
     }
     for (id, _) in actions {
-        let newest = snapshot.ledger.receipts.iter().filter(|row| &row.operation == id)
+        let newest = snapshot
+            .ledger
+            .receipts
+            .iter()
+            .filter(|row| &row.operation == id)
             .filter_map(|row| match row.reference {
-                Reference::Job { attempt, run_complete, .. } => Some((attempt, run_complete)),
+                Reference::Job {
+                    attempt,
+                    run_complete,
+                    ..
+                } => Some((attempt, run_complete)),
                 _ => None,
-            }).max();
+            })
+            .max();
         if !matches!(newest, Some((_, true))) {
             return Err("有未核实或未终态的运行，保留批次占用".into());
         }
@@ -432,17 +541,22 @@ fn reconcile(root: &Root, request: Reconcile, apply: bool) -> Result<Value> {
         if row["phase"] == "handed_off" {
             continue;
         }
-        let actual = row["worktree"].as_str().and_then(|path| {
-            scope::git(&root.planning.join(path), &["rev-parse", "HEAD"]).ok()
-        });
+        let actual = row["worktree"]
+            .as_str()
+            .and_then(|path| scope::git(&root.planning.join(path), &["rev-parse", "HEAD"]).ok());
         if actual.as_deref() != row["head"].as_str() || actual.is_none() {
-            worktrees.push(json!({"task": task, "recorded": row["head"], "observed": actual,
-                "reason": "核对实际工作树和占用归属"}));
+            worktrees.push(
+                json!({"task": task, "recorded": row["head"], "observed": actual,
+                "reason": "核对实际工作树和占用归属"}),
+            );
         }
     }
     let mut grouped = BTreeMap::<String, Vec<Receipt>>::new();
     for receipt in request.receipts {
-        grouped.entry(receipt.operation.clone()).or_default().push(receipt);
+        grouped
+            .entry(receipt.operation.clone())
+            .or_default()
+            .push(receipt);
     }
     let mut proposed = Vec::new();
     let mut conflicts = Vec::new();
@@ -467,15 +581,24 @@ fn reconcile(root: &Root, request: Reconcile, apply: bool) -> Result<Value> {
         }
     }
     let performed = if apply {
-        let actor = request.coordinator.as_deref().filter(|id| safe_id(id)).ok_or("缺少当前调度者身份")?;
+        let actor = request
+            .coordinator
+            .as_deref()
+            .filter(|id| safe_id(id))
+            .ok_or("缺少当前调度者身份")?;
         let lock = root.acquire(actor)?;
         let latest = root.snapshot()?;
         let latest_revision = latest.revision()?;
         if request.revision != Some(latest_revision) || snapshot.revision()? != latest_revision {
             return Err("修订冲突，请重新对账".into());
         }
-        let paused_actor = latest.state["mode"] == "paused" && latest.state["coordinator"].is_null()
-            && latest.ledger.transaction.as_ref().is_some_and(|transaction| transaction.event["session"] == actor);
+        let paused_actor = latest.state["mode"] == "paused"
+            && latest.state["coordinator"].is_null()
+            && latest
+                .ledger
+                .transaction
+                .as_ref()
+                .is_some_and(|transaction| transaction.event["session"] == actor);
         if latest.state["coordinator"] != actor && !paused_actor {
             return Err("当前调度者身份不符".into());
         }
@@ -484,18 +607,27 @@ fn reconcile(root: &Root, request: Reconcile, apply: bool) -> Result<Value> {
     } else {
         Value::Null
     };
-    Ok(json!({"revision": snapshot.revision()?, "lock_present": root.locked(), "worktrees": worktrees,
+    Ok(
+        json!({"revision": snapshot.revision()?, "lock_present": root.locked(), "worktrees": worktrees,
         "event_missing": repair.event, "dashboard_stale": repair.dashboard, "performed": performed,
-        "pending_operations": snapshot.ledger.pending(), "proposed_receipts": proposed, "conflicts": conflicts}))
+        "pending_operations": snapshot.ledger.pending(), "proposed_receipts": proposed, "conflicts": conflicts}),
+    )
 }
 
 fn object<'a>(state: &'a Value, key: &str) -> Result<&'a Map<String, Value>> {
-    state[key].as_object().ok_or_else(|| format!("状态缺少 {key} 对象").into())
+    state[key]
+        .as_object()
+        .ok_or_else(|| format!("状态缺少 {key} 对象").into())
 }
 
 fn safe_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 128 && value != "." && value != ".."
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    !value.is_empty()
+        && value.len() <= 128
+        && value != "."
+        && value != ".."
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 fn sha(value: &str) -> bool {
@@ -503,13 +635,14 @@ fn sha(value: &str) -> bool {
 }
 
 fn utc(value: &str) -> bool {
-    value.len() == 20 && value.bytes().enumerate().all(|(index, byte)| match index {
-        4 | 7 => byte == b'-',
-        10 => byte == b'T',
-        13 | 16 => byte == b':',
-        19 => byte == b'Z',
-        _ => byte.is_ascii_digit(),
-    })
+    value.len() == 20
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            10 => byte == b'T',
+            13 | 16 => byte == b':',
+            19 => byte == b'Z',
+            _ => byte.is_ascii_digit(),
+        })
 }
 
 #[cfg(test)]

@@ -47,14 +47,9 @@ jobs:
           rustc -vV >> "$RUNNER_TEMP/schedule-evidence/run.txt"
       - name: 运行脱敏回放与故障注入
         run: |
-          cargo fmt -p xtask
+          cargo fmt -p xtask --check
           cargo test -p xtask --bin cm-schedule --release --locked -- --test-threads=1 \
             2>&1 | tee "$RUNNER_TEMP/schedule-evidence/tests.log"
-      - name: 核对锁定依赖和格式
-        if: always()
-        run: |
-          git diff --binary -- Cargo.lock xtask/src/bin/cm-schedule/ > "$RUNNER_TEMP/schedule-evidence/generated.patch"
-          test ! -s "$RUNNER_TEMP/schedule-evidence/generated.patch"
       - name: 构建并核对交付程序
         run: |
           cargo build -p xtask --bin cm-schedule --release --locked
