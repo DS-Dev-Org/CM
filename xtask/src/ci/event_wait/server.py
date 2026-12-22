@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -29,6 +30,8 @@ class Server:
         self.answer = None
         self.rpc_id = None
         self.worker = None
+        self.previous = None
+        self.client_info = {}
 
     def trace(self, event, **facts):
         if self.trace_path:
@@ -45,7 +48,7 @@ class Server:
                 self.closed.set()
                 self.cancel.set()
 
-    def call(self, request_id):
+    def call(self, request_id, plan):
         self.trace("tool_started")
         try:
             if self.approval:
@@ -58,32 +61,35 @@ class Server:
                     result = {"status": "cancelled"}
                 else:
                     self.trace("approval_received")
-                    result = self.wait()
+                    result = self.wait(plan)
             else:
-                result = self.wait()
-        except (OSError, ValueError, KeyError, RuntimeError) as error:
+                result = self.wait(plan)
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
             self.trace("adapter_error", kind=type(error).__name__)
             result = {"status": "reconcile_required"}
         self.trace("tool_finished", status=result["status"])
         if not self.cancel.is_set():
             self.send(id=request_id, result={"content": [{"type": "text", "text": json.dumps(result)}]})
 
-    def wait(self):
-        source_config = self.plan["source"]
+    def wait(self, plan):
+        source_config = plan["source"]
         if source_config["kind"] == "local":
             source = LocalFeed(source_config)
         elif source_config["kind"] == "github":
             source = GitHub()
         else:
             raise ValueError("观察来源无效")
-        schedule = Schedule(self.plan["schedule"]) if self.plan.get("schedule") else None
-        return wait_for_event(self.plan, source, self.cancel, schedule=schedule)
+        schedule = Schedule(plan["schedule"]) if plan.get("schedule") else None
+        return wait_for_event(plan, source, self.cancel, schedule=schedule)
 
     def receive(self, message):
         method = message.get("method")
         request_id = message.get("id")
         params = message.get("params", {})
         if method == "initialize":
+            info = params.get("clientInfo", {})
+            self.client_info = {key: info.get(key) for key in ("name", "version")}
+            self.trace("initialized", client=self.client_info, protocol=params.get("protocolVersion"))
             self.send(id=request_id, result={
                 "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}},
@@ -94,11 +100,23 @@ class Server:
         elif method == "ping":
             self.send(id=request_id, result={})
         elif method == "tools/call" and request_id is not None:
-            if params.get("name") != TOOL["name"] or params.get("arguments") or self.worker is not None:
+            if params.get("name") != TOOL["name"] or params.get("arguments") or (self.worker and self.worker.is_alive()):
                 self.send(id=request_id, error={"code": -32602, "message": "Invalid or repeated wait request"})
                 return
+            try:
+                plan = json.loads(self.plan.read_text(encoding="utf-8")) if isinstance(self.plan, Path) else self.plan
+            except (OSError, ValueError):
+                self.send(id=request_id, error={"code": -32602, "message": "Wait plan unavailable"})
+                return
+            if self.previous == plan:
+                self.send(id=request_id, error={"code": -32602, "message": "Reconcile before starting a new wait"})
+                return
+            self.previous = plan
+            self.cancel.clear()
+            self.answered.clear()
+            self.answer = None
             self.rpc_id = request_id
-            self.worker = threading.Thread(target=self.call, args=(request_id,), daemon=True)
+            self.worker = threading.Thread(target=self.call, args=(request_id, plan), daemon=True)
             self.worker.start()
         elif method == "notifications/cancelled" and params.get("requestId") == self.rpc_id:
             self.trace("cancel_received")
@@ -129,4 +147,4 @@ class Server:
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("用法 server.py <已登记观察计划.json>")
-    Server(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))).run()
+    Server(Path(sys.argv[1])).run()

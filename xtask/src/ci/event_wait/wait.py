@@ -163,6 +163,12 @@ class Schedule:
     def __init__(self, settings):
         self.settings = settings
         self.revision = settings["revision"]
+        self.state_path = Path(settings["root"]) / "openspec/scheduling/state.json"
+        self.stamp = self.state_stamp()
+
+    def state_stamp(self):
+        stat = self.state_path.stat()
+        return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
     def command(self, *args):
         result = subprocess.run([self.settings["program"], "--root", self.settings["root"], *args],
@@ -179,6 +185,13 @@ class Schedule:
                             or any(self.command("check", request)["allowed"] for request in self.settings["checks"])):
             return "work_ready"
         return None
+
+    def changed(self):
+        stamp = self.state_stamp()
+        if stamp == self.stamp:
+            return None
+        self.stamp = stamp
+        return self.current()
 
     def save(self, target, event, cancel):
         intent = target["intent"]
@@ -206,6 +219,9 @@ class Schedule:
                     "action": "receipt", "receipt": receipt,
                 }), encoding="utf-8")
                 self.revision = self.command("record", str(request))["revision"]
+                self.stamp = self.state_stamp()
+            else:
+                return "already_recorded"
         return None
 
 
@@ -228,6 +244,8 @@ def wait_for_event(plan, source, cancel, clock=time.monotonic, sleep=None, sched
 
     def apply_rows(rows, changes):
         for raw in rows:
+            if cancel.is_set():
+                return "cancelled"
             key = identity(raw)
             if key not in targets:
                 if any(key[:5] == tracked[:5] and key[5] < tracked[5] for tracked in targets):
@@ -245,6 +263,9 @@ def wait_for_event(plan, source, cancel, clock=time.monotonic, sleep=None, sched
                     return guard
                 if schedule:
                     guard = schedule.save(targets[key], event, cancel)
+                    if guard == "already_recorded":
+                        cursor[key] = event
+                        continue
                     if guard:
                         return guard
                 if event["conclusion"] != "success" or (targets[key]["release"] and event["run_complete"]):
@@ -264,6 +285,8 @@ def wait_for_event(plan, source, cancel, clock=time.monotonic, sleep=None, sched
             return result("transport_limit")
         changes = []
         try:
+            if schedule and (guard := schedule.changed()):
+                return result(guard)
             if source.mode == "push":
                 hints = source.hints()
                 # 先订阅，再读现状。后续通知只触发现状核对。

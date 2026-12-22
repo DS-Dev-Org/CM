@@ -83,8 +83,12 @@ def model_service():
                 self.send_error(404)
                 return
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            tool = selected_tool(request.get("tools", []))
             items = request.get("input", [])
+            tools = list(request.get("tools", []))
+            for item in items:
+                if item.get("type") == "additional_tools":
+                    tools.extend(item["tools"])
+            tool = selected_tool(tools)
             output = [item.get("output") for item in items if item.get("call_id") == CALL
                       and item.get("type") == "function_call_output"]
             requests.append({"time": time.monotonic(), "output_count": len(output),
@@ -92,7 +96,7 @@ def model_service():
             index = len(requests)
             key = f"fixture-response-{index}"
             if index == 1 and not tool:
-                errors.append({"missing_wait_tool": [item.get("name", item.get("type")) for item in request.get("tools", [])]})
+                errors.append({"advertised": [item.get("name", item.get("type")) for item in tools]})
                 self.send_error(400)
                 return
             if index == 1:
@@ -258,7 +262,7 @@ features.plugins = false
 features.daemon_auto_start = false
 notice.model_migrations."gpt-5.5" = "gpt-6-sol"
 approval_policy = "never"
-sandbox_mode = "read-only"
+sandbox_mode = "danger-full-access"
 [projects.{json.dumps(str(directory))}]
 trust_level = "trusted"
 [model_providers.fixture]
@@ -277,7 +281,8 @@ tool_timeout_sec = {tool_limit}
 required = true
 """, encoding="utf-8")
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("OPENAI_", "CODEX_", "CHATGPT_"))
+           if not key.upper().startswith(("OPENAI_", "CODEX_", "CHATGPT_"))
+           and not key.upper().endswith("_PROXY")
            and key not in {"GH_TOKEN", "GITHUB_TOKEN", "CM_EVENT_WAIT_READ_TOKEN"}}
     env.update(CODEX_HOME=str(home), CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED="1",
                OPENAI_BASE_URL=url, HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
@@ -294,6 +299,9 @@ def run_case(binary, root, name, duration, timeout, mode):
     plan_hash = digest(plan)
     milestone = {}
     timer = None
+    client = None
+    requests = []
+    errors = []
     result = {"case": name, "mode": mode, "target_seconds": duration, "client_timeout_sec": timeout}
 
     def finish():
@@ -309,7 +317,11 @@ def run_case(binary, root, name, duration, timeout, mode):
                                capabilities={"experimentalApi": True})
                     client.send(method="initialized")
                     thread = client.ask("thread/start", cwd=str(work))["thread"]["id"]
-                    params = {"threadId": thread, "input": [{"type": "text", "text": "Wait for the fixture CI event."}]}
+                    status = client.ask("mcpServerStatus/list", threadId=thread, serverName="cm_wait")
+                    result["registered_mcp"] = [{"name": item["name"], "tools": list(item.get("tools", {}))}
+                                                for item in status["data"]]
+                    params = {"threadId": thread, "input": [
+                        {"type": "text", "text": "Wait for the fixture CI event.", "textElements": []}]}
                     turn = client.ask("turn/start", **params)["turn"]["id"]
                     started = trace_event(trace, "tool_started")["time"]
                     client.expect(lambda message: mcp_item(message, "item/started"))
@@ -380,6 +392,11 @@ def run_case(binary, root, name, duration, timeout, mode):
         if stderr.exists():
             print(stderr.read_text(encoding="utf-8", errors="replace")[-3500:], file=sys.stderr)
         result.update(status="fail", reason=str(error))
+        result["model_requests"] = requests
+        result["model_errors"] = errors
+        if client:
+            result["notifications"] = [message for _, message in client.messages if message.get("method")]
+        print(json.dumps(result, ensure_ascii=False)[-7200:], file=sys.stderr)
         if (work/"mcp.jsonl").exists():
             result["mcp_trace"] = read_trace(work/"mcp.jsonl")
         raise
@@ -395,7 +412,9 @@ def main():
     phase = sys.argv[1]
     with tempfile.TemporaryDirectory(prefix="cm-wait-client-") as directory:
         root = Path(directory).resolve()
-        if phase == "probe":
+        if phase == "smoke":
+            run_case(binary, root, "smoke-2s", 2, 60, "positive")
+        elif phase == "probe":
             run_case(binary, root, "positive-65s", 65, 140, "positive")
             if os.environ["RUNNER_OS"] == "Linux":
                 run_case(binary, root, "outer-60s-target-90s", 90, 60, "early")
@@ -420,7 +439,9 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1] == "mcp":
         plan = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
-        Server(plan, trace=Path(sys.argv[3]), approval=len(sys.argv) > 4).run()
+        server = Server(plan, trace=Path(sys.argv[3]), approval=len(sys.argv) > 4)
+        server.trace("process_started")
+        server.run()
     elif sys.argv[1] == "download":
         root = Path(sys.argv[2]).resolve()
         root.mkdir(exist_ok=True)
