@@ -30,8 +30,8 @@ struct Record {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
-    Claim { claim: Claim },
-    Handoff { task: String, owner: String },
+    Claim { claim: Claim, owner: Option<String> },
+    Handoff { task: String, owner: String, candidate: Option<String> },
     Intent { intent: Intent },
     Receipt { receipt: Receipt },
     Failure { code: Failure },
@@ -132,7 +132,8 @@ fn summary(root: &Root, since: Option<u64>) -> Result<Value> {
         "dashboard_revision": snapshot.dashboard_revision(), "journal": status,
         "policy_version": policy.version, "limits": policy.limits, "capacity": capacity(&snapshot.state, &policy.limits)?,
         "readiness": readiness, "occupied": occupied, "changes": changes,
-        "pending": snapshot.ledger.pending(), "evidence": snapshot.ledger.references(),
+        "pending": snapshot.ledger.pending(), "failures": snapshot.ledger.failures,
+        "evidence": snapshot.ledger.references(),
     }))
 }
 
@@ -140,7 +141,7 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     if !safe_id(&request.coordinator) || !safe_id(&request.id) || !utc(&request.at) {
         return Err("调度者、操作 ID 或 UTC 时间格式无效".into());
     }
-    let work = if let Action::Claim { claim } = &request.action {
+    let work = if let Action::Claim { claim, .. } = &request.action {
         if claim.stage != Stage::Develop || claim.read_only {
             return Err("认领要求可写的开发范围".into());
         }
@@ -148,6 +149,18 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     } else {
         None
     };
+    if let Action::Handoff { task, candidate: Some(candidate), .. } = &request.action {
+        let before = root.snapshot()?;
+        let scope = &before.state["tasks"][task];
+        let claim: Claim = serde_json::from_value(json!({
+            "task": task, "repo": scope["repo"].as_str().or(before.state["repo"].as_str()),
+            "worktree": scope["worktree"], "branch": scope["branch"], "base": scope["base"],
+            "paths": scope["paths"], "interfaces": scope["interfaces"].as_array().cloned().unwrap_or_default(),
+        })).map_err(|_| "缺少现有认领的工作树范围")?;
+        if candidate != &Worktree::inspect(&root.planning, &claim)?.head {
+            return Err("交接候选与原工作树当前提交不同".into());
+        }
+    }
     let lock = root.acquire(&request.coordinator)?;
     let mut snapshot = root.snapshot()?;
     let repair = snapshot.repair()?;
@@ -173,12 +186,18 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     if !matching_actor && !valid_resume {
         return Err("当前调度者身份不符".into());
     }
-    if let Action::Receipt { receipt } = &request.action
-        && receipt.operation == request.id
-        && snapshot.ledger.receipts.contains(receipt)
-    {
-        return Ok(json!({"revision": snapshot.revision()?, "applied": false}));
-    }
+    let observed = if let Action::Receipt { receipt } = &request.action {
+        if receipt.operation != request.id {
+            return Err("回执操作 ID 与请求不同".into());
+        }
+        let mut ledger = snapshot.ledger.clone();
+        if !ledger.add_receipt(receipt.clone())? {
+            return Ok(json!({"revision": snapshot.revision()?, "applied": false}));
+        }
+        Some(ledger)
+    } else {
+        None
+    };
     if snapshot.revision()? != request.revision {
         return Err("修订冲突，请重新读取".into());
     }
@@ -188,19 +207,35 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     }
     let mut affected = Vec::new();
     match &request.action {
-        Action::Claim { claim } => {
+        Action::Claim { claim, owner } => {
             let policy = Policy::load(&root.dependencies)?;
             let tasks = task_index(&root.planning)?;
             let work = work.as_ref().ok_or("缺少工作树事实")?;
-            apply_claim(&root.planning, &policy, &tasks, &mut snapshot, claim, work, &request.coordinator)?;
+            let owner = owner.as_deref().unwrap_or(&request.coordinator);
+            if !safe_id(owner) {
+                return Err("执行者身份无效".into());
+            }
+            apply_claim(&root.planning, &policy, &tasks, &mut snapshot, claim, work, owner)?;
             affected.push(claim.task.as_str());
         }
-        Action::Handoff { task, owner } => {
-            let entry = snapshot.state["tasks"].get_mut(task).ok_or("任务占用不存在")?;
+        Action::Handoff { task, owner, candidate } => {
+            let entry = snapshot.state["tasks"].get(task).ok_or("任务占用不存在")?;
             if entry["owner"] != *owner || entry["phase"] == "handed_off" {
                 return Err("只有已核实的原执行者可以交接当前占用".into());
             }
-            entry["phase"] = json!("handed_off");
+            if let Some(candidate) = candidate {
+                if let Some(batch) = entry["batch"].as_str().map(str::to_string) {
+                    bind_candidate(&mut snapshot, &batch, candidate)?;
+                }
+                snapshot.state["tasks"][task]["head"] = json!(candidate);
+                snapshot.state["tasks"][task]["phase"] = json!("awaiting_ci");
+            } else {
+                let batch = entry["batch"].as_str().map(str::to_string);
+                snapshot.state["tasks"][task]["phase"] = json!("handed_off");
+                if let Some(batch) = batch {
+                    release_unstarted(&mut snapshot, &batch, task)?;
+                }
+            }
             affected.push(task.as_str());
         }
         Action::Intent { intent } => {
@@ -209,12 +244,25 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
                 return Err("外部意图已登记，须先核实现有动作".into());
             }
             if let Target::Workflow { batch, automatic, .. } = &intent.target {
+                let existing = &snapshot.state["batches"][batch];
+                let repo = existing["repo"].as_str().or(snapshot.state["repo"].as_str());
+                if repo != Some(intent.repo.as_str()) || existing["head"] != intent.candidate {
+                    return Err("批次的仓库或候选与意图不同".into());
+                }
+                if matches!(existing["phase"].as_str(), Some("queued" | "awaiting_heavy")) {
+                    let policy = Policy::load(&root.dependencies)?;
+                    let proposed = scope::Batch { id: batch.clone(), product: existing["product"].as_bool().unwrap_or(false) };
+                    if capacity(&snapshot.state, &policy.limits)?.admit(&policy.limits, &proposed, &intent.candidate)? != "reserved" {
+                        return Err("待验批次还没有可用重型名额".into());
+                    }
+                    snapshot.state["batches"][batch]["phase"] = json!("reserved");
+                }
                 let existing = &mut snapshot.state["batches"][batch];
                 if !matches!(existing["phase"].as_str(), Some("reserved" | "auto" | "dispatched" | "running"))
-                    || existing["repo"] != intent.repo || existing["head"] != intent.candidate
                 {
                     return Err("工作流意图缺少匹配候选的批次预留".into());
                 }
+                existing["repo"] = json!(intent.repo);
                 if *automatic && existing["phase"] == "reserved" {
                     existing["phase"] = json!("auto");
                 }
@@ -222,12 +270,7 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
             snapshot.ledger.intents.insert(request.id.clone(), intent.clone());
         }
         Action::Receipt { receipt } => {
-            if receipt.operation != request.id {
-                return Err("回执操作 ID 与请求不同".into());
-            }
-            if !snapshot.ledger.add_receipt(receipt.clone())? {
-                return Ok(json!({"revision": snapshot.revision()?, "applied": false}));
-            }
+            snapshot.ledger = observed.ok_or("缺少已核对的回执")?;
             if let Target::Workflow { batch, .. } = &receipt.observed.target {
                 let phase = &mut snapshot.state["batches"][batch]["phase"];
                 if let Reference::Job { started: true, .. } = receipt.reference
@@ -302,6 +345,7 @@ fn apply_claim(
         "owner": owner, "phase": "claimed", "repo": claim.repo, "worktree": work.root,
         "base": claim.base, "head": work.head, "branch": claim.branch,
         "paths": claim.paths, "interfaces": claim.interfaces, "released": [],
+        "batch": claim.batch.as_ref().map(|batch| &batch.id),
     }).as_object().ok_or("任务对象无效")?.clone());
     snapshot.state["tasks"][&claim.task] = Value::Object(next);
     if let Some(batch) = &claim.batch {
@@ -320,6 +364,39 @@ fn apply_claim(
             if !consumers.iter().any(|row| row == &claim.task) {
                 consumers.push(json!(claim.task));
             }
+        }
+    }
+    Ok(())
+}
+
+fn bind_candidate(snapshot: &mut Snapshot, batch: &str, candidate: &str) -> Result<()> {
+    let state = snapshot.state["batches"].get_mut(batch).ok_or("批次不存在")?;
+    if state["head"] == candidate {
+        return Ok(());
+    }
+    if !matches!(state["phase"].as_str(), Some("reserved" | "queued"))
+        || state["consumers"].as_array().is_none_or(|consumers| consumers.len() != 1)
+        || snapshot.ledger.intents.values().any(|intent| {
+            matches!(&intent.target, Target::Workflow { batch: known, .. } if known == batch)
+        })
+    {
+        return Err("已登记动作或共享候选需要先对账".into());
+    }
+    state["head"] = json!(candidate);
+    Ok(())
+}
+
+fn release_unstarted(snapshot: &mut Snapshot, batch: &str, task: &str) -> Result<()> {
+    let state = snapshot.state["batches"].get_mut(batch).ok_or("批次不存在")?;
+    if matches!(state["phase"].as_str(), Some("queued" | "reserved"))
+        && !snapshot.ledger.intents.values().any(|intent| {
+            matches!(&intent.target, Target::Workflow { batch: known, .. } if known == batch)
+        })
+    {
+        let consumers = state["consumers"].as_array_mut().ok_or("批次消费者需核实")?;
+        consumers.retain(|consumer| consumer != task);
+        if consumers.is_empty() {
+            state["phase"] = json!("released");
         }
     }
     Ok(())

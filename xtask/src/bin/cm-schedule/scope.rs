@@ -208,7 +208,12 @@ impl Policy {
             if work.paths.is_empty() && claim.interfaces.is_empty() {
                 errors.insert("缺少可写路径或接口范围".to_string());
             }
-            for (id, record) in object(state, "tasks")? {
+            let integration = &state["integration"];
+            let integration_scope = (integration.is_object() && integration_in_use(integration))
+                .then_some(("integration", integration));
+            let occupied = object(state, "tasks")?.iter().map(|(id, record)| (id.as_str(), record))
+                .chain(integration_scope);
+            for (id, record) in occupied {
                 if record["phase"] == "handed_off" {
                     continue;
                 }
@@ -217,6 +222,8 @@ impl Policy {
                     continue;
                 }
                 let old_root = record["worktree"].as_str().map(|path| planning.join(path));
+                let same_worktree = old_root.as_ref().and_then(|path| path.canonicalize().ok())
+                    .is_some_and(|old| old == work.root);
                 let mut intersections = Vec::new();
                 for path in strings(&record["paths"]).filter(|path| !strings(&record["released"]).any(|p| p == *path)) {
                     let resolved = old_root.as_ref().and_then(|root| canonical(root, path).ok());
@@ -227,9 +234,10 @@ impl Policy {
                 }
                 let interfaces: Vec<_> = strings(&record["interfaces"])
                     .filter(|intf| claim.interfaces.iter().any(|candidate| candidate == *intf)).collect();
-                if !intersections.is_empty() || !interfaces.is_empty() || id == &claim.task {
+                if !intersections.is_empty() || !interfaces.is_empty() || id == claim.task || same_worktree {
                     conflicts.push(json!({"task": id, "owner": record["owner"], "paths": intersections,
-                        "interfaces": interfaces, "reason": "需核实原占用或由原执行者明确交接"}));
+                        "interfaces": interfaces, "same_worktree": same_worktree,
+                        "reason": "需核实原占用或由原执行者明确交接"}));
                 }
             }
         } else {
@@ -445,12 +453,16 @@ pub fn capacity(state: &Value, limits: &Limits) -> Result<Capacity> {
     }
     capacity.waiting.retain(|id| !capacity.active.contains(id));
     capacity.queued_product.retain(|id| capacity.waiting.contains(id));
-    if !state["integration"].is_null() && !matches!(
-        state["integration"]["phase"].as_str().unwrap_or_default(), "idle" | "passed" | "completed" | "failed" | "stale" | "cancelled"
-    ) {
+    if integration_in_use(&state["integration"]) {
         capacity.integration = limits.integration_batches;
     }
     Ok(capacity)
+}
+
+fn integration_in_use(integration: &Value) -> bool {
+    !integration.is_null() && !matches!(
+        integration["phase"].as_str().unwrap_or_default(), "idle" | "passed" | "completed" | "failed" | "stale" | "cancelled"
+    )
 }
 
 impl Capacity {

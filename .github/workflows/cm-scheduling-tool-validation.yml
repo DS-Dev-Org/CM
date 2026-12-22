@@ -34,16 +34,21 @@ jobs:
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$RUNNER_ARCH" = X64
+          case "$RUNNER_OS/$CM_SCHEDULE_TARGET" in
+            Linux/linux-x64|Windows/windows-x64) ;;
+            *) exit 1 ;;
+          esac
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/schedule-evidence"
           printf '%s\n' "base=$(git merge-base HEAD origin/main)" "candidate=$GITHUB_SHA" \
             "platform=$CM_SCHEDULE_TARGET" "arch=$RUNNER_ARCH" "run=$GITHUB_RUN_ID" \
             "attempt=$GITHUB_RUN_ATTEMPT" "job=$GITHUB_JOB" > "$RUNNER_TEMP/schedule-evidence/run.txt"
           rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+          rustc -vV >> "$RUNNER_TEMP/schedule-evidence/run.txt"
       - name: 运行脱敏回放与故障注入
         run: |
           cargo fmt -p xtask
-          cargo test -p xtask --bin cm-schedule --release -- --test-threads=1 \
+          cargo test -p xtask --bin cm-schedule --release --locked -- --test-threads=1 \
             2>&1 | tee "$RUNNER_TEMP/schedule-evidence/tests.log"
       - name: 核对锁定依赖和格式
         if: always()

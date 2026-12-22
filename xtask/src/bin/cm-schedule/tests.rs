@@ -130,6 +130,10 @@ fn repo(fixture: &Fixture) -> (PathBuf, String) {
     (root, head)
 }
 
+fn owner_worktree(repo: &Path) {
+    scope::git(repo, &["worktree", "add", "-b", "owner", "../owner-repo"]).unwrap();
+}
+
 fn claim(task: &str, base: &str, paths: &[&str]) -> Claim {
     serde_json::from_value(json!({"task": task, "repo":"fixture/cm", "worktree":"repo", "branch":"fixture",
         "base":base, "paths":paths, "interfaces":[]})).unwrap()
@@ -173,11 +177,12 @@ fn legacy_summary_preserves_all_inputs() {
 #[test]
 fn check_uses_original_task_ids_and_limits_conflicts() {
     let fixture = Fixture::new("paused");
-    let (_, base) = repo(&fixture);
+    let (repo, base) = repo(&fixture);
+    owner_worktree(&repo);
     let tasks = fixture.dir.path().join("openspec/changes/m1-90-fixture/tasks.md");
     fs::write(tasks, TASKS.lines().rev().collect::<Vec<_>>().join("\n")).unwrap();
     fixture.change(|state| {
-        state["tasks"]["m1-90/1.1"] = json!({"owner":"old", "worktree":"repo", "phase":"blocked",
+        state["tasks"]["m1-90/1.1"] = json!({"owner":"old", "worktree":"owner-repo", "phase":"blocked",
             "paths":["generated"], "interfaces":["fixture.api"]});
         state["tasks"]["m1-91/1.1"] = json!({"owner":"other", "repo":"fixture/other", "paths":["other"]});
     });
@@ -187,6 +192,9 @@ fn check_uses_original_task_ids_and_limits_conflicts() {
     assert_eq!(result["conflicts"][0]["task"], "m1-90/1.1");
     request.paths = vec!["other".into()];
     assert_eq!(fixture.check(&request)["allowed"], true);
+    fixture.change(|state| state["tasks"]["m1-90/1.1"]["worktree"] = json!("repo"));
+    assert_eq!(fixture.check(&request)["conflicts"][0]["same_worktree"], true);
+    fixture.change(|state| state["tasks"]["m1-90/1.1"]["worktree"] = json!("owner-repo"));
     request.interfaces = vec!["fixture.api".into()];
     assert_eq!(fixture.check(&request)["conflicts"][0]["interfaces"], json!(["fixture.api"]));
     request.read_only = true;
@@ -216,6 +224,7 @@ fn check_uses_original_task_ids_and_limits_conflicts() {
 fn windows_paths_use_same_overlap_policy() {
     let fixture = Fixture::new("paused");
     let (repo, base) = repo(&fixture);
+    owner_worktree(&repo);
     let target = repo.join("Generated");
     fs::create_dir(&target).unwrap();
     let alias = repo.join("Alias");
@@ -223,7 +232,7 @@ fn windows_paths_use_same_overlap_policy() {
         .arg(&alias).arg(&target).status().unwrap();
     assert!(status.success());
     fixture.change(|state| state["tasks"]["m1-90/1.1"] = json!({
-        "phase":"blocked", "owner":"old", "worktree":"repo", "paths":["Generated/abi.json"],
+        "phase":"blocked", "owner":"old", "worktree":"owner-repo", "paths":["Generated/abi.json"],
         "interfaces":["example.api"]
     }));
     for [path] in [[r"generated\ABI.JSON"], ["Alias/abi.json"], ["Generated"]] {
@@ -259,6 +268,35 @@ fn capacity_counts_automatic_reserved_and_waiting_batches_once() {
     let snapshot = summary(&fixture.root, None).unwrap();
     assert_eq!(snapshot["capacity"]["waiting"], json!(["waiting"]));
     assert_eq!(snapshot, summary(&fixture.root, None).unwrap());
+}
+
+#[test]
+fn candidate_handoff_rebinds_head_and_waits_for_capacity() {
+    let fixture = Fixture::new("running");
+    let (repo, base) = repo(&fixture);
+    fixture.change(|state| state["batches"]["prior"] = json!({
+        "weight":"heavy","phase":"running","product":false, "head":base
+    }));
+    let mut request = claim("m1-90/1.2", &base, &["generated"]);
+    request.batch = Some(scope::Batch { id: "next".into(), product: false });
+    fixture.write(17, "claim", json!({"action":"claim","claim":request,"owner":"worker-a"})).unwrap();
+    assert_eq!(fixture.root.snapshot().unwrap().state["batches"]["next"]["phase"], "queued");
+    scope::git(&repo, &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "candidate"]).unwrap();
+    let head = scope::git(&repo, &["rev-parse", "HEAD"]).unwrap();
+    let handoff = json!({"action":"handoff","task":"m1-90/1.2","owner":"worker-a","candidate":head});
+    fixture.write(18, "handoff", handoff).unwrap();
+    let snapshot = fixture.root.snapshot().unwrap();
+    assert_eq!(snapshot.state["tasks"]["m1-90/1.2"]["phase"], "awaiting_ci");
+    assert_eq!(snapshot.state["batches"]["next"]["head"], head);
+    let dispatch = json!({"action":"intent", "intent":{"repo":"fixture/cm","base":base,"candidate":head,
+        "target":{"kind":"workflow","workflow":"fixture.yml","tested":head,"batch":"next","automatic":true}}});
+    assert!(fixture.write(19, "dispatch", dispatch.clone()).is_err());
+    fixture.change(|state| state["batches"]["prior"]["phase"] = json!("completed"));
+    fixture.write(19, "dispatch", dispatch).unwrap();
+    fixture.write(20, "release", json!({"action":"handoff","task":"m1-90/1.2","owner":"worker-a"})).unwrap();
+    let snapshot = fixture.root.snapshot().unwrap();
+    assert_eq!(snapshot.state["batches"]["next"]["phase"], "auto");
+    assert_eq!(snapshot.ledger.pending(), vec!["dispatch"]);
 }
 
 #[test]
