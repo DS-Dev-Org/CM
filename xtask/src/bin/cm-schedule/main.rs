@@ -1,5 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 
+mod efficiency;
 mod journal;
 mod receipts;
 mod scope;
@@ -51,6 +52,16 @@ enum Action {
     FinishBatch {
         batch: String,
     },
+    ObserveEfficiency {
+        input: efficiency::Input,
+        comparison: String,
+        epoch: u64,
+        authorized_limit: usize,
+    },
+    RollbackEfficiency {
+        expected_limit: usize,
+        authorized_limit: usize,
+    },
     Pause,
     Resume {
         confirmed: bool,
@@ -96,7 +107,7 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<Value> {
     let [flag, path, command, rest @ ..] = args else {
-        return Err("用法 cm-schedule --root <规划根> <summary [起始修订]|check <JSON>|record <JSON>|reconcile [JSON] [--apply]>".into());
+        return Err("用法 cm-schedule --root <规划根> <summary [起始修订 | --efficiency JSON]|check <JSON>|record <JSON>|reconcile [JSON] [--apply]>".into());
     };
     if flag != "--root" {
         return Err("必须指定 --root 规划根".into());
@@ -105,6 +116,9 @@ fn run(args: &[String]) -> Result<Value> {
     match (command.as_str(), rest) {
         ("summary", []) => summary(&root, None),
         ("summary", [since]) => summary(&root, Some(since.parse()?)),
+        ("summary", [flag, input]) if flag == "--efficiency" => {
+            efficiency::report(&request(input)?, &root.snapshot()?)
+        }
         ("check", [input]) => {
             let request: Claim = request(input)?;
             let policy = Policy::load(&root.dependencies)?;
@@ -156,7 +170,7 @@ fn summary(root: &Root, since: Option<u64>) -> Result<Value> {
         "policy_version": policy.version, "limits": policy.limits, "capacity": capacity(&snapshot.state, &policy.limits)?,
         "readiness": readiness, "occupied": occupied, "changes": changes,
         "pending": snapshot.ledger.pending(), "failures": snapshot.ledger.failures,
-        "evidence": snapshot.ledger.references(),
+        "evidence": snapshot.ledger.references(), "development_efficiency": efficiency::Admission::read(&snapshot.state)?,
     }))
 }
 
@@ -242,11 +256,13 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
         && matches!(
             &request.action,
             Action::Claim { .. } | Action::Handoff { .. } | Action::Intent { .. }
+                | Action::ObserveEfficiency { .. } | Action::RollbackEfficiency { .. }
         )
     {
         return Err("暂停或对账期间保留占用，先完成恢复".into());
     }
     let mut affected = Vec::new();
+    let mut efficiency_event = None;
     match &request.action {
         Action::Claim { claim, owner } => {
             let policy = Policy::load(&root.dependencies)?;
@@ -367,6 +383,21 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
             snapshot.ledger.failures.insert(request.id.clone(), code);
         }
         Action::FinishBatch { batch } => finish_batch(&mut snapshot, batch)?,
+        Action::ObserveEfficiency { input, comparison, epoch, authorized_limit } => {
+            let policy = Policy::load(&root.dependencies)?;
+            efficiency_event = efficiency::observe(
+                &mut snapshot, input, comparison, *epoch, *authorized_limit, policy.limits.active_temporary,
+            )?;
+            if efficiency_event.is_none() {
+                return Ok(json!({"revision": snapshot.revision()?, "applied": false}));
+            }
+        }
+        Action::RollbackEfficiency { expected_limit, authorized_limit } => {
+            let policy = Policy::load(&root.dependencies)?;
+            efficiency_event = Some(efficiency::rollback(
+                &mut snapshot, *expected_limit, *authorized_limit, policy.limits.active_temporary,
+            )?);
+        }
         Action::Pause => {
             snapshot.state["mode"] = json!("paused");
             snapshot.state["coordinator"] = Value::Null;
@@ -391,10 +422,17 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
             .operations
             .insert(operation, (identity, revision));
     }
-    let event = json!({"revision": revision, "at": request.at, "session": request.coordinator,
+    let mut event = json!({"revision": revision, "at": request.at, "session": request.coordinator,
         "operation_id": request.id, "tasks": affected, "event": request.action.name(), "mode": snapshot.state["mode"]});
+    if let Some(detail) = &efficiency_event {
+        event["development_efficiency"] = detail.clone();
+    }
     root.commit(&lock, &mut snapshot, event, checkpoint)?;
-    Ok(json!({"revision": revision, "applied": true}))
+    let mut response = json!({"revision": revision, "applied": true});
+    if let Some(detail) = efficiency_event {
+        response["development_efficiency"] = detail;
+    }
+    Ok(response)
 }
 
 impl Action {
@@ -406,6 +444,8 @@ impl Action {
             Self::Receipt { .. } => "receipt",
             Self::Failure { .. } => "failure",
             Self::FinishBatch { .. } => "finish_batch",
+            Self::ObserveEfficiency { .. } => "observe_efficiency",
+            Self::RollbackEfficiency { .. } => "rollback_efficiency",
             Self::Pause => "pause",
             Self::Resume { .. } => "resume",
             Self::ConfirmReconciled { .. } => "confirm_reconciled",

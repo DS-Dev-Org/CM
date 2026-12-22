@@ -245,6 +245,12 @@ impl Policy {
     ) -> Result<Value> {
         let mut errors = self.dependency_errors(tasks, &claim.task, claim.stage);
         let mut conflicts = Vec::new();
+        if !claim.read_only && claim.stage == Stage::Develop
+            && let Some(limit) = crate::efficiency::Admission::read(state)?.limit
+            && object(state, "tasks")?.values().filter(|row| row["phase"] == "claimed").count() >= limit
+        {
+            errors.insert("新增开发并发达到当前效率上限".to_string());
+        }
         if !claim.read_only {
             if work.paths.is_empty() && claim.interfaces.is_empty() {
                 errors.insert("缺少可写路径或接口范围".to_string());
