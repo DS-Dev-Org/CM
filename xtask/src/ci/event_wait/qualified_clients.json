@@ -3,5 +3,5 @@
   "protocol": "2025-06-18",
   "transport": {"wrapper": "codex app-server stdio", "tool_timeout_sec": 1900},
   "deadline_sec": 1835,
-  "platforms": []
+  "platforms": ["linux", "win32"]
 }
