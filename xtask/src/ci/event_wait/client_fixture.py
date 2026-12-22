@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import time
 import urllib.request
 
 from server import Server
+from wait import GitHub, wait_for_event
 
 
 VERSION = "0.177.4"
@@ -246,21 +248,21 @@ def publish(root, final):
     return time.monotonic()
 
 
-def prepare_client(directory, plan, url, tool_limit, approval):
+def prepare_client(directory, plan, url, tool_limit, mode):
     directory.mkdir()
     home = directory / "codex-home"
     home.mkdir()
     trace = directory / "mcp.jsonl"
     args = ["-B", "-u", str(Path(__file__).resolve()), "mcp", str(plan), str(trace)]
-    if approval:
-        args.append("approval")
+    if mode in ("approval", "query"):
+        args.append(mode)
     (home / "config.toml").write_text(f"""
 model = "mock-model"
 model_provider = "fixture"
 web_search = "disabled"
 features.plugins = false
 features.daemon_auto_start = false
-approval_policy = "{'on-request' if approval else 'never'}"
+approval_policy = "{'on-request' if mode == 'approval' else 'never'}"
 sandbox_mode = "read-only"
 [projects.{json.dumps(str(directory))}]
 trust_level = "trusted"
@@ -312,7 +314,7 @@ def run_case(binary, root, name, duration, timeout, mode, observation=None):
 
     try:
         with model_service() as (url, requests, errors):
-            env, trace = prepare_client(work, plan, url, timeout, mode == "approval")
+            env, trace = prepare_client(work, plan, url, timeout, mode)
             with (work/"client.stderr").open("w", encoding="utf-8") as stderr:
                 client = Client(binary, work, env, stderr)
                 try:
@@ -398,6 +400,12 @@ def run_case(binary, root, name, duration, timeout, mode, observation=None):
                             assert "decision" in str(requests[1]["output"])
                         elif mode == "server-limit":
                             assert "transport_limit" in str(requests[1]["output"])
+                        if mode == "query":
+                            received = json.loads(requests[1]["output"][0][-1]["text"])
+                            statuses = [row["status"] for row in read_trace(trace) if row["event"] == "query"]
+                            assert statuses == ["queued", "queued", "in_progress", "completed"]
+                            assert received["mode"] == "query" and received["network_queries"] == 8
+                            result.update(network_queries=received["network_queries"], query_rounds=len(statuses))
                     result["mcp_trace"] = read_trace(trace)
                     result["model_requests_total"] = len(requests)
                     result["status"] = "pass"
@@ -479,6 +487,35 @@ def verify_profile(root):
     (Path(os.environ["CM_WAIT_EVIDENCE"])/"qualifications.json").write_text(json.dumps(report), encoding="utf-8")
 
 
+class QueryFixture(Server):
+    def wait(self, plan):
+        phases = iter(("queued", "queued", "in_progress", "completed"))
+        phase = None
+
+        def open_fixture(request, timeout):
+            nonlocal phase
+            assert request.get_method() == "GET"
+            if "/jobs?" in request.full_url:
+                started = phase != "queued"
+                row = {"jobs": [{"id": TARGET["job"], "run_id": TARGET["run"], "run_attempt": TARGET["attempt"],
+                                 "status": phase, "conclusion": "success" if phase == "completed" else None,
+                                 "runner_id": int(started), "steps": [1] if started else []}]}
+            else:
+                phase = next(phases)
+                if phase == "completed":
+                    snapshot = json.loads(Path(plan["source"]["snapshot"]).read_text(encoding="utf-8"))
+                    assert snapshot[0]["status"] == "completed"
+                self.trace("query", status=phase)
+                row = {"id": TARGET["run"], "run_attempt": TARGET["attempt"], "status": phase,
+                       "repository": {"full_name": TARGET["repo"]}, "head_sha": TARGET["tested"],
+                       "path": TARGET["workflow"], "pull_requests": [{"head": {"sha": TARGET["candidate"]}}]}
+            return BytesIO(json.dumps(row).encode())
+
+        # 保留生产的节奏计算，缩短夹具时钟与真实客户端的交互。
+        return wait_for_event(plan, GitHub(open_fixture, self.cancel), self.cancel,
+                              sleep=lambda seconds: self.cancel.wait(seconds/240))
+
+
 def main():
     binary = Path(os.environ["CM_WAIT_CODEX"]).resolve()
     phase = sys.argv[1]
@@ -491,6 +528,7 @@ def main():
             if os.environ["RUNNER_OS"] == "Linux":
                 run_case(binary, root, "outer-60s-target-90s", 90, 60, "early")
                 run_case(binary, root, "server-2s-target-5s", 5, 85, "server-limit")
+                run_case(binary, root, "query-4-rounds", 2, 85, "query")
             run_case(binary, root, "approval", 1, 85, "approval")
             run_case(binary, root, "user-input", 14, 85, "input")
             run_case(binary, root, "cancel", 14, 85, "cancel")
@@ -509,7 +547,9 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1] == "mcp":
         plan = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
-        server = Server(plan, trace=Path(sys.argv[3]), approval=len(sys.argv) > 4)
+        mode = sys.argv[4] if len(sys.argv) > 4 else None
+        factory = QueryFixture if mode == "query" else Server
+        server = factory(plan, trace=Path(sys.argv[3]), approval=mode == "approval")
         server.trace("process_started")
         server.run()
     elif sys.argv[1] == "download":
