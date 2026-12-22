@@ -512,8 +512,11 @@ class QueryFixture(Server):
             return BytesIO(json.dumps(row).encode())
 
         # 保留生产的节奏计算，缩短夹具时钟与真实客户端的交互。
-        return wait_for_event(plan, GitHub(open_fixture, self.cancel), self.cancel,
-                              sleep=lambda seconds: self.cancel.wait(seconds/240))
+        speed = 240
+        start = time.monotonic()
+        return wait_for_event(dict(plan, deadline_sec=1200), GitHub(open_fixture, self.cancel), self.cancel,
+                              clock=lambda: (time.monotonic()-start) * speed,
+                              sleep=lambda seconds: self.cancel.wait(seconds/speed))
 
 
 def main():
