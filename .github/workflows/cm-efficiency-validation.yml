@@ -35,8 +35,11 @@ jobs:
           git diff --binary -- xtask/src/bin/cm-schedule > "$RUNNER_TEMP/efficiency-evidence/format.patch"
       - name: 执行计量与准入回放
         run: |
+          export CM_EFFICIENCY_EVIDENCE="$RUNNER_TEMP/efficiency-evidence"
+          export CM_EFFICIENCY_PROGRAM="$GITHUB_WORKSPACE/target/release/cm-schedule"
+          cargo build -p xtask --bin cm-schedule --release --locked
           cargo test -p xtask --bin cm-schedule --release --locked -- --nocapture --test-threads=1 \
-            2>&1 | tee "$RUNNER_TEMP/efficiency-evidence/tests.log"
+            2>&1 | tee "$CM_EFFICIENCY_EVIDENCE/tests.log"
       - name: 核对提交格式
         if: always()
         run: test -f "$RUNNER_TEMP/efficiency-evidence/format.patch" && test ! -s "$RUNNER_TEMP/efficiency-evidence/format.patch"

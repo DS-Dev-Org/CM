@@ -28,6 +28,7 @@ struct Failure {
 #[derive(Deserialize, Serialize)]
 struct Reduction {
     previous: usize,
+    previous_cap: Option<usize>,
     current: usize,
     revision: u64,
     evidence: [String; 2],
@@ -65,17 +66,27 @@ pub fn observe(
     if epoch != state.epoch {
         return Err("准入策略代次变化，重新登记观察".into());
     }
-    let pair = input.comparisons.iter().find(|row| row.id == comparison).ok_or("对照未登记")?;
+    let pair = input
+        .comparisons
+        .iter()
+        .find(|row| row.id == comparison)
+        .ok_or("对照未登记")?;
     let metrics = measure(input, snapshot)?;
     let verdict = compare(pair, &metrics)?;
     if verdict.window.end <= state.observed_through {
         return Ok(None);
     }
-    let current = state.limit.map_or(authorized_limit, |limit| authorized_limit.min(limit));
+    let current = state
+        .limit
+        .map_or(authorized_limit, |limit| authorized_limit.min(limit));
     let sequential_failure = verdict.passed == Some(false) && verdict.limit == current;
     let reduced = state.last_failure.take().filter(|prior| {
-        sequential_failure && current > 1 && verdict.window.start >= state.observed_through
-            && prior.scope == verdict.scope && prior.strategy == verdict.strategy && prior.limit == current
+        sequential_failure
+            && current > 1
+            && verdict.window.start >= state.observed_through
+            && prior.scope == verdict.scope
+            && prior.strategy == verdict.strategy
+            && prior.limit == current
             && !prior.members.iter().any(|id| verdict.members.contains(id))
     });
     state.observed_through = verdict.window.end;
@@ -83,8 +94,12 @@ pub fn observe(
         let current = current - 1;
         let entry = Reduction {
             previous: current + 1,
+            previous_cap: state.limit,
             current,
-            revision: snapshot.revision()?.checked_add(1).ok_or("修订号已达上限")?,
+            revision: snapshot
+                .revision()?
+                .checked_add(1)
+                .ok_or("修订号已达上限")?,
             evidence: [prior.id, verdict.id.clone()],
         };
         let detail = json!(entry);
@@ -97,8 +112,10 @@ pub fn observe(
         None
     };
     state.store(snapshot)?;
-    Ok(Some(json!({"comparison": verdict.id, "status": verdict.detail["status"],
-        "limit": state.limit, "epoch": state.epoch, "reduction": change})))
+    Ok(Some(
+        json!({"comparison": verdict.id, "status": verdict.detail["status"],
+        "limit": state.limit, "epoch": state.epoch, "reduction": change}),
+    ))
 }
 
 fn failure(verdict: &Verdict) -> Failure {
@@ -119,16 +136,23 @@ pub fn rollback(
 ) -> Result<Value> {
     let mut state = Admission::read(&snapshot.state)?;
     let reduction = state.last_reduction.take().ok_or("缺少可回退的收缩")?;
-    if state.limit != Some(expected_limit) || reduction.current != expected_limit
-        || authorized_limit == 0 || policy_limit.is_none_or(|limit| authorized_limit > limit)
+    if state.limit != Some(expected_limit)
+        || reduction.current != expected_limit
+        || authorized_limit == 0
+        || policy_limit.is_none_or(|limit| authorized_limit > limit)
     {
         return Err("现行上限或回退授权不符".into());
     }
     let restored = reduction.previous.min(authorized_limit);
-    state.limit = Some(restored);
+    state.limit = reduction.previous_cap.map(|prior| prior.min(restored));
+    if state.limit.is_none() && restored < reduction.previous {
+        state.limit = Some(restored);
+    }
     state.epoch = state.epoch.checked_add(1).ok_or("准入策略代次已达上限")?;
     state.last_failure = None;
     state.store(snapshot)?;
-    Ok(json!({"from": expected_limit, "to": restored, "epoch": state.epoch,
-        "reversed_revision": reduction.revision}))
+    Ok(
+        json!({"from": expected_limit, "to": restored, "epoch": state.epoch,
+        "reversed_revision": reduction.revision}),
+    )
 }

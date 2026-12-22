@@ -157,7 +157,7 @@ enum Reason {
     Handoff,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     source: String,
@@ -170,7 +170,7 @@ struct Request {
     tokens: Tokens,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Tokens {
     input: Option<u64>,
@@ -218,14 +218,22 @@ fn valid_task(task: &str) -> bool {
     task.split_once('/').is_some_and(|(change, number)| {
         safe_id(change)
             && number.contains('.')
-            && number.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            && number
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
     })
 }
 
 impl Tokens {
     fn valid(&self) -> bool {
-        !self.cached.zip(self.input).is_some_and(|(cache, input)| cache > input)
-            && !self.reasoning.zip(self.output).is_some_and(|(reasoning, output)| reasoning > output)
+        !self
+            .cached
+            .zip(self.input)
+            .is_some_and(|(cache, input)| cache > input)
+            && !self
+                .reasoning
+                .zip(self.output)
+                .is_some_and(|(reasoning, output)| reasoning > output)
     }
 
     fn uncached(&self) -> Option<u64> {
@@ -240,99 +248,237 @@ impl Tokens {
     }
 }
 
-fn validate(input: &Input) -> Result<()> {
+fn merge<T: Clone + Eq>(known: &mut Option<T>, observed: &Option<T>) -> bool {
+    match (known.as_ref(), observed) {
+        (Some(prior), Some(next)) => prior == next,
+        (None, Some(next)) => {
+            *known = Some(next.clone());
+            true
+        }
+        _ => true,
+    }
+}
+
+impl Request {
+    fn merge(&mut self, other: &Self) -> bool {
+        self.batch == other.batch
+            && [
+                merge(&mut self.session, &other.session),
+                merge(&mut self.execution, &other.execution),
+                merge(&mut self.task, &other.task),
+                merge(&mut self.run, &other.run),
+                merge(&mut self.tokens.input, &other.tokens.input),
+                merge(&mut self.tokens.cached, &other.tokens.cached),
+                merge(&mut self.tokens.output, &other.tokens.output),
+                merge(&mut self.tokens.reasoning, &other.tokens.reasoning),
+                merge(&mut self.tokens.context, &other.tokens.context),
+            ].into_iter().all(|agrees| agrees)
+    }
+}
+
+fn validate(input: &Input) -> Result<BTreeMap<&str, &Batch>> {
     if input.version != 1 {
         return Err("计量记录版本不受支持".into());
     }
-    let mut batches = BTreeSet::new();
+    let mut batches: BTreeMap<&str, &Batch> = BTreeMap::new();
     for batch in &input.batches {
         let scope = &batch.scope;
         if !safe_id(&batch.id)
-            || !batches.insert(&batch.id)
             || batch.development_limit == 0
             || batch.window.start >= batch.window.end
             || scope.platforms.is_empty()
-            || scope.platforms.iter().any(|p| !matches!(p.os.as_str(), "linux" | "windows" | "macos")
-                || !matches!(p.arch.as_str(), "x64" | "arm64"))
-            || [&batch.strategy, &batch.tool_version, &scope.complexity, &scope.baseline,
-                &scope.acceptance, &scope.model, &scope.reasoning, &scope.speed, &scope.accounting,
-                &scope.rate_card].into_iter().any(|v| !safe_id(v))
+            || scope.platforms.iter().any(|p| {
+                !matches!(p.os.as_str(), "linux" | "windows" | "macos")
+                    || !matches!(p.arch.as_str(), "x64" | "arm64")
+            })
+            || [
+                &batch.strategy,
+                &batch.tool_version,
+                &scope.complexity,
+                &scope.baseline,
+                &scope.acceptance,
+                &scope.model,
+                &scope.reasoning,
+                &scope.speed,
+                &scope.accounting,
+                &scope.rate_card,
+            ]
+            .into_iter()
+            .any(|v| !safe_id(v))
         {
             return Err("批次或可比性字段无效".into());
         }
-        let mut tasks = BTreeSet::new();
-        if batch.units.iter().any(|u| !safe_id(&u.id) || !repo_id(&u.repo) || !sha(&u.candidate) || !sha(&u.tested)
-            || u.tasks.is_empty() || u.tasks.iter().any(|task| !valid_task(task))
-            || u.tasks.iter().any(|task| !tasks.insert(task))
-            || !(batch.window.start..batch.window.end).contains(&u.claimed)
-            || u.acceptance.as_ref().is_some_and(|a| u.abandoned || a.at <= u.claimed || a.at > batch.window.end
-                || [&a.author, &a.reviewer, &a.review_evidence, &a.safety_evidence].into_iter().any(|v| !safe_id(v))))
+        if let Some(prior) = batches.insert(&batch.id, batch)
+            && serde_json::to_vec(prior)? != serde_json::to_vec(batch)?
         {
+            return Err("同批次存在不同汇总，请对账原始记录".into());
+        }
+        let mut tasks = BTreeSet::new();
+        if batch.units.iter().any(|u| {
+            !safe_id(&u.id)
+                || !repo_id(&u.repo)
+                || !sha(&u.candidate)
+                || !sha(&u.tested)
+                || u.tasks.is_empty()
+                || u.tasks.iter().any(|task| !valid_task(task))
+                || u.tasks.iter().any(|task| !tasks.insert(task))
+                || !(batch.window.start..batch.window.end).contains(&u.claimed)
+                || u.acceptance.as_ref().is_some_and(|a| {
+                    u.abandoned
+                        || a.at <= u.claimed
+                        || a.at > batch.window.end
+                        || [
+                            &a.author,
+                            &a.reviewer,
+                            &a.review_evidence,
+                            &a.safety_evidence,
+                        ]
+                        .into_iter()
+                        .any(|v| !safe_id(v))
+                })
+        }) {
             return Err("验收单元身份或时间无效".into());
         }
-        if batch.intervals.iter().flatten().any(|i| i.window.start < batch.window.start
-            || i.window.start >= i.window.end || i.window.end > batch.window.end)
-        {
+        if batch.intervals.iter().flatten().any(|i| {
+            i.window.start < batch.window.start
+                || i.window.start >= i.window.end
+                || i.window.end > batch.window.end
+        }) {
             return Err("耗时区间超出批次".into());
         }
     }
     let mut cards = BTreeSet::new();
-    if input.rates.iter().any(|r| !safe_id(&r.card) || !cards.insert(&r.card)) {
+    if input
+        .rates
+        .iter()
+        .any(|r| !safe_id(&r.card) || !cards.insert(&r.card))
+    {
         return Err("费率身份无效或重复".into());
     }
-    if input.requests.iter().any(|r| !batches.contains(&r.batch) || !safe_id(&r.source)
-        || [&r.request, &r.session, &r.execution].into_iter().flatten().any(|id| !safe_id(id))
-        || r.task.as_ref().is_some_and(|task| !valid_task(task)) || r.run == Some(0))
-    {
+    if input.requests.iter().any(|r| {
+        !batches.contains_key(r.batch.as_str())
+            || !safe_id(&r.source)
+            || [&r.request, &r.session, &r.execution]
+                .into_iter()
+                .flatten()
+                .any(|id| !safe_id(id))
+            || r.task.as_ref().is_some_and(|task| !valid_task(task))
+            || r.run == Some(0)
+    }) {
         return Err("请求的来源或归属无效".into());
     }
     let mut comparisons = BTreeSet::new();
-    if input.comparisons.iter().any(|c| !safe_id(&c.id) || !comparisons.insert(&c.id)
-        || !batches.contains(&c.new) || [&c.old, &c.single].into_iter().flatten().any(|v| !safe_id(v)))
-    {
+    if input.comparisons.iter().any(|c| {
+        !safe_id(&c.id)
+            || !comparisons.insert(&c.id)
+            || !batches.contains_key(c.new.as_str())
+            || [&c.old, &c.single]
+                .into_iter()
+                .flatten()
+                .any(|v| !safe_id(v))
+    }) {
         return Err("对照登记无效或重复".into());
     }
-    Ok(())
+    Ok(batches)
 }
 
-fn job_facts<'a>(snapshot: &'a Snapshot, batch: &Batch) -> Vec<(&'a crate::receipts::Receipt, JobId)> {
+fn job_facts<'a>(
+    snapshot: &'a Snapshot,
+    batch: &Batch,
+) -> Vec<(&'a crate::receipts::Receipt, JobId)> {
     let mut seen = BTreeSet::new();
-    snapshot.ledger.receipts.iter().rev().filter_map(|row| {
-        let Target::Workflow { batch: bound, .. } = &row.observed.target else { return None };
-        let Reference::Job { run, attempt, job, .. } = &row.reference else { return None };
-        let id = JobId { run: *run, attempt: *attempt, job: *job };
-        (bound == &batch.id && seen.insert((&row.observed.repo, *run, *attempt, *job))).then_some((row, id))
-    }).collect()
+    snapshot
+        .ledger
+        .receipts
+        .iter()
+        .rev()
+        .filter_map(|row| {
+            let Target::Workflow { batch: bound, .. } = &row.observed.target else {
+                return None;
+            };
+            let Reference::Job {
+                run, attempt, job, ..
+            } = &row.reference
+            else {
+                return None;
+            };
+            let id = JobId {
+                run: *run,
+                attempt: *attempt,
+                job: *job,
+            };
+            (bound == &batch.id && seen.insert((&row.observed.repo, *run, *attempt, *job)))
+                .then_some((row, id))
+        })
+        .collect()
 }
 
 fn accepted(unit: &Unit, batch: &Batch, jobs: &[(&crate::receipts::Receipt, JobId)]) -> bool {
-    let Some(acceptance) = &unit.acceptance else { return false };
-    if acceptance.author == acceptance.reviewer || acceptance.jobs.len() != batch.scope.platforms.len() {
+    let Some(acceptance) = &unit.acceptance else {
+        return false;
+    };
+    if acceptance.author == acceptance.reviewer
+        || acceptance.jobs.len() != batch.scope.platforms.len()
+    {
         return false;
     }
-    let platforms = jobs.iter().filter_map(|(row, id)| {
-        let Target::Workflow { tested, .. } = &row.observed.target else { return None };
-        let Reference::Job { platform, arch, status: Status::Passed, started: true,
-            run_complete: true, artifacts, .. } = &row.reference else { return None };
-        if !acceptance.jobs.contains(id) || row.observed.repo != unit.repo
-            || row.observed.candidate != unit.candidate || tested != &unit.tested
-            || artifacts.is_empty() || jobs.iter().any(|(later, next)| {
-                let Reference::Job { platform: next_os, arch: next_arch, .. } = &later.reference else { return false };
-                later.operation == row.operation && next.run == id.run && next.attempt > id.attempt
-                    && next_os == platform && next_arch == arch
+    let platforms = jobs
+        .iter()
+        .filter_map(|(row, id)| {
+            let Target::Workflow { tested, .. } = &row.observed.target else {
+                return None;
+            };
+            let Reference::Job {
+                platform,
+                arch,
+                status: Status::Passed,
+                started: true,
+                run_complete: true,
+                artifacts,
+                ..
+            } = &row.reference
+            else {
+                return None;
+            };
+            if !acceptance.jobs.contains(id)
+                || row.observed.repo != unit.repo
+                || row.observed.candidate != unit.candidate
+                || tested != &unit.tested
+                || artifacts.is_empty()
+                || jobs.iter().any(|(later, next)| {
+                    let Reference::Job {
+                        platform: next_os,
+                        arch: next_arch,
+                        ..
+                    } = &later.reference
+                    else {
+                        return false;
+                    };
+                    later.operation == row.operation
+                        && next.run == id.run
+                        && next.attempt > id.attempt
+                        && next_os == platform
+                        && next_arch == arch
+                })
+            {
+                return None;
+            }
+            Some(Platform {
+                os: platform.clone(),
+                arch: arch.clone(),
             })
-        {
-            return None;
-        }
-        Some(Platform { os: platform.clone(), arch: arch.clone() })
-    }).collect::<BTreeSet<_>>();
+        })
+        .collect::<BTreeSet<_>>();
     platforms == batch.scope.platforms
 }
 
 fn intervals(batch: &Batch) -> Option<Vec<Value>> {
     let mut groups = BTreeMap::<Reason, Vec<Window>>::new();
     for interval in batch.intervals.as_ref()? {
-        groups.entry(interval.reason).or_default().push(interval.window);
+        groups
+            .entry(interval.reason)
+            .or_default()
+            .push(interval.window);
     }
     Some(groups.into_iter().map(|(reason, mut windows)| {
         windows.sort_by_key(|w| w.start);
@@ -348,59 +494,73 @@ fn intervals(batch: &Batch) -> Option<Vec<Value>> {
 }
 
 fn measure<'a>(input: &'a Input, snapshot: &Snapshot) -> Result<BTreeMap<&'a str, Metric<'a>>> {
-    validate(input)?;
+    let batches = validate(input)?;
     let mut seen_units = BTreeSet::new();
-    let duplicate_units: BTreeSet<_> = input.batches.iter().flat_map(|b| &b.units)
-        .filter_map(|u| (!seen_units.insert(&u.id)).then_some(&u.id)).collect();
-    let mut identified = BTreeMap::<_, &Request>::new();
+    let duplicate_units: BTreeSet<_> = batches
+        .values()
+        .flat_map(|b| &b.units)
+        .filter_map(|u| (!seen_units.insert(&u.id)).then_some(&u.id))
+        .collect();
+    let mut identified = BTreeMap::<_, Request>::new();
     let mut unresolved = BTreeMap::<_, Vec<Value>>::new();
     let mut conflicts = BTreeSet::new();
     for row in &input.requests {
         let Some(id) = &row.request else {
-            unresolved.entry(&row.batch).or_default().push(json!({"source": key(&row.source), "tokens": row.tokens}));
+            unresolved
+                .entry(&row.batch)
+                .or_default()
+                .push(json!({"source": key(&row.source), "tokens": row.tokens}));
             continue;
         };
-        let identity = (&row.source, id);
-        if let Some(previous) = identified.insert(identity, row) {
-            if previous.batch != row.batch || previous.tokens != row.tokens
-                || previous.session.as_ref().zip(row.session.as_ref()).is_some_and(|(a, b)| a != b)
-                || previous.task.as_ref().zip(row.task.as_ref()).is_some_and(|(a, b)| a != b)
-                || previous.run.zip(row.run).is_some_and(|(a, b)| a != b)
-            {
-                conflicts.extend([&previous.batch, &row.batch]);
-            }
-            if (previous.task.is_some(), previous.execution.is_some(), previous.session.is_some(), previous.run.is_some())
-                > (row.task.is_some(), row.execution.is_some(), row.session.is_some(), row.run.is_some())
-            {
-                identified.insert(identity, previous);
-            }
+        let known = identified.entry((&row.source, id)).or_insert_with(|| row.clone());
+        if !known.merge(row) {
+            conflicts.extend([known.batch.clone(), row.batch.clone()]);
         }
     }
     let mut grouped = BTreeMap::<_, Vec<&Request>>::new();
-    for row in identified.into_values() {
+    for row in identified.values() {
         grouped.entry(&row.batch).or_default().push(row);
     }
     let mut metrics = BTreeMap::new();
-    for batch in &input.batches {
+    for (batch_id, batch) in batches {
         let jobs = job_facts(snapshot, batch);
         let rate = input.rates.iter().find(|r| r.card == batch.scope.rate_card);
-        let rows = grouped.get(&batch.id).map(Vec::as_slice).unwrap_or_default();
-        let unidentified = unresolved.get(&batch.id).map(Vec::as_slice).unwrap_or_default();
+        let rows = grouped
+            .get(&batch.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let unidentified = unresolved
+            .get(&batch.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let bad_counts = conflicts.contains(&batch.id) || rows.iter().any(|r| !r.tokens.valid());
         let sum = |field: fn(&Tokens) -> Option<u64>| {
-            (!bad_counts && (!rows.is_empty() || batch.requests_complete)).then(|| {
-                rows.iter().try_fold(0_u128, |total, r| total.checked_add(u128::from(field(&r.tokens)?)))
-                    .map(|n| n.to_string())
-            }).flatten()
+            (!bad_counts && (!rows.is_empty() || batch.requests_complete))
+                .then(|| {
+                    rows.iter()
+                        .try_fold(0_u128, |total, r| {
+                            total.checked_add(u128::from(field(&r.tokens)?))
+                        })
+                        .map(|n| n.to_string())
+                })
+                .flatten()
         };
-        let estimate = if let Some(rate) = rate.filter(|_| !bad_counts && (!rows.is_empty() || batch.requests_complete)) {
-            rows.iter().try_fold(0_u128, |total, r| total.checked_add(r.tokens.cost(rate)?))
+        let estimate = if let Some(rate) =
+            rate.filter(|_| !bad_counts && (!rows.is_empty() || batch.requests_complete))
+        {
+            rows.iter()
+                .try_fold(0_u128, |total, r| total.checked_add(r.tokens.cost(rate)?))
         } else {
             None
         };
-        let unallocated: Vec<_> = rows.iter().filter(|r| r.task.as_ref().is_none_or(|task| {
-            !batch.units.iter().any(|unit| unit.tasks.contains(task))
-        })).collect();
+        let unallocated: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.task
+                    .as_ref()
+                    .is_none_or(|task| !batch.units.iter().any(|unit| unit.tasks.contains(task)))
+            })
+            .collect();
         let mut durations = Vec::new();
         let mut open = 0;
         let mut unfinished_tasks = BTreeSet::new();
@@ -408,7 +568,11 @@ fn measure<'a>(input: &'a Input, snapshot: &Snapshot) -> Result<BTreeMap<&'a str
         let mut units = Vec::new();
         for unit in &batch.units {
             let won = !duplicate_units.contains(&unit.id) && accepted(unit, batch, &jobs);
-            let delivery = unit.acceptance.as_ref().filter(|_| won).map(|a| a.at - unit.claimed);
+            let delivery = unit
+                .acceptance
+                .as_ref()
+                .filter(|_| won)
+                .map(|a| a.at - unit.claimed);
             durations.extend(delivery);
             if !won && !unit.abandoned {
                 open += 1;
@@ -417,21 +581,29 @@ fn measure<'a>(input: &'a Input, snapshot: &Snapshot) -> Result<BTreeMap<&'a str
             if unit.abandoned {
                 abandoned_tasks.extend(&unit.tasks);
             }
-            units.push(json!({"unit": key(&unit.id), "tasks": unit.tasks.len(), "accepted": won,
-                "abandoned": unit.abandoned, "delivery_seconds": delivery}));
+            units.push(
+                json!({"unit": key(&unit.id), "tasks": unit.tasks.len(), "accepted": won,
+                "abandoned": unit.abandoned, "delivery_seconds": delivery}),
+            );
         }
         durations.sort_unstable();
         let median_twice = (!durations.is_empty()).then(|| {
-            u128::from(durations[(durations.len() - 1) / 2]) + u128::from(durations[durations.len() / 2])
+            u128::from(durations[(durations.len() - 1) / 2])
+                + u128::from(durations[durations.len() / 2])
         });
         let closed = batch.closed && open == 0;
         let cost = estimate.filter(|_| batch.requests_complete && unidentified.is_empty());
         let contribution = |tasks: &BTreeSet<&String>| {
             let mut count = 0;
             let mut amount = rate.filter(|_| !bad_counts).map(|_| 0_u128);
-            for row in rows.iter().filter(|r| r.task.as_ref().is_some_and(|id| tasks.contains(id))) {
+            for row in rows
+                .iter()
+                .filter(|r| r.task.as_ref().is_some_and(|id| tasks.contains(id)))
+            {
                 count += 1;
-                amount = amount.zip(rate.and_then(|r| row.tokens.cost(r))).and_then(|(a, b)| a.checked_add(b));
+                amount = amount
+                    .zip(rate.and_then(|r| row.tokens.cost(r)))
+                    .and_then(|(a, b)| a.checked_add(b));
             }
             json!({"verified_requests": count, "estimated_rate_numerator": amount.map(|n| n.to_string())})
         };
@@ -472,9 +644,17 @@ fn measure<'a>(input: &'a Input, snapshot: &Snapshot) -> Result<BTreeMap<&'a str
             "usage_anomaly": bad_counts, "price_available": rate.is_some(), "requests_complete": batch.requests_complete,
             "intervals": intervals(batch),
         });
-        metrics.insert(batch.id.as_str(), Metric {
-            batch, units: durations.len(), cost, median_twice, usable: closed && open == 0 && !durations.is_empty(), detail,
-        });
+        metrics.insert(
+            batch_id,
+            Metric {
+                batch,
+                units: durations.len(),
+                cost,
+                median_twice,
+                usable: closed && open == 0 && !durations.is_empty(),
+                detail,
+            },
+        );
     }
     Ok(metrics)
 }
@@ -482,12 +662,14 @@ fn measure<'a>(input: &'a Input, snapshot: &Snapshot) -> Result<BTreeMap<&'a str
 fn limit(numerator: u128, denominator: u128, max: u128, scale: u128) -> Option<Value> {
     let threshold = denominator.checked_mul(max)?;
     let actual = numerator.checked_mul(scale)?;
-    (denominator != 0).then(|| json!({
-        "passed": actual <= threshold, "actual_ratio": numerator as f64 / denominator as f64,
-        "limit_ratio": max as f64 / scale as f64,
-        "difference_ratio": numerator as f64 / denominator as f64 - max as f64 / scale as f64,
-        "numerator": numerator.to_string(), "denominator": denominator.to_string(),
-    }))
+    (denominator != 0).then(|| {
+        json!({
+            "passed": actual <= threshold, "actual_ratio": numerator as f64 / denominator as f64,
+            "limit_ratio": max as f64 / scale as f64,
+            "difference_ratio": numerator as f64 / denominator as f64 - max as f64 / scale as f64,
+            "numerator": numerator.to_string(), "denominator": denominator.to_string(),
+        })
+    })
 }
 
 fn compare_cost(new: &Metric<'_>, base: &Metric<'_>, max: u128, scale: u128) -> Option<Value> {
@@ -504,32 +686,51 @@ fn compare(pair: &Comparison, metrics: &BTreeMap<&str, Metric<'_>>) -> Result<Ve
     let single = pair.single.as_deref().and_then(|id| metrics.get(id));
     let old = pair.old.as_deref().and_then(|id| metrics.get(id));
     let scope = &new.batch.scope;
-    let verified = scope.model == "gpt-6.3-astra" && scope.reasoning == "max"
-        && pair.registered_at != 0 && pair.registered_at <= new.batch.window.start
+    let verified = scope.model == "gpt-6.3-astra"
+        && scope.reasoning == "max"
+        && pair.registered_at != 0
+        && pair.registered_at <= new.batch.window.start
         && new.batch.mode == Mode::New
-        && single.is_some_and(|m| m.batch.mode == Mode::Single && m.batch.scope == *scope)
+        && single.is_some_and(|m| m.batch.mode == Mode::Single
+            && m.batch.development_limit == 1 && m.batch.scope == *scope)
         && old.is_some_and(|m| m.batch.mode == Mode::OldParallel && m.batch.scope == *scope);
-    let ready = verified && new.usable && single.is_some_and(|m| m.usable) && old.is_some_and(|m| m.usable);
+    let ready =
+        verified && new.usable && single.is_some_and(|m| m.usable) && old.is_some_and(|m| m.usable);
     let gates = if ready {
         let single = single.ok_or("缺少单代理批次")?;
         let old = old.ok_or("缺少旧并行批次")?;
         [
             compare_cost(new, old, 2, 5),
             compare_cost(new, single, 1, 1),
-            new.median_twice.zip(single.median_twice).and_then(|(n, s)| limit(n, s, 11, 10)),
+            new.median_twice
+                .zip(single.median_twice)
+                .and_then(|(n, s)| limit(n, s, 11, 10)),
         ]
     } else {
         [None, None, None]
     };
     let passed = gates.iter().all(Option::is_some).then(|| {
-        gates.iter().all(|gate| gate.as_ref().is_some_and(|value| value["passed"] == true))
+        gates
+            .iter()
+            .all(|gate| gate.as_ref().is_some_and(|value| value["passed"] == true))
     });
-    let members = [key(&pair.new), pair.old.as_deref().map(key).unwrap_or_default(),
-        pair.single.as_deref().map(key).unwrap_or_default()];
+    let members = [
+        key(&pair.new),
+        pair.old.as_deref().map(key).unwrap_or_default(),
+        pair.single.as_deref().map(key).unwrap_or_default(),
+    ];
     Ok(Verdict {
-        id: key(&pair.id), scope: digest(&serde_json::to_vec(scope)?),
-        strategy: digest(&serde_json::to_vec(&(&new.batch.strategy, &new.batch.tool_version, new.batch.event_wait))?),
-        limit: new.batch.development_limit, window: new.batch.window, members: members.clone(), passed,
+        id: key(&pair.id),
+        scope: digest(&serde_json::to_vec(scope)?),
+        strategy: digest(&serde_json::to_vec(&(
+            &new.batch.strategy,
+            &new.batch.tool_version,
+            new.batch.event_wait,
+        ))?),
+        limit: new.batch.development_limit,
+        window: new.batch.window,
+        members: members.clone(),
+        passed,
         detail: json!({"comparison": key(&pair.id), "batches": members, "work": scope.work,
             "samples": [Some(new.units), old.map(|m| m.units), single.map(|m| m.units)],
             "status": match passed { Some(true) => "passed", Some(false) => "failed", None => "pending" },
@@ -546,22 +747,32 @@ fn compare(pair: &Comparison, metrics: &BTreeMap<&str, Metric<'_>>) -> Result<Ve
 
 pub fn report(input: &Input, snapshot: &Snapshot) -> Result<Value> {
     let metrics = measure(input, snapshot)?;
-    let comparisons = input.comparisons.iter().map(|pair| compare(pair, &metrics).map(|verdict| verdict.detail))
+    let comparisons = input
+        .comparisons
+        .iter()
+        .map(|pair| compare(pair, &metrics).map(|verdict| verdict.detail))
         .collect::<Result<Vec<_>>>()?;
     let mut groups = BTreeMap::<_, (usize, usize, usize)>::new();
     for metric in metrics.values() {
         let batch = metric.batch;
-        let (batches, accepted, ready) = groups.entry((batch.scope.work, batch.mode, batch.event_wait)).or_default();
+        let (batches, accepted, ready) = groups
+            .entry((batch.scope.work, batch.mode, batch.event_wait))
+            .or_default();
         *batches += 1;
         *accepted += metric.units;
         *ready += usize::from(metric.usable);
     }
-    let groups: Vec<_> = groups.into_iter().map(|((work, mode, event_wait), (batches, accepted, ready))| {
-        json!({"work": work, "mode": mode, "event_wait": event_wait, "batches": batches,
+    let groups: Vec<_> = groups
+        .into_iter()
+        .map(|((work, mode, event_wait), (batches, accepted, ready))| {
+            json!({"work": work, "mode": mode, "event_wait": event_wait, "batches": batches,
             "accepted_units": accepted, "closed_with_accepted_units": ready})
-    }).collect();
-    Ok(json!({"version": 1, "origin": input.origin, "schedule_revision": snapshot.revision()?,
+        })
+        .collect();
+    Ok(
+        json!({"version": 1, "origin": input.origin, "schedule_revision": snapshot.revision()?,
         "model_requests_by_meter": 0, "cost_divisor": 1_000_000,
         "cost_basis": "统一费率折算", "batches": metrics.into_values().map(|m| m.detail).collect::<Vec<_>>(),
-        "groups": groups, "comparisons": comparisons}))
+        "groups": groups, "comparisons": comparisons}),
+    )
 }

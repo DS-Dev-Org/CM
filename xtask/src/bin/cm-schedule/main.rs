@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use journal::{Root, Snapshot, digest};
-use receipts::{Intent, Receipt, Reference, Status, Target};
+use receipts::{Intent, Receipt, Reference, Target};
 use scope::{Claim, Policy, Stage, TaskIndex, Worktree, capacity, task_index};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -255,8 +255,11 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
     if !running
         && matches!(
             &request.action,
-            Action::Claim { .. } | Action::Handoff { .. } | Action::Intent { .. }
-                | Action::ObserveEfficiency { .. } | Action::RollbackEfficiency { .. }
+            Action::Claim { .. }
+                | Action::Handoff { .. }
+                | Action::Intent { .. }
+                | Action::ObserveEfficiency { .. }
+                | Action::RollbackEfficiency { .. }
         )
     {
         return Err("暂停或对账期间保留占用，先完成恢复".into());
@@ -383,19 +386,35 @@ fn record(root: &Root, request: Record, checkpoint: impl Fn(&str) -> Result<()>)
             snapshot.ledger.failures.insert(request.id.clone(), code);
         }
         Action::FinishBatch { batch } => finish_batch(&mut snapshot, batch)?,
-        Action::ObserveEfficiency { input, comparison, epoch, authorized_limit } => {
+        Action::ObserveEfficiency {
+            input,
+            comparison,
+            epoch,
+            authorized_limit,
+        } => {
             let policy = Policy::load(&root.dependencies)?;
             efficiency_event = efficiency::observe(
-                &mut snapshot, input, comparison, *epoch, *authorized_limit, policy.limits.active_temporary,
+                &mut snapshot,
+                input,
+                comparison,
+                *epoch,
+                *authorized_limit,
+                policy.limits.active_temporary,
             )?;
             if efficiency_event.is_none() {
                 return Ok(json!({"revision": snapshot.revision()?, "applied": false}));
             }
         }
-        Action::RollbackEfficiency { expected_limit, authorized_limit } => {
+        Action::RollbackEfficiency {
+            expected_limit,
+            authorized_limit,
+        } => {
             let policy = Policy::load(&root.dependencies)?;
             efficiency_event = Some(efficiency::rollback(
-                &mut snapshot, *expected_limit, *authorized_limit, policy.limits.active_temporary,
+                &mut snapshot,
+                *expected_limit,
+                *authorized_limit,
+                policy.limits.active_temporary,
             )?);
         }
         Action::Pause => {
