@@ -20,6 +20,12 @@ pub(in crate::ci::build) fn host(
     // 与 Windows 一样走系统 Git，保留 Cargo.lock 固定的修订和 HTTPS 校验。
     if platform.host.ends_with("-apple-darwin") {
         build.env("CARGO_NET_GIT_FETCH_WITH_CLI", "true");
+    } else if platform.host.ends_with("-linux-gnu") {
+        // M0-04 实验固定到 upstream.toml 中 e238de1 的提交时间。换上游时须重新取值。
+        build.env("SOURCE_DATE_EPOCH", "1796775034");
+    } else if platform.host.ends_with("-windows-msvc") {
+        // 仅给本次 Host 构建的现有 MSVC 链接器追加可复现选项。
+        build.env("_LINK_", "/Brepro");
     }
     build.args([
         "build",
@@ -52,14 +58,27 @@ mod tests {
             "[toolchain]\nchannel='1.99.1'\n",
         )
         .unwrap();
-        for target in ["macos-arm64", "macos-x64", "linux-x64", "windows-x64"] {
-            let platform = Platform::find(target).unwrap();
+        for platform in crate::ci::PLATFORMS {
+            let target = platform.name;
             for cache in [Cache::Sccache, Cache::Mbx] {
                 let cmd = host(repo.path(), repo.path(), platform, cache).unwrap();
-                let cli = cmd.get_envs().any(|(k, v)| {
-                    k == "CARGO_NET_GIT_FETCH_WITH_CLI" && v == Some("true".as_ref())
-                });
-                assert_eq!(cli, target.starts_with("macos-"));
+                let value = |name: &str| {
+                    cmd.get_envs()
+                        .find(|(key, _)| *key == name)
+                        .and_then(|(_, v)| v?.to_str())
+                };
+                assert_eq!(
+                    value("CARGO_NET_GIT_FETCH_WITH_CLI"),
+                    target.starts_with("macos-").then_some("true")
+                );
+                assert_eq!(
+                    value("SOURCE_DATE_EPOCH"),
+                    target.starts_with("linux-").then_some("1796775034")
+                );
+                assert_eq!(
+                    value("_LINK_"),
+                    target.starts_with("windows-").then_some("/Brepro")
+                );
                 assert!(cmd.get_args().any(|arg| arg == "--locked"));
             }
         }
