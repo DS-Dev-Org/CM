@@ -1,4 +1,4 @@
-name: M0-04 工作区夹具对照
+name: M0-04 干净工作区
 on:
   push:
     branches: [validation/m0-04-repro-check-1f1f038]
@@ -7,46 +7,25 @@ permissions:
   contents: read
 
 jobs:
-  comparison:
+  workspace:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        source: [1f1f0380daebc8901b8837dc86149bad4a9f9072, 94be3d56defdeb840c134d4d6fcdbbf9baae3ceb]
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ matrix.source }}
+          ref: 4a7f752b48d27e2e084c57f185c1626bdb8a0a45
           persist-credentials: false
-          path: cm
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: 30f7e23153c50ff1c796ec093d1ad50fbcb25c3d
-          persist-credentials: false
-          path: fixture
-      - name: 两份源码与环境
+      - name: 核对验收来源和工作区
         run: |
-          test "$(git -C cm rev-parse HEAD)" = "${{ matrix.source }}"
-          test "$(git -C fixture rev-parse HEAD)" = 30f7e23153c50ff1c796ec093d1ad50fbcb25c3d
-          sha256sum {cm,fixture}/xtask/src/ci/build/matrix.rs
+          test "$(git rev-parse HEAD)" = 4a7f752b48d27e2e084c57f185c1626bdb8a0a45
+          git rev-parse 'HEAD^{tree}'
+          test -z "$(git status --porcelain)"
+          test ! -e target
+          test ! -e target-xtask
           rustup toolchain install 1.95.0 --profile minimal
-      - name: 保留原夹具的结果和故障位置
-        working-directory: cm
-        run: |
-          if cargo run --locked -p xtask -- ci verify-preparation linux-x64 > "$RUNNER_TEMP/original.log" 2>&1; then
-            cat "$RUNNER_TEMP/original.log"
-            echo "unexpected success of original fixture"
-            exit 1
-          fi
-          tail -20 "$RUNNER_TEMP/original.log"
-          grep -F "ModuleNotFoundError: No module named 'author_deps'" "$RUNNER_TEMP/original.log"
-      - name: 仅替换临时目录里的矩阵夹具
-        working-directory: cm
-        if: ${{ !cancelled() }}
-        run: |
-          file=xtask/src/ci/build/matrix.rs
-          cp "../fixture/$file" "$file"
-          test "$(git diff --name-only)" = "$file"
-          cmp "../fixture/$file" "$file"
-          cargo run --locked -p xtask -- ci verify-preparation linux-x64
+          cargo -V
+          rustc -Vv
+      - name: 测试工作区
+        run: cargo test --workspace --locked
+      - name: 核对上游补丁
+        run: cargo xtask upstream check
