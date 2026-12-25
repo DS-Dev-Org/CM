@@ -1,4 +1,4 @@
-"""在单独作业中移除一个前置条件。只接受固定测试程序在指定断言上的失败。"""
+"""核对缺失前置条件及同名管理副本模拟成功时的实际拒绝位置。"""
 import hashlib
 import json
 import os
@@ -27,6 +27,61 @@ def binaries():
     return found
 
 
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def mock_success(state, env):
+    mods = Path("target/cm-test-mods").resolve()
+    subprocess.run(["cargo", "build", "--locked", "--lib", "--manifest-path",
+                    "tests/mods/example-tool/Cargo.toml", "--target-dir", mods], check=True)
+    library = mods / "debug" / ("example_tool.dll" if os.name == "nt" else "libexample_tool.so")
+    name = "restart_and_rollback"
+
+    def run(exe):
+        return subprocess.run([exe, "--exact", name, "--nocapture"], stdin=subprocess.DEVNULL,
+                              env={**env, "CM_TEST_MODS_TARGET_DIR": str(mods)}, timeout=60,
+                              capture_output=True)
+
+    passed = b"test result: ok. 1 passed; 0 failed; 0 ignored;"
+    control = run(state)
+    if (control.returncode or control.stdout.count(passed) != 1
+            or b"test restart_and_rollback ... ok" not in control.stdout):
+        raise ValueError("missing real restart control")
+
+    # 只让管理副本跳过真实工作。父进程、用例名和回执校验保持原样。
+    src = Path("crates/cm-runtime/tests/state.rs")
+    original = src.read_bytes()
+    anchor = b"fn restart_and_rollback() {"
+    if original.count(anchor) != 1:
+        raise ValueError("ambiguous restart control")
+    stub = b"""
+    if std::env::var_os("CM_FIXTURE_HOME").is_some() {
+        println!("cm-mock-skipped-restart");
+        return;
+    }"""
+    try:
+        src.write_bytes(original.replace(anchor, anchor + stub))
+        changed = digest(src)
+        mock = binaries()["state"]
+        binary = digest(mock)
+        result = run(mock)
+    finally:
+        src.write_bytes(original)
+    err = result.stderr.replace(b"\\", b"/")
+    checks = dict(selected=result.stdout.count(b"running 1 test") == 1
+                  and b"test restart_and_rollback ... FAILED" in result.stdout,
+                  child=err.count(b"cm-mock-skipped-restart") == 1 and err.count(passed) == 1,
+                  parent=result.stdout.count(b"test result: FAILED. 0 passed; 1 failed;") == 1,
+                  site=err.count(b"panicked at crates/cm-runtime/tests/fixture/receipt.rs:") == 1,
+                  missing="restart_and_rollback 缺少有效的断言回执".encode() in err)
+    return dict(test=name, control_exit=control.returncode, source=digest(src), library=digest(library),
+                mutated_source=changed, mutated_binary=binary, exit=result.returncode, checks=checks,
+                stderr_sha256=hashlib.sha256(result.stderr).hexdigest(),
+                matched=result.returncode == 101 and all(checks.values()))
+
+
 def main():
     job = {k: os.environ["GITHUB_" + k.upper()] for k in
            ("repository", "sha", "run_id", "run_attempt", "job")}
@@ -34,14 +89,11 @@ def main():
         raise ValueError("unexpected workflow or machine")
     tests = binaries()
     report = dict(source=SOURCE, workflow=job, os=platform.system(), machine=platform.machine(),
-                  binaries={}, cases=[], complete=False)
-    for name, path in tests.items():
-        with path.open("rb") as stream:
-            report["binaries"][name] = hashlib.file_digest(stream, "sha256").hexdigest()
+                  binaries={name: digest(path) for name, path in tests.items()}, cases=[], complete=False)
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR",
+                                     "HOME", "USERPROFILE") if k in os.environ}
 
     def reject(target, name, missing, site, reason, *, selected=False, **values):
-        env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR",
-                                         "HOME", "USERPROFILE") if k in os.environ}
         args = [tests[target], "--exact", name, "--nocapture"]
         if not selected:
             args.append("--ignored")
@@ -84,10 +136,12 @@ def main():
             reject("cm_runtime", child, "quoted", "src/trust/windows.rs:227", "NotPresent",
                    CM_VERIFIER_TEST_MODE="ok")
         cases = report["cases"]
-        report["complete"] = (len(cases) == (11 if os.name == "nt" else 9)
-                              and all(case["matched"] for case in cases))
-        if not report["complete"]:
+        if len(cases) != (11 if os.name == "nt" else 9) or not all(case["matched"] for case in cases):
             raise ValueError("unexpected prerequisite failure, see conditions.json")
+        report["mock"] = mock_success(tests["state"], env)
+        if not report["mock"]["matched"] or report["mock"]["mutated_binary"] == report["binaries"]["state"]:
+            raise ValueError("mock did not reach the receipt check, see conditions.json")
+        report["complete"] = True
     finally:
         Path("target/conditions.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
