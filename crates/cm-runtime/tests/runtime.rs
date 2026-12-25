@@ -4,6 +4,8 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 mod fixture;
+#[path = "checks/frames.rs"]
+mod frames;
 #[path = "checks/security.rs"]
 mod security;
 
