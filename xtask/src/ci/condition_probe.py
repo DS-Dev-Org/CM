@@ -49,17 +49,21 @@ def main():
                               capture_output=True, timeout=30)
         out = proc.stdout.decode(errors="replace").splitlines()
         err = proc.stderr.decode(errors="replace").replace("\\", "/")
-        # The crash helper can start a nested libtest before printing its own result.
-        ok = (proc.returncode == 101 and out.count("running 1 test") == 1
-              and any(line.startswith(f"test {name} ...") for line in out)
-              and sum("test result: FAILED. 0 passed; 1 failed;" in line for line in out) == 1
-              and err.count("panicked at ") == 1
-              and f"panicked at crates/cm-runtime/{site}:" in err and reason in err)
+        # managed::start launches a copy without --ignored when the profile is absent.
+        nested = target == "crash"
+        counts = dict(starts=out.count("running 1 test"),
+                      failed=sum("test result: FAILED. 0 passed; 1 failed;" in line for line in out),
+                      ignored=sum("test result: ok. 0 passed; 0 failed; 1 ignored;" in line for line in out),
+                      panics=err.count("panicked at "))
+        checks = dict(selected=any(line.startswith(f"test {name} ...") for line in out),
+                      inner=not nested or any(f"test {name} ... ignored" in line for line in out),
+                      site=f"panicked at crates/cm-runtime/{site}:" in err, reason=reason in err)
+        ok = (proc.returncode == 101 and all(checks.values())
+              and counts == dict(starts=1 + int(nested), failed=1, ignored=int(nested), panics=1))
         report["cases"].append(dict(target=target, name=name, missing=missing, exit=proc.returncode,
                                     expected_site=site, expected_reason=reason, matched=ok,
+                                    counts=counts, checks=checks,
                                     stderr_sha256=hashlib.sha256(proc.stderr).hexdigest()))
-        if not ok:
-            raise ValueError(f"unexpected failure for {name} without {missing}")
 
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,7 +83,11 @@ def main():
             reject("cm_runtime", child, "mode", "src/trust/windows.rs:225", "NotPresent")
             reject("cm_runtime", child, "quoted", "src/trust/windows.rs:227", "NotPresent",
                    CM_VERIFIER_TEST_MODE="ok")
-        report["complete"] = True
+        cases = report["cases"]
+        report["complete"] = (len(cases) == (11 if os.name == "nt" else 9)
+                              and all(case["matched"] for case in cases))
+        if not report["complete"]:
+            raise ValueError("unexpected prerequisite failure, see conditions.json")
     finally:
         Path("target/conditions.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
