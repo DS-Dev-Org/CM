@@ -40,4 +40,4 @@ Windows x64 和 ARM64 分别核对 [`trust::windows::tests::verifier_native_job_
 
 Linux 和 macOS 每端核对 6 个父用例、9 个独立忽略的助手和 1 个必跑负例。Windows 每端增加 1 个父用例与 1 个助手。发现缺项、父用例误忽略、助手被独立选中和 JUnit 漏报或跳过必需项都会失败。即使发现和 JUnit 同时漏掉一个父用例，固定清单也能指出该项。
 
-控制端按锁定的源码清单识别旧版本。引入测试回执前的旧源码只免除新增的 `rejects_skipped_or_incomplete_helper` 负例，原父用例和助手仍须逐项匹配。
+控制端从 Git 树重建清单。仅在 `tests/state.rs` 与 `1f1f038` 的 SHA-256 完全一致，且未引入 `fixture/receipt.rs` 和 `runtime_helpers.py` 时，免除新增的 `rejects_skipped_or_incomplete_helper` 负例。原父用例和助手仍须逐项匹配。

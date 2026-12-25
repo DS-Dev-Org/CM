@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 import sys
 import unittest
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import catalog
+import nextest
 import runtime_helpers
 import witness
 
@@ -29,14 +31,6 @@ class RuntimeHelpers(unittest.TestCase):
                                 {**cases, key: "ignored" if status == "selected" else "selected"}):
                     with self.assertRaisesRegex(ValueError, "必需测试状态异常"):
                         runtime_helpers.verify(changed, platform)
-
-    def test_legacy_source_still_requires_lease_parent(self):
-        cases = runtime_helpers.required("linux-x64")
-        del cases["cm-runtime::state", "rejects_skipped_or_incomplete_helper"]
-        runtime_helpers.verify(cases, "linux-x64", receipts=False)
-        del cases["cm-runtime::state", "terminal_lease"]
-        with self.assertRaisesRegex(ValueError, "terminal_lease"):
-            runtime_helpers.verify(cases, "linux-x64", receipts=False)
 
 
 class Records(unittest.TestCase):
@@ -97,6 +91,69 @@ class Records(unittest.TestCase):
             programs=dict(host=self.program),
             compile_counts=dict(host=1),
         )
+
+    def test_worker_checks_source_and_junit_even_if_discovery_agrees(self):
+        platform = self.plan["platform"]
+        units = {}
+        for kind, name in (("lib", "cm_runtime"), ("test", "state"), ("test", "crash")):
+            unit = dict(kind="test", kind_name=kind, target=name, package="cm-runtime")
+            units[f"test-cm-runtime-{kind}-{name}"] = dict(unit=unit, files={})
+        manifest = dict(units=units, execution={})
+        files = units["test-cm-runtime-test-state"]["files"]
+        state = "crates/cm-runtime/tests/state.rs"
+        files[state] = "a" * 64
+        cases = runtime_helpers.required(platform)
+        parent = ("cm-runtime::state", "terminal_lease")
+
+        def check(skip=None):
+            targets = sorted(witness.binary_id(item["unit"]) for item in units.values())
+            selection = sorted([t, n, status] for (t, n), status in cases.items())
+            excluded = [row for row in selection if row[2] == "ignored"]
+            xml = ET.Element("testsuites", uuid="probe", tests=str(len(cases)), time="0",
+                             failures="0", errors="0", skipped=str(len(excluded) + int(skip is not None)))
+            suites = {t: ET.SubElement(xml, "testsuite", name=t) for t in targets}
+            for (target, name), status in cases.items():
+                case = ET.SubElement(suites[target], "testcase", classname=target, name=name, time="0")
+                if status == "ignored" or (target, name) == skip:
+                    ET.SubElement(case, "skipped")
+            raw = ET.tostring(xml)
+            fields = dict(domain="cm/execution/rust/1", scope="worker", platform=platform, profile="ci",
+                          retries=0, fail_fast=False, nextest="1"*64, runner="2"*64, config="3"*64,
+                          arguments=["--cargo-metadata", "target/ci-cargo.json", "--binaries-metadata", "target/ci-binaries.json"],
+                          binaries=dict.fromkeys(targets, "4"*64), mods={}, exclusions=excluded,
+                          selection=nextest.digest(selection))
+            row = dict(nextest.parse(raw, cases, False), scope="worker", platform=platform, starts=1,
+                       list_exit=0, exit=0, retries=0, inputs=fields, config_sha256=fields["config"],
+                       targets=targets, selection=selection, junit=raw.decode(), fingerprint=nextest.digest(fields))
+            proof = dict(nextest.evidence(row), repository=self.worker["repository"], run=str(self.run["id"]),
+                         attempt=str(self.run["run_attempt"]), workflow=self.run["head_sha"])
+            row.update(evidence=proof, evidence_sha256=nextest.digest(proof))
+            report = dict(rust_tests=[row], nextest_inputs=dict(targets=targets),
+                          programs={k: dict(sha256="4"*64) for k in units})
+            witness.rust(self.plan, self.run, report, manifest)
+
+        check()
+        with self.assertRaisesRegex(ValueError, "原始 JUnit"):
+            check(skip=parent)
+        child = ("cm-runtime::state", "terminal_owner")
+        cases[child] = "selected"
+        with self.assertRaisesRegex(ValueError, "terminal_owner"):
+            check()
+        cases[child] = "ignored"
+        del cases["cm-runtime::state", "rejects_skipped_or_incomplete_helper"]
+        with self.assertRaisesRegex(ValueError, "rejects_skipped"):
+            check()
+        files[state] = "fb4988b3cb1877c7d52376e4c7c10d22722e70dab2cd02714f4dcb2ee2f9ab65"
+        check()
+        for mapping, name in ((files, "crates/cm-runtime/tests/fixture/receipt.rs"),
+                              (manifest["execution"], "xtask/src/ci/runtime_helpers.py")):
+            mapping[name] = "b" * 64
+            with self.assertRaisesRegex(ValueError, "rejects_skipped"):
+                check()
+            del mapping[name]
+        del cases[parent]
+        with self.assertRaisesRegex(ValueError, "terminal_lease"):
+            check()
 
     def test_scope_is_independent_from_one_time_approval(self):
         self.assertTrue(self.policy["publish"] and self.policy["read"])
