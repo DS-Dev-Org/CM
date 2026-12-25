@@ -6,6 +6,10 @@
 #[path = "fixture/extensions.rs"]
 mod extensions;
 mod fixture;
+#[path = "fixture/managed.rs"]
+mod managed;
+#[path = "checks/services.rs"]
+mod services;
 use cm_runtime::{
     config::Options,
     plan,
@@ -194,9 +198,36 @@ fn status_module_reports_slot_owners_and_disabled_hints() {
     );
 }
 
+fn status_frame(hub: &Hub) -> String {
+    use cm_runtime::ui::{Buffer, Rect};
+    let area = Rect::new(0, 0, 80, 1);
+    let mut buf = Buffer::empty(area);
+    let left = hub.ui().footer(area, &mut buf, || |_| {});
+    assert_eq!(left.width, 48);
+    buf.content
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+async fn wait_for_status(hub: &Hub, expected: &str) -> String {
+    tokio::time::timeout(fixture::WAIT, async {
+        loop {
+            let frame = status_frame(hub);
+            if frame == expected {
+                return frame;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
 #[test]
 fn status_region_accepts_worker_frames_without_waiting_for_a_key() {
-    use cm_runtime::ui::{Buffer, Rect};
     run(
         "status_region_accepts_worker_frames_without_waiting_for_a_key",
         async {
@@ -224,38 +255,17 @@ fn status_region_accepts_worker_frames_without_waiting_for_a_key() {
                         && e["point"] == "ui.slot.statusbar.right")
             );
             let hub = fixture::load(&p).await.unwrap();
-            let frame = || {
-                let area = Rect::new(0, 0, 80, 1);
-                let mut buf = Buffer::empty(area);
-                let left = hub.ui().footer(area, &mut buf, || |_| {});
-                assert_eq!(left.width, 48);
-                buf.content
-                    .iter()
-                    .map(|c| c.symbol())
-                    .collect::<String>()
-                    .trim()
-                    .to_owned()
-            };
-            async fn wait_for(frame: &impl Fn() -> String, expected: &str) {
-                tokio::time::timeout(fixture::WAIT, async {
-                    while frame() != expected {
-                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                    }
-                })
-                .await
-                .unwrap();
-            }
-            wait_for(&frame, "Meter ready").await;
+            wait_for_status(&hub, "Meter ready").await;
             let ui = hub.ui();
             assert!(!ui.route("ctrl+g", false));
             assert!(!ui.route("ctrl+]", true));
             let start = std::time::Instant::now();
             assert!(ui.route("ctrl+g", true));
             assert!(!ui.route("ctrl+z", true));
-            assert_eq!(frame(), "Meter ready");
+            assert_eq!(status_frame(&hub), "Meter ready");
             assert!(start.elapsed() < std::time::Duration::from_millis(500));
             drop(ui);
-            wait_for(&frame, "Meter key received").await;
+            wait_for_status(&hub, "Meter key received").await;
             hub.finish().await;
         },
     );
