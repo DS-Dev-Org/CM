@@ -1,0 +1,46 @@
+name: M1-15 运行时缺条件对照
+
+on:
+  push:
+    branches: [validation/m1-15-condition-probe]
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 固定运行时源码与断言位置
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=9e46cf910dfd8ef06db1bb02948877f1c44fbd3d
+          git diff --exit-code --stat "$base" "$GITHUB_SHA" -- . \
+            ':(exclude).github/workflows/m1-15-condition-probe.yml' ':(exclude)xtask/src/ci/condition_probe.py'
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+      - name: 核对原测试程序拒绝的具体条件
+        shell: bash
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+        run: |
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -I -B -X utf8 xtask/src/ci/condition_probe.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: conditions-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/conditions.json
+          if-no-files-found: error
+          retention-days: 14
