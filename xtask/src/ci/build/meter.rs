@@ -4,6 +4,10 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 启动、成功和复用分开计数。一个 Cargo 进程可以生成多个程序。
+mod host_command;
+mod host_link;
+pub(super) use host_link::bind_host;
+
 use super::{Result, save_report};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -38,6 +42,7 @@ fn begin(
         json!({"id":index+1,"started_ms":timestamp,"units":keys,"status":"running",
         "driver":driver,"cargo_build_jobs":jobs}),
     );
+    host_command::record(&mut runs[index], keys, cmd);
     for key in keys {
         let n = report["compile_counts"][key].as_u64().unwrap_or_default() + 1;
         report["compile_counts"][key] = json!(n);
@@ -66,9 +71,17 @@ pub(super) fn launch(
     };
     let timing = super::timings::Capture::start(cmd);
     let (child, start, index) = begin(root, report, &keys, cmd)?;
+    let audit = host_link::enabled(report, index);
     let observer = if cfg!(target_os = "linux") && timing.is_some() {
-        super::command(root, "python3")
-            .args(["-I", "-B", "xtask/src/ci/resources.py"])
+        let mut sampler = super::command(root, "python3");
+        let script = if audit {
+            sampler.stderr(Stdio::null());
+            "xtask/src/ci/build/meter/host_link.py"
+        } else {
+            "xtask/src/ci/resources.py"
+        };
+        sampler
+            .args(["-I", "-B", script])
             .arg(child.id().to_string())
             .args(["link", if trace.is_some() { "50" } else { "250" }])
             .stdin(Stdio::piped())
@@ -83,13 +96,17 @@ pub(super) fn launch(
     let duration = start.elapsed();
     run["seconds"] = json!(duration.as_secs_f64());
     run["duration_us"] = json!(duration.as_micros());
-    if let Some(child) = observer {
-        run["link_observation"] = child
-            .wait_with_output()
-            .ok()
+    if observer.is_some() || audit {
+        let sample = observer
+            .and_then(|child| child.wait_with_output().ok())
             .filter(|v| v.status.success())
             .and_then(|v| serde_json::from_slice(&v.stdout).ok())
             .unwrap_or(Value::Null);
+        if audit {
+            host_link::record(run, &sample);
+        } else {
+            run["link_observation"] = sample;
+        }
     }
     if let Some(trace) = trace {
         run["requests"] = crate::ci::metrics::requests(trace.path())?;
@@ -149,11 +166,16 @@ mod tests {
         };
         assert!(launch_host(&mut report, &mut Command::new(root.path().join("absent"))).is_err());
         assert!(report.get("compile_counts").is_none());
+        assert!(report.get("compiler_runs").is_none());
         assert!(launch_host(&mut report, Command::new("rustc").arg("--cm-test-invalid")).is_err());
         let recorded: Value =
             serde_json::from_slice(&std::fs::read(root.path().join(super::super::REPORT)).unwrap())
                 .unwrap();
         assert_eq!(recorded["compile_counts"]["host"], 1);
         assert_eq!(recorded["compiler_runs"][0]["status"], "failed");
+        assert_eq!(
+            recorded["compiler_runs"][0]["host_command"],
+            json!({"status": "unrecognized"})
+        );
     }
 }
