@@ -66,4 +66,37 @@ rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.t
 if [[ -n ${GITHUB_PATH:-} && ${AUDITWHEEL_POLICY:-} == manylinux_2_28 ]]; then
   printf '%s\n' "/opt/python/cp312-cp312/bin" "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
 fi
-exec "$@"
+if [[ ${RUNNER_OS:-} != macOS || ${GITHUB_REF:-} != refs/heads/ci-test ||
+      ${6:-} != setup,compile || ${8:-} != sccache ]]; then
+  exec "$@"
+fi
+"$@"
+# 仅在验证分支按 actions/cache 6682284 的格式计量，归档不上传。
+python3 -I - <<'PY'
+import hashlib, json, os, pathlib, shutil, subprocess, tempfile
+
+plan = json.loads(os.environ["CM_PLAN"])
+cache = plan["cache"]
+assert plan["purpose"] == "manual" and plan["reuse"] == "rebuild" and cache["write"] is False
+assert plan["platform"] in ("macos-arm64", "macos-x64") and plan["worker"]["branch"] == "ci-test"
+workspace = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+deps = cache["deps"]["paths"].splitlines()
+assert deps == ["~/.cargo/registry/index", "~/.cargo/registry/cache", "~/.cargo/git/db", "cm/target-xtask"]
+assert cache["sccache"]["dir"] == "cm/target/ci-sccache"
+tar = shutil.which("gtar") or shutil.which("tar")
+flags = ["--delay-directory-restore"] if pathlib.Path(tar).name == "gtar" else []
+for name, paths in [("sccache", [cache["sccache"]["dir"]]), ("deps", deps)]:
+    sources = [workspace / pathlib.Path(p).expanduser() for p in paths]
+    assert all(p.is_dir() and not p.is_symlink() and any(p.iterdir()) for p in sources)
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
+        manifest = pathlib.Path(temp, "manifest.txt")
+        manifest.write_text("\n".join(os.path.relpath(p, workspace) for p in sources))
+        archive = pathlib.Path(temp, "cache.tzst")
+        subprocess.run([tar, "--posix", "-cf", archive.name, "--exclude", archive.name,
+                        "-P", "-C", workspace, "--files-from", manifest.name, *flags,
+                        "--use-compress-program", "zstdmt"], cwd=temp, check=True)
+        subprocess.run(["zstd", "-qt", archive], check=True)
+        with archive.open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        print("CM-M0-04", plan["platform"], plan["source"]["sha"], name, archive.stat().st_size, digest, flush=True)
+PY
