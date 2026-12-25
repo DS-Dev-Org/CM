@@ -169,13 +169,38 @@ impl Drop for Child {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::trust::{LIMIT, collect_verifier};
+    use std::cell::Cell;
+    use std::io::{Read, Write};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     const CHILD: &str = "trust::windows::tests::controlled_child";
     const QUOTED: &str = "space Unicode 中文 quote\" slash\\\\end\\";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Rejection {
+        Exit(i32),
+        Timeout,
+        OutputLimit,
+    }
+
+    thread_local! {
+        static OBSERVED: Cell<Option<Rejection>> = const { Cell::new(None) };
+    }
+
+    // 收集器在原调用线程上报告本次 Job，既不保存原始输出，也不参与信任判断。
+    pub(in crate::trust) fn observe(status: Option<ExitStatus>, bytes: u64, stderr: &[u8]) {
+        let code = status.map(|s| s.code().unwrap());
+        OBSERVED.set(match (code, stderr) {
+            (Some(code), b"fail") if bytes <= LIMIT => Some(Rejection::Exit(code)),
+            (None, b"sleep") if bytes <= LIMIT => Some(Rejection::Timeout),
+            (Some(0), b"large") if bytes == LIMIT + 1 => Some(Rejection::OutputLimit),
+            _ => None,
+        });
+    }
 
     fn command(mode: &str) -> Command {
         let mut command = Command::new(crate::loader::current_executable().unwrap());
@@ -198,15 +223,25 @@ mod tests {
     #[ignore = "controlled verifier child"]
     fn controlled_child() {
         let mode = std::env::var("CM_VERIFIER_TEST_MODE").unwrap();
+        assert_eq!(std::thread::current().name(), Some(CHILD));
         assert_eq!(std::env::var("CM_VERIFIER_QUOTED").unwrap(), QUOTED);
         assert_eq!(std::env::args().next_back().unwrap(), QUOTED);
         match mode.as_str() {
             "ok" => std::io::stdout().write_all(b"verified bytes").unwrap(),
-            "fail" => std::process::exit(3),
-            "large" => {
-                let _ = std::io::stdout().write_all(&vec![0; super::super::LIMIT as usize + 1]);
+            "fail" | "wrong-exit" => {
+                std::io::stderr().write_all(b"fail").unwrap();
+                std::process::exit(if mode == "fail" { 3 } else { 4 });
             }
-            "sleep" => std::thread::sleep(Duration::from_secs(60)),
+            "large" => {
+                std::io::stderr().write_all(b"large").unwrap();
+                // 读满上限后管道可提前关闭。实际读入量由父进程核对，避免 libtest 再写尾行。
+                let _ = std::io::stdout().write_all(&vec![0; LIMIT as usize + 1]);
+                std::process::exit(0);
+            }
+            "sleep" => {
+                std::io::stderr().write_all(b"sleep").unwrap();
+                std::thread::sleep(Duration::from_secs(60));
+            }
             "descendant" => {
                 let mut descendant = Command::new(std::env::current_exe().unwrap());
                 descendant
@@ -218,8 +253,14 @@ mod tests {
                         "--skip",
                         QUOTED,
                     ])
-                    .env("CM_VERIFIER_TEST_MODE", "sleep");
-                let child = descendant.spawn().unwrap();
+                    .env("CM_VERIFIER_TEST_MODE", "sleep")
+                    .stderr(Stdio::piped());
+                let mut child = descendant.spawn().unwrap();
+                let mut ready = [0; 5];
+                let mut pipe = child.stderr.take().unwrap();
+                pipe.read_exact(&mut ready).unwrap();
+                assert_eq!(&ready, b"sleep");
+                assert!(child.try_wait().unwrap().is_none());
                 writeln!(std::io::stdout(), "\ndescendant={}", child.id()).unwrap();
                 std::process::exit(0);
             }
@@ -229,26 +270,34 @@ mod tests {
 
     #[test]
     fn verifier_native_job_preserves_arguments_and_bounds_process_tree() {
-        let output =
-            super::super::collect_verifier(spawn(&command("ok")).unwrap(), Duration::from_secs(10))
-                .unwrap();
+        let child = spawn(&command("ok")).unwrap();
+        let output = collect_verifier(child, Duration::from_secs(10)).unwrap();
         assert!(output.windows(14).any(|part| part == b"verified bytes"));
-        for mode in ["fail", "sleep", "large"] {
+        let timeout = Duration::from_secs(2);
+        for (mode, expected) in [
+            ("fail", Rejection::Exit(3)),
+            ("wrong-exit", Rejection::Exit(4)),
+            ("sleep", Rejection::Timeout),
+            ("large", Rejection::OutputLimit),
+        ] {
+            OBSERVED.set(None);
             let start = Instant::now();
-            assert!(
-                super::super::collect_verifier(
-                    spawn(&command(mode)).unwrap(),
-                    Duration::from_secs(2)
-                )
-                .is_err()
+            let child = spawn(&command(mode)).unwrap();
+            let error = collect_verifier(child, timeout).unwrap_err();
+            let elapsed = start.elapsed();
+            assert_eq!(error.code, "distribution_provenance");
+            assert_eq!(
+                error.message,
+                "offline signature verification failed or timed out"
             );
-            assert!(start.elapsed() < Duration::from_secs(10));
+            assert_eq!(OBSERVED.take(), Some(expected), "{mode}");
+            assert!(elapsed < Duration::from_secs(10));
+            if expected == Rejection::Timeout {
+                assert!(elapsed >= timeout);
+            }
         }
-        let output = super::super::collect_verifier(
-            spawn(&command("descendant")).unwrap(),
-            Duration::from_secs(10),
-        )
-        .unwrap();
+        let child = spawn(&command("descendant")).unwrap();
+        let output = collect_verifier(child, Duration::from_secs(10)).unwrap();
         let output = String::from_utf8(output).unwrap();
         let id: u32 = output
             .lines()
@@ -271,8 +320,10 @@ mod tests {
         }
         let mut invalid = command("ok");
         invalid.env("SYSTEMROOT", "untrusted");
-        assert!(spawn(&invalid).is_err());
-        assert!(spawn(&Command::new("relative.exe")).is_err());
+        for command in [invalid, Command::new("relative.exe")] {
+            let error = spawn(&command).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
     }
 
     #[test]

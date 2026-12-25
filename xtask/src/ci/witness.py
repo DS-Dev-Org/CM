@@ -5,6 +5,7 @@ import hashlib
 import json
 
 import nextest
+import runtime_helpers
 from review import digest, require, sha256
 
 
@@ -146,6 +147,14 @@ def rust(plan, run, report, manifest):
         == sorted(k for k, v in expected.items() if v == "ignored"),
         "空选集、漏测或忽略依据",
     )
+    # 仅兼容 1f1f038 的旧测试源码。删除或改名两个回执文件不能豁免其他版本。
+    files = manifest["units"]["test-cm-runtime-test-state"]["files"]
+    legacy = (
+        files.get("crates/cm-runtime/tests/state.rs") == "fb4988b3cb1877c7d52376e4c7c10d22722e70dab2cd02714f4dcb2ee2f9ab65"
+        and "crates/cm-runtime/tests/fixture/receipt.rs" not in files
+        and "xtask/src/ci/runtime_helpers.py" not in manifest["execution"]
+    )
+    runtime_helpers.verify(expected, plan["platform"], receipts=not legacy)
     raw = row["junit"].encode()
     actual = nextest.parse(raw, expected, plan["platform"].startswith("windows-"))
     require(

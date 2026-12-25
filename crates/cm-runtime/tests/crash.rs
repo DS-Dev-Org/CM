@@ -8,6 +8,8 @@
 mod fixture;
 #[path = "fixture/managed.rs"]
 mod managed;
+#[path = "fixture/receipt.rs"]
+mod receipt;
 
 use serde_json::json;
 
@@ -55,12 +57,11 @@ fn fault_then_two_restarts() {
     let p = fixture::fixture("fault-test", false);
     let exe = std::env::current_exe().unwrap();
     let child = |test: &str| {
-        managed::child(&exe, &p.home, test)
-            .arg("--ignored")
-            .output()
-            .unwrap()
+        let mut command = managed::child(&exe, &p.home, test);
+        command.arg("--ignored");
+        command
     };
-    let fault = child("run_fault");
+    let fault = child("run_fault").output().unwrap();
     #[cfg(windows)]
     assert_eq!(fault.status.code(), Some(0xc0000005u32 as i32), "{fault:?}");
     #[cfg(unix)]
@@ -68,8 +69,16 @@ fn fault_then_two_restarts() {
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(fault.status.signal(), Some(libc::SIGSEGV), "{fault:?}");
     }
-    let recovered = child("run_recovered");
-    assert!(recovered.status.success(), "{recovered:?}");
+    assert!(
+        String::from_utf8_lossy(&fault.stderr)
+            .lines()
+            .any(|line| line == "trigger-test-fault")
+    );
+    let recovered = receipt::run(
+        &mut child("run_recovered"),
+        "run_recovered",
+        json!({"disabled": true, "hint": true}),
+    );
     assert!(String::from_utf8_lossy(&recovered.stderr).contains("cm mod enable example"));
     let marker = std::fs::read_dir(p.home.join("crash"))
         .unwrap()
@@ -82,8 +91,8 @@ fn fault_then_two_restarts() {
     assert_eq!(info["in_module"], true, "{info}");
     assert_eq!(info["address"], 0);
     assert_ne!(info["instruction"], 0);
-    let enabled = child("run_enabled");
-    assert!(enabled.status.success(), "{enabled:?}");
+    let expected = json!(b"recovered");
+    receipt::run(&mut child("run_enabled"), "run_enabled", expected);
 }
 
 fn scenario(test: &str) {
@@ -108,14 +117,18 @@ fn scenario(test: &str) {
             .await
             .unwrap();
         if test == "run_recovered" {
-            assert!(hub.extensions().bindings.is_empty());
-            assert!(hub.lifecycle_status().contains("cm mod enable example"));
+            let disabled = hub.extensions().bindings.is_empty();
+            let hint = hub.lifecycle_status().contains("cm mod enable example");
+            assert!(disabled);
+            assert!(hint);
             hub.finish().await;
+            receipt::finish(json!({"disabled": disabled, "hint": hint}));
             return;
         }
         let owner = hub.thread();
         let turn = owner.turn();
         let input = if test == "run_fault" {
+            eprintln!("\ntrigger-test-fault");
             "trigger-test-fault"
         } else {
             "recovered"
@@ -125,8 +138,10 @@ fn scenario(test: &str) {
             .unwrap()
             .await
             .unwrap();
+        assert_eq!(test, "run_enabled");
         assert_eq!(result, b"recovered");
         hub.finish().await;
+        receipt::finish(json!(result));
     });
 }
 #[test]
