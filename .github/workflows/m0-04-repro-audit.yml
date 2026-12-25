@@ -1,0 +1,115 @@
+name: M0-04 同提交重编工件核对
+on:
+  push:
+    branches: [validation/m0-04-repro-audit-1f1f038]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 8c58981d423fea21c9f84b1812e323250b93bb4f
+          persist-credentials: false
+      - name: 核对候选与工作区格式
+        run: |
+          test "$(git rev-parse HEAD)" = 8c58981d423fea21c9f84b1812e323250b93bb4f
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+          cargo fmt --all --check
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-x64, runs: '51801366358 51801498108'}
+          - {platform: linux-arm64, runs: '51801500218 51801686378'}
+          - {platform: windows-x64, runs: '51801370997 51801502527'}
+          - {platform: windows-arm64, runs: '51801373259 51801504722'}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      RUNS: ${{ matrix.runs }}
+    steps:
+      - name: 核对构建入口及原始 ZIP 摘要
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/DS-Dev-Org/CM-build-$PLATFORM/actions"
+          for run in $RUNS; do
+            gh api "$repo/runs/$run" > "$run.json"
+            gh api "$repo/runs/$run/artifacts" > "$run-artifacts.json"
+            for label in cm-units cm-test-report; do
+              name="$label-$run-1"
+              item=$(jq -ce --arg name "$name" '[.artifacts[] | select(.name == $name and .expired == false)] | select(length == 1) | .[0]' "$run-artifacts.json")
+              id=$(jq -er .id <<< "$item")
+              digest=$(jq -er '.digest | ltrimstr("sha256:")' <<< "$item")
+              echo "$name $id $digest"
+              gh api "$repo/artifacts/$id/zip" > "$name.zip"
+              echo "$digest  $name.zip" | sha256sum -c -
+            done
+          done
+      - name: 核对编译报告与程序原始字节
+        run: |
+          python3 -I -B - <<'PY'
+          import hashlib, json, os, re, struct, uuid, zipfile
+          from pathlib import Path
+
+          platform = os.environ["PLATFORM"]
+          def inspect(run):
+              job = json.loads(Path(run + ".json").read_bytes())
+              assert job["id"] == int(run) and job["run_attempt"] == 1 and job["head_branch"] == "ci-test"
+              assert job["conclusion"] == "success"
+              with zipfile.ZipFile(f"cm-test-report-{run}-1.zip") as z:
+                  report = json.loads(z.read("cache-report.json"))
+              assert report["worker"]["sha"] == job["head_sha"] and report["platform"] == platform
+              assert report["source"]["sha"] == "8c58981d423fea21c9f84b1812e323250b93bb4f"
+              assert report["run_id"] == int(run) and report["attempt"] == 1
+              assert report["reuse"] == "rebuild" and report["cache_write"] is False
+              host = report["programs"]["host"]
+              assert host["action"] == "compiled" and report["compile_counts"]["host"] == 1
+              assert report["suites"]["cli"]["inputs"]["binaries"]["host"] == host["sha256"]
+              with zipfile.ZipFile(f"cm-units-{run}-1.zip") as z:
+                  data = z.read("host.bin")
+              digest = hashlib.sha256(data).hexdigest()
+              print("HOST", run, len(data), digest, host["fingerprint"])
+              assert len(data) == host["size"] and digest == host["sha256"]
+              if platform.startswith("linux-"):
+                  assert data[:4] == b"\x7fELF"
+                  print("ELF", run, re.findall(rb"built on: [^\0\n]{1,60} UTC", data))
+              else:
+                  # 只读取 PE32+ 头和调试目录，不运行程序。
+                  def u32(offset):
+                      return struct.unpack_from("<I", data, offset)[0]
+                  pe = u32(60)
+                  assert data[pe:pe+4] == b"PE\0\0" and data[pe+24:pe+26] == b"\x0b\x02"
+                  count = struct.unpack_from("<H", data, pe+6)[0]
+                  sections = pe + 24 + struct.unpack_from("<H", data, pe+20)[0]
+                  rva, size = struct.unpack_from("<II", data, pe+24+112+8*6)
+                  for offset in range(sections, sections+count*40, 40):
+                      segment, addr, raw_size, raw = struct.unpack_from("<IIII", data, offset+8)
+                      if addr <= rva and rva+size <= addr+min(segment, raw_size):
+                          start = raw+rva-addr
+                          break
+                  else:
+                      raise ValueError("missing PE debug directory")
+                  entries = []
+                  for off in range(start, start+size, 28):
+                      typ, ptr = u32(off+12), u32(off+24)
+                      entries.append((typ, u32(off+4)))
+                      if typ == 2 and data[ptr:ptr+4] == b"RSDS":
+                          print("PDB", run, uuid.UUID(bytes_le=data[ptr+4:ptr+20]))
+                  print("PE", run, "COFF", u32(pe+8), "debug", entries)
+              return job["head_sha"], host["fingerprint"], data
+
+          first, second = os.environ["RUNS"].split()
+          assert first != second
+          a, b = inspect(first), inspect(second)
+          print("MATCH worker fingerprint bytes", *[x == y for x,y in zip(a,b)])
+          assert a == b
+          PY
