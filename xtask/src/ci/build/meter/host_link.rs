@@ -106,10 +106,11 @@ pub(super) fn record(run: &mut Value, sample: &Value) {
     if let Some(link) = evidence(&sample["cm"]).filter(|_| valid) {
         run["host_link"] = link;
     } else {
-        let reason = match sample["reason"].as_str() {
-            Some(s @ ("missing" | "ambiguous" | "tool" | "output" | "arguments")) => s,
-            _ => "unavailable",
-        };
+        let reasons = ["missing", "ambiguous", "tool", "output", "arguments"];
+        let reason = sample["reason"]
+            .as_str()
+            .filter(|s| reasons.contains(s))
+            .unwrap_or("unavailable");
         run["host_link"] = json!({"status":"unverified","reason":reason});
     }
 }

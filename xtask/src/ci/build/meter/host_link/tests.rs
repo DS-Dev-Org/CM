@@ -72,6 +72,16 @@ fn links_only_matching_program_bytes_and_drops_untrusted_fields() {
     assert_eq!(result(&Value::Null, &sha), "unverified");
 }
 
+#[test]
+fn reports_only_known_failure_reasons() {
+    let mut run = json!({});
+    record(&mut run, &json!({"reason":"arguments"}));
+    assert_eq!(run["host_link"]["reason"], "arguments");
+    record(&mut run, &json!({"reason":"private"}));
+    assert_eq!(run["host_link"]["reason"], "unavailable");
+    assert!(!run.to_string().contains("private"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_host_link_sampler_fixtures() {
