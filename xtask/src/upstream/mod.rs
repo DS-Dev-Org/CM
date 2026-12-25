@@ -130,6 +130,33 @@ fn fetch_pin(repo: &Path, pin: &Pin) -> Result<()> {
     Ok(())
 }
 
+/// 集成分支的 HEAD 会随补丁重放变化，构建时间只取已锁定的上游提交。
+pub(crate) fn pinned_epoch(root: &Path) -> Result<Option<u64>> {
+    let repo = root.join("target/upstream/codex");
+    // 只有独立 Cargo 夹具同时缺少集成清单、上游锁定文件和上游检出。
+    if !root.join("upstream.toml").try_exists()?
+        && !root.join("integration/codex/series").try_exists()?
+        && !repo.join(".git").try_exists()?
+    {
+        return Ok(None);
+    }
+    let pin = Pin::load(root)?;
+    let timestamp = git(
+        &repo,
+        [
+            "--git-dir=.git",
+            "--no-replace-objects",
+            "show",
+            "--no-patch",
+            "--no-show-signature",
+            "--format=%ct",
+            &pin.commit,
+            "--",
+        ],
+    )?;
+    Ok(Some(std::str::from_utf8(&timestamp)?.trim().parse()?))
+}
+
 fn require_clean_checkout(repo: &Path) -> Result<()> {
     if !repo.join(".git").is_dir() {
         return Err(format!("{} 需要独立的 Git 检出", repo.display()).into());
