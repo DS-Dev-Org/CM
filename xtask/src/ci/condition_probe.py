@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import tempfile
 
@@ -32,7 +33,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def mock_success(state, env):
+def mock_success(state, env, report):
     mods = Path("target/cm-test-mods").resolve()
     subprocess.run(["cargo", "build", "--locked", "--lib", "--manifest-path",
                     "tests/mods/example-tool/Cargo.toml", "--target-dir", mods], check=True)
@@ -46,8 +47,14 @@ def mock_success(state, env):
 
     passed = b"test result: ok. 1 passed; 0 failed; 0 ignored;"
     control = run(state)
-    if (control.returncode or control.stdout.count(passed) != 1
-            or b"test restart_and_rollback ... ok" not in control.stdout):
+    real = report["control"] = dict(
+        exit=control.returncode, passed=control.stdout.count(passed),
+        selected=b"test restart_and_rollback ... ok" in control.stdout,
+        stderr_sha256=hashlib.sha256(control.stderr).hexdigest(),
+        sites=re.findall(r"crates/cm-runtime/([a-z_/]+\.rs:\d+)",
+                         control.stderr.decode(errors="replace").replace("\\", "/"))[:6],
+    )
+    if real["exit"] or real["passed"] != 1 or not real["selected"]:
         raise ValueError("missing real restart control")
 
     # 只让管理副本跳过真实工作。父进程、用例名和回执校验保持原样。
@@ -138,7 +145,12 @@ def main():
         cases = report["cases"]
         if len(cases) != (11 if os.name == "nt" else 9) or not all(case["matched"] for case in cases):
             raise ValueError("unexpected prerequisite failure, see conditions.json")
-        report["mock"] = mock_success(tests["state"], env)
+        # 与 xtask 的 windows_temp 一样，把管理副本和嵌套临时 home 放在运行器临时根下。
+        if os.name == "nt":
+            with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as scratch:
+                report["mock"] = mock_success(tests["state"], dict(env, TEMP=scratch, TMP=scratch), report)
+        else:
+            report["mock"] = mock_success(tests["state"], env, report)
         if not report["mock"]["matched"] or report["mock"]["mutated_binary"] == report["binaries"]["state"]:
             raise ValueError("mock did not reach the receipt check, see conditions.json")
         report["complete"] = True
