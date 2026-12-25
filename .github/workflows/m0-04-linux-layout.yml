@@ -1,0 +1,130 @@
+name: M0-04 Linux x64 工件差异核对
+on:
+  push:
+    branches: [validation/m0-04-linux-layout-1f1f038]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: 下载并按原始记录核对两份工件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=repos/DS-Dev-Org/CM-build-linux-x64/actions/artifacts
+          gh api "$repo/17456382216/zip" > package.zip
+          gh api "$repo/17845307233/zip" > units.zip
+          sha256sum -c <<'EOF'
+          d2d42ad903f359e2d55bf2bbdaacb79727b047af219b00e4da48811e22c778f6  package.zip
+          c8125b14ca2d4be03c646d9c929cc470b0702a129ec43671ca7f962f818c727e  units.zip
+          EOF
+      - name: 核对只读数据、动态重定位项和代码中的引用
+        env:
+          LC_ALL: C
+        run: |
+          objdump --version | head -1
+          python3 -I -B - <<'PY'
+          import hashlib, io, struct, subprocess, tarfile, zipfile
+          from pathlib import Path
+
+          def check(data, expected):
+              actual = hashlib.sha256(data).hexdigest()
+              assert actual == expected, actual
+              print(len(data), actual)
+              return data
+
+          with zipfile.ZipFile("package.zip") as z:
+              [member] = [m for m in z.namelist() if m.endswith(".tar.gz")]
+              tar = check(z.read(member), "0c248fd688bd0baa8770b44913ba040aa97e1ede8c519e4e919c61e35271496b")
+              with tarfile.open(fileobj=io.BytesIO(tar), mode="r:gz") as f:
+                  item = f.getmember("./cm")
+                  assert item.isfile() and item.size == 319732544
+                  old = check(f.extractfile(item).read(), "2022d0a4c427d6fa9efa997433d3111a467f05aeccdbb8856f2c9f234932c973")
+          with zipfile.ZipFile("units.zip") as z:
+              new = check(z.read("host.bin"), "263194aa177995729227bc935f60412bafc444a81db0ddfb617f8d68a5fef05c")
+          assert len(old) == len(new) and old != new
+          Path("original").write_bytes(old)
+          Path("rebuilt").write_bytes(new)
+
+          def sections(name):
+              table = subprocess.check_output(["objdump", "-h", name], text=True)
+              return {f[1]: tuple(int(f[i], 16) for i in (2, 3, 5))
+                      for line in table.splitlines() if (f := line.split()) and f[0].isdigit()}
+
+          sec = sections("original")
+          assert sec == sections("rebuilt")
+          def address(offset):
+              size, vma, start = sec[".rodata"]
+              assert start <= offset < start + size
+              return vma + offset - start
+
+          p, q, width = 28218720, 28316672, 40
+          print("time fields", old[p:p+width], new[q:q+width])
+          assert old[p:p+width].rstrip(b"\0") == b"built on: Sun Dec 20 14:26:29 2026 UTC"
+          assert new[q:q+width].rstrip(b"\0") == b"built on: Fri Dec 25 11:24:36 2026 UTC"
+          check(old[p+width:q+width], "3972558841bd76cd36935526ab1c32dc4dfa6f1e7fe1eb016ecc008f367057de")
+          assert old[p+width:q+width] == new[p:q]
+          lo, hi = address(p), address(q + width - 1) + 1
+          def moved(value):
+              if lo <= value < lo + width:
+                  return value + q - p
+              if lo + width <= value < hi:
+                  return value - width
+              return value
+
+          changed = {int(line.split()[0]) - 1 for line in subprocess.run(
+              ["cmp", "-l", "original", "rebuilt"], stdout=subprocess.PIPE).stdout.splitlines()}
+          assert len(changed) == 95707
+          def count(start, end):
+              return sum(start <= offset < end for offset in changed)
+          def account(start, end):
+              changed.difference_update(range(start, end))
+
+          size, _, off = sec[".note.gnu.build-id"]
+          assert count(off, off + size) == 20
+          account(off, off + size)
+          assert count(p, q + width) == 89287
+          account(p, q + width)
+          for name in (".rela.dyn", ".text"):
+              size, _, off = sec[name]
+              print(name, count(off, off + size), "differing bytes")
+
+          size, _, off = sec[".rela.dyn"]
+          relocations = 0
+          for at in range(off, off + size, 24):
+              r1, t1, a1 = struct.unpack_from("<QQq", old, at)
+              r2, t2, a2 = struct.unpack_from("<QQq", new, at)
+              if (r1,t1) == (r2,t2) and t1 == 8 and a1 != a2 and moved(a1) == a2:
+                  relocations += 1
+                  account(at + 16, at + 24)
+          print("moved R_X86_64_RELATIVE addends", relocations, "unexplained bytes", count(off, off+size))
+
+          size, base, off = sec[".text"]
+          references = 0
+          with subprocess.Popen(["objdump", "-dw", "-j", ".text", "original"], stdout=subprocess.PIPE) as dump:
+              for line in dump.stdout:
+                  if b"(%rip)" not in line or b"#" not in line:
+                      continue
+                  target = int(line.split(b"#", 1)[1].split()[0], 16)
+                  if not lo <= target < hi:
+                      continue
+                  fields = line.split(b"\t")
+                  pc = int(fields[0].strip().rstrip(b":"), 16)
+                  code = bytes.fromhex(fields[1].decode())
+                  at = pc - base + off
+                  assert old[at:at+len(code)] == code
+                  disp = struct.pack("<i", target - pc - len(code))
+                  replacement = struct.pack("<i", moved(target) - pc - len(code))
+                  if code.count(disp) == 1 and code.replace(disp, replacement) == new[at:at+len(code)]:
+                      references += 1
+                      account(at, at + len(code))
+              assert dump.wait() == 0
+          print("moved RIP-relative operands", references, "unexplained bytes", count(off, off+size))
+          print("remaining byte count", len(changed), "first offsets", sorted(changed)[:20])
+          assert not changed
+          PY
