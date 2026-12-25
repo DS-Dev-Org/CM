@@ -1,31 +1,106 @@
-name: M0-04 干净工作区
+name: M0-04 六端正式交付与独立重编
 on:
   push:
     branches: [validation/m0-04-repro-check-1f1f038]
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
-  workspace:
+  compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-x64, ship: '51837523395', build: '51836686260'}
+          - {target: linux-arm64, ship: '51837530025', build: '51836688558'}
+          - {target: windows-x64, ship: '51837536745', build: '51836690698'}
+          - {target: windows-arm64, ship: '51837543749', build: '51836693681'}
+          - {target: macos-arm64, ship: '51848048176', build: '51836696607'}
+          - {target: macos-x64, ship: '51837558562', build: '51836699688'}
+    env:
+      SOURCE: b715b3670732923d9e790295a33f3116dd963f92
+      TARGET: ${{ matrix.target }}
+      SHIP: ${{ matrix.ship }}
+      BUILD: ${{ matrix.build }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: 4a7f752b48d27e2e084c57f185c1626bdb8a0a45
-          persist-credentials: false
-      - name: 核对验收来源和工作区
+      - name: 读取原始工件并核对 ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(git rev-parse HEAD)" = 4a7f752b48d27e2e084c57f185c1626bdb8a0a45
-          git rev-parse 'HEAD^{tree}'
-          test -z "$(git status --porcelain)"
-          test ! -e target
-          test ! -e target-xtask
-          rustup toolchain install 1.95.0 --profile minimal
-          cargo -V
-          rustc -Vv
-      - name: 测试工作区
-        run: cargo test --workspace --locked
-      - name: 核对上游补丁
-        run: cargo xtask upstream check
+          repo="repos/DS-Dev-Org/CM-build-$TARGET/actions"
+          fetch() {
+            local url=$1 dest=$2
+            for wait in 1 4 15; do
+              if gh api "$repo/$url" > "$dest"; then return 0; fi
+              sleep "$wait"
+            done
+            return 1
+          }
+          for run in "$SHIP" "$BUILD"; do
+            fetch "runs/$run" "$run.json"
+            fetch "runs/$run/artifacts" "files-$run.json"
+          done
+          for item in "cm-$TARGET" cache-report "cm-units-$BUILD-1" "cm-test-report-$BUILD-1"; do
+            run="$SHIP"
+            if [[ "$item" == *"-$BUILD-1" ]]; then run="$BUILD"; fi
+            meta=$(jq -ce --arg key "$item" '[.artifacts[]|select(.name == $key and .expired == false)]|select(length==1)|.[0]' "files-$run.json")
+            id=$(jq -er .id <<< "$meta")
+            digest=$(jq -er '.digest | ltrimstr("sha256:")' <<< "$meta")
+            echo "$item $id $digest"
+            fetch "artifacts/$id/zip" "$item.zip"
+            echo "$digest  $item.zip" | sha256sum -c -
+          done
+      - name: 逐字节比较正式包内程序和原始重编程序
+        run: |
+          python3 -I -B - <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          from io import BytesIO
+          import json, os, tarfile, zipfile
+
+          source, target, ship, build = (os.environ[k] for k in ("SOURCE", "TARGET", "SHIP", "BUILD"))
+          def member(archive, name):
+              with zipfile.ZipFile(archive + ".zip") as z:
+                  assert z.namelist().count(name) == 1
+                  return z.read(name)
+
+          def check(run, branch, report):
+              job = json.loads(Path(run + ".json").read_bytes())
+              assert job["id"] == report["run_id"] == int(run)
+              assert job["run_attempt"] == report["attempt"] == 1 and job["conclusion"] == "success"
+              assert job["head_branch"] == report["worker"]["branch"] == branch
+              assert job["head_sha"] == report["worker"]["sha"]
+              assert report["platform"] == target and report["sha"] == source
+              assert report["dispatch"]["sha"] == source and report["cache_write"] is False
+              assert report["pipeline"] == "sccache"
+              print("ORIGIN", branch, run, source, report["dispatch"]["run_id"], report["dispatch"]["attempt"])
+
+          delivery = json.loads(member("cache-report", "cache-report.json"))
+          rebuilt = json.loads(member(f"cm-test-report-{build}-1", "cache-report.json"))
+          check(ship, "main", delivery)
+          check(build, "ci-test", rebuilt)
+          assert delivery["trigger"] == "push" and delivery["dispatch"]["run_id"] == 51836501598
+          assert delivery["steps"]["package"]["status"] == "passed"
+          assert rebuilt["source"]["sha"] == source and rebuilt["reuse"] == "rebuild"
+          assert rebuilt["compile_counts"]["host"] == 1 and rebuilt["programs"]["host"]["action"] == "compiled"
+          cli = rebuilt["suites"]["cli"]
+          assert cli["status"] == "passed" and cli["action"] == "executed" and cli["starts"] == 1
+
+          archive = member("cm-" + target, "cm-" + target + ".tar.gz")
+          assert sha256(archive).hexdigest() == delivery["package_sha256"]
+          name = "./cm.exe" if target.startswith("windows-") else "./cm"
+          with tarfile.open(fileobj=BytesIO(archive), mode="r:gz") as tar:
+              [entry] = [m for m in tar if m.name == name]
+              assert entry.isfile()
+              original = tar.extractfile(entry).read()
+          candidate = member(f"cm-units-{build}-1", "host.bin")
+          a, b = sha256(original).hexdigest(), sha256(candidate).hexdigest()
+          print("COMPARE", target, name, len(original), a, len(candidate), b, original == candidate)
+          assert a == delivery["host_sha256"]
+          assert b == rebuilt["programs"]["host"]["sha256"] == cli["inputs"]["binaries"]["host"]
+          assert original == candidate and a == b
+          PY
