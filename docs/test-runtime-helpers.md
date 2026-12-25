@@ -32,4 +32,12 @@ Windows x64 和 ARM64 分别核对 [`trust::windows::tests::verifier_native_job_
 
 进程树场景中，直接子进程从独立管道收到孙进程的 `sleep` 标记，确认它仍存活后才回传进程号并退出。父用例在 Job 回收后核对孙进程已经消失或在等待期内退出。试图覆盖 `SYSTEMROOT` 或使用相对程序路径的请求须在启动前返回 `InvalidInput`。
 
-父用例缺失、跳过、失败或取消时，不能按助手的发现记录补算通过。状态与崩溃涉及进程和原生库，须按各端记录核对。本文不调整测试选择。
+## 必需项核对
+
+[两端快检](../.github/workflows/cm-quick.yml)在 Linux x64 的 workspace 和 Windows x64 的 runtime 运行后，用[固定清单](../xtask/src/ci/runtime_helpers.py)核对选择与原始 JUnit。[受信控制端](../xtask/src/ci/witness.py)对构建库完整实跑的 Rust 报告逐端核对同一清单。作者搬迁、单独 SDK 或示例等子集沿用各自的范围。继承的结果须另核原始执行和指纹。
+
+除上述四个父用例外，[状态单元测试](../crates/cm-runtime/src/state/tests.rs)还有两对父子。`helper_exec_does_not_inherit_the_state_lease` 等待 `state_unrelated_child` 就绪，在子进程仍存活时重取独占租约。`state_live_process_lease_is_released_by_sigkill` 等待 `state_lease_child` 持锁，核对互斥与共享行为，终止子进程后重新取得独占租约。
+
+Linux 和 macOS 每端核对 6 个父用例、9 个独立忽略的助手和 1 个必跑负例。Windows 每端增加 1 个父用例与 1 个助手。发现缺项、父用例误忽略、助手被独立选中和 JUnit 漏报或跳过必需项都会失败。即使发现和 JUnit 同时漏掉一个父用例，固定清单也能指出该项。
+
+控制端按锁定的源码清单识别旧版本。引入测试回执前的旧源码只免除新增的 `rejects_skipped_or_incomplete_helper` 负例，原父用例和助手仍须逐项匹配。

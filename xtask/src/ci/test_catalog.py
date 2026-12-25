@@ -9,7 +9,34 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import catalog
+import runtime_helpers
 import witness
+
+
+class RuntimeHelpers(unittest.TestCase):
+    def test_required_selection_is_independent_of_discovery(self):
+        for platform in ("linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64", "windows-arm64"):
+            cases = runtime_helpers.required(platform)
+            windows = platform.startswith("windows-")
+            self.assertEqual(list(cases.values()).count("selected"), 8 if windows else 7)
+            self.assertEqual(list(cases.values()).count("ignored"), 10 if windows else 9)
+            self.assertEqual(("cm-runtime", "trust::windows::tests::controlled_child") in cases, windows)
+            runtime_helpers.verify(cases, platform)
+            for key, status in cases.items():
+                missing = cases.copy()
+                del missing[key]
+                for changed in (missing, {**cases, key: "filtered"},
+                                {**cases, key: "ignored" if status == "selected" else "selected"}):
+                    with self.assertRaisesRegex(ValueError, "必需测试状态异常"):
+                        runtime_helpers.verify(changed, platform)
+
+    def test_legacy_source_still_requires_lease_parent(self):
+        cases = runtime_helpers.required("linux-x64")
+        del cases["cm-runtime::state", "rejects_skipped_or_incomplete_helper"]
+        runtime_helpers.verify(cases, "linux-x64", receipts=False)
+        del cases["cm-runtime::state", "terminal_lease"]
+        with self.assertRaisesRegex(ValueError, "terminal_lease"):
+            runtime_helpers.verify(cases, "linux-x64", receipts=False)
 
 
 class Records(unittest.TestCase):
