@@ -142,7 +142,7 @@ jobs:
       - name: 按范围验收 Rust 测试、文档和示例包
         run: cargo xtask ci rust-tests windows-x64
       - name: 核对运行时父用例与助手
-        run: python -I -B xtask/src/ci/runtime_helpers.py windows-x64
+        run: python -I -B -X utf8 xtask/src/ci/runtime_helpers.py windows-x64
       - name: 保留 JUnit 和各命令退出状态
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
