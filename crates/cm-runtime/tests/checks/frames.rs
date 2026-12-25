@@ -116,11 +116,7 @@ impl Header<'_> {
 
     fn receive<'a>(mut self, input: &mut &'a [u8]) -> Option<&'a [u8]> {
         // 外层记录隔开各次注入。内层只接受本端按有效绑定重建的完整头。
-        let bytes = *input;
-        let (size, rest) = bytes.split_at_checked(2)?;
-        let len = u16::from_le_bytes(size.try_into().ok()?);
-        let (record, rest) = rest.split_at_checked(usize::from(len))?;
-        *input = rest;
+        let record = outer_record(input).ok()?;
         let end = record.iter().take(1024).position(|&byte| byte == b'\n')? + 1;
         let (prefix, body) = record.split_at(end);
         let header: Header<'_> = serde_json::from_slice(prefix).ok()?;
@@ -132,16 +128,70 @@ impl Header<'_> {
     }
 }
 
-fn batch(pipe: impl Read) -> Vec<u8> {
+fn outer_record<'a>(input: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+    let eof = io::ErrorKind::UnexpectedEof;
+    let bytes = *input;
+    let (size, rest) = bytes.split_first_chunk().ok_or(eof)?;
+    let len = usize::from(u16::from_le_bytes(*size));
+    let (record, rest) = rest.split_at_checked(len).ok_or(eof)?;
+    *input = rest;
+    Ok(record)
+}
+
+fn batch(pipe: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut bounded = pipe.take(MAX_BATCH as u64 + 1);
-    bounded.read_to_end(&mut bytes).unwrap();
-    assert!(bytes.len() <= MAX_BATCH);
-    bytes
+    bounded.read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_BATCH {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // 在派发首条消息前排除尾部截断。
+    let mut input = bytes.as_slice();
+    while !input.is_empty() {
+        outer_record(&mut input)?;
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn truncated_outer_records_never_publish_a_partial_batch() {
+    fn publish(pipe: impl Read, received: &mut Vec<u8>) -> io::Result<()> {
+        let bytes = batch(pipe)?;
+        let mut input = bytes.as_slice();
+        while !input.is_empty() {
+            received.extend_from_slice(outer_record(&mut input)?);
+        }
+        Ok(())
+    }
+
+    let record = b"\x02\x00ok".as_slice();
+    let mut received = Vec::new();
+    publish(record, &mut received).unwrap();
+    assert_eq!(received, b"ok");
+    for cut in 1..record.len() {
+        let pipe = record.chain(&record[..cut]);
+        let error = publish(pipe, &mut received).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(received, b"ok");
+    }
+}
+
+#[test]
+fn batch_limit_reads_at_most_one_extra_byte() {
+    let mut full = vec![0; 64 * 1024];
+    let size = u16::try_from(full.len() - 2).unwrap();
+    full[..2].copy_from_slice(&size.to_le_bytes());
+    assert_eq!(batch(full.as_slice()).unwrap(), full);
+    for tail in [b"!".as_slice(), b"!unread"] {
+        let mut rest = tail;
+        let error = batch(full.as_slice().chain(&mut rest)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(rest, &tail[1..]);
+    }
 }
 
 async fn worker(home: &Path) {
-    let input = batch(io::stdin());
+    let input = batch(io::stdin()).unwrap();
     let mut input = input.as_slice();
     let generation = plan::prepare(home).unwrap().plan().sha256();
     let hub = Hub::load(home, &config::Options::default()).await.unwrap();
@@ -263,7 +313,7 @@ fn bounded_native_frames() {
         }
         input.write_all(&requests).unwrap();
         drop(input);
-        batch(output)
+        batch(output).unwrap()
     });
     let mut input = replies.as_slice();
     for (handle, expected) in [
