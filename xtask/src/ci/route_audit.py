@@ -20,11 +20,14 @@ WINDOWS = {"windows-x64", "windows-arm64"}
 WIN = "crates/cm-runtime/src/fs/sys/windows.rs"
 ABI = "crates/codex-modloader-abi/src/lib.rs"
 GEN = "crates/cm-runtime/src/bin/cm-manifest-schema.rs"
+HIDDEN = "docs/.table-prefix.md"
 DOC = "docs/user-guide.md"
 EMBEDDED = "docs/manifest.md"
 TIMEOUT = ".config/nextest.toml"
 TERMINAL = "integration/codex/tests/windows/terminal.py"
 POLICY = "xtask/src/ci/route.rs"
+CASES = {"prose", "embedded", "generator", "hidden-only", "windows-lock", "abi",
+         "delete-policy", "external", "unknown", "timeout", "move"}
 TESTS = {
     "ci::route::tests::routes_only_affected_platforms_and_never_loses_old_paths",
     "ci::fingerprint::git::tests::pinned_objects_are_read_without_running_the_candidate",
@@ -69,7 +72,7 @@ def fixtures():
     yield "embedded", {EMBEDDED: replace(EMBEDDED, 'id = "test.theme"', 'id = "test.other"')}, set()
     yield "generator", {GEN: replace(GEN, "let mut doc = String::from(",
                                      f"let mut doc = String::from({prefix});\n    doc.push_str("),
-                        "docs/.table-prefix.md": "CM\n"}, set()
+                        HIDDEN: "CM\n"}, set()
     yield "windows-lock", {WIN: replace(WIN, "file.try_lock_shared()", "file.try_lock()")}, WINDOWS
     yield "abi", {ABI: abi}, ALL
     yield "delete-policy", {ABI: abi, POLICY: None, "docs/route.json": '{"targets":[]}'}, ALL
@@ -80,8 +83,8 @@ def fixtures():
                    git("cat-file", "blob", BASE + ":" + TERMINAL)}, ALL - {"macos-arm64", "macos-x64"}
 
 
-def merge_objects(name, edits):
-    git("read-tree", BASE)
+def merge_objects(base, name, edits):
+    git("read-tree", base)
     for path, body in edits.items():
         if body is None:
             git("update-index", "--force-remove", "--", path)
@@ -89,10 +92,10 @@ def merge_objects(name, edits):
             blob = git("hash-object", "-w", "--stdin", data=body).strip()
             git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
     tree = git("write-tree").strip()
-    head = git("commit-tree", tree, "-p", BASE, "-m", name).strip()
-    merge = git("commit-tree", tree, "-p", BASE, "-p", head, "-m", "merge " + name).strip()
-    require(git("show", "-s", "--format=%P", merge).split() == [BASE, head], "合并父项")
-    diff = git("diff", "--name-status", "--no-renames", "-z", BASE, merge, "--").split("\0")[:-1]
+    head = git("commit-tree", tree, "-p", base, "-m", name).strip()
+    merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", "merge " + name).strip()
+    require(git("show", "-s", "--format=%P", merge).split() == [base, head], "合并父项")
+    diff = git("diff", "--name-status", "--no-renames", "-z", base, merge, "--").split("\0")[:-1]
     paths = dict(zip(diff[1::2], diff[::2], strict=True))
     require(paths.keys() == edits.keys(), "漏掉改动路径")
     return head, merge, paths
@@ -107,6 +110,9 @@ def runtime(manifest):
 def compare(before, after, scripts, paths, route):
     old, new = before["units"], after["units"]
     units = sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
+    # 生成器未改时，动态读取的文件可能根本没进入静态清单。
+    unresolved = sorted(k for k in old.keys() & new.keys()
+                        if GEN in old[k]["unknown"] and GEN in new[k]["unknown"])
     opaque = set()
     for key in units:
         left, right = (set(items.get(key, {}).get("unknown", [])) for items in (old, new))
@@ -119,7 +125,7 @@ def compare(before, after, scripts, paths, route):
             runs[platform] = changed
     floor = {target["platform"] for target in route["targets"]}
     # 只对固定的纯文字编辑和 cfg(windows) 锁函数有排除依据。其余不明输入扩大到六端。
-    if opaque or "unknown" in route["reasons"]:
+    if opaque or unresolved or "unknown" in route["reasons"]:
         scope, reason = ALL, "unknown-input"
     elif paths == {DOC: "M"} and not units and not runs:
         scope, reason = set(), "prose-only"
@@ -133,6 +139,7 @@ def compare(before, after, scripts, paths, route):
         scope, reason = ALL, "unclassified"
     required = floor | scope
     return dict(changed_units=units, touched_unknown=sorted(opaque), changed_scripts=runs,
+                unresolved_generator_units=unresolved,
                 changed_execution_files=sorted(k for k in before["execution"].keys() | after["execution"].keys()
                                                if before["execution"].get(k) != after["execution"].get(k)),
                 author_changed=before["author"] != after["author"], reason=reason,
@@ -162,12 +169,14 @@ def external(head, merge, route):
     outcome = decision(batch, candidate, run, [])
     stale = decision(batch, candidate, dict(run, referenced_workflows=[]), [])
     require(outcome == "pending" and stale == "stale", "未授权来源或过期快检")
-    return dict(authorized=False, after_quick=outcome, missing_merge_ref=stale, blocked=sorted(ALL))
+    return dict(authorized_input=candidate["authorized"], after_quick=outcome, missing_merge_ref=stale,
+                expected_blocked=sorted(t["platform"] for t in route["targets"]))
 
 
 def replay(name, edits, expected, before, scripts):
-    head, merge, paths = merge_objects(name, edits)
-    route = xtask("host-plan", BASE, merge)
+    base = before["sha"]
+    head, merge, paths = merge_objects(base, name, edits)
+    route = xtask("host-plan", base, merge)
     require({t["platform"] for t in route["targets"]} == expected
             and set(route["excluded"]) == ALL - expected
             and all(t["suites"] == list(smoke.FULL) and not t["blocked_by"]
@@ -175,14 +184,24 @@ def replay(name, edits, expected, before, scripts):
     after = xtask("source-inputs", merge)
     require(after["sha"] == merge and after["version"] == before["version"], "清单身份")
     audit = compare(before, after, scripts, paths, route)
-    row = dict(case=name, head=head, merge=merge, paths=paths, original=route, audit=audit,
+    row = dict(case=name, base=base, head=head, merge=merge, paths=paths, original=route, audit=audit,
                manifest_sha256=digest(after))
     required = set() if name == "prose" else WINDOWS if name == "windows-lock" else ALL
     require(set(audit["required"]) == required, "遗漏必需平台 " + name)
     if name == "embedded":
         require("test-cm-runtime-lib-cm_runtime" in audit["changed_units"], "打包测试未关联文档")
     if name == "generator":
-        require(GEN in audit["touched_unknown"] and not expected, "未识别隐藏的生成输入")
+        require(GEN in audit["touched_unknown"] and not route["targets"], "未识别隐藏的生成输入")
+    if name == "hidden-only":
+        require(paths == {HIDDEN: "M"} and not audit["changed_units"] and not audit["changed_scripts"]
+                and not audit["changed_execution_files"] and not audit["author_changed"]
+                and audit["unresolved_generator_units"] and audit["reason"] == "unknown-input",
+                "仅改隐藏输入时未保留生成器的未解析依赖")
+    if name == "windows-lock":
+        audit["author_only"] = runtime(dict(after, author=before["author"])) == scripts
+        require(audit["reason"] == "cfg-windows-lock" and audit["author_only"]
+                and audit["changed_scripts"] == {"linux-x64": ["cli"], "macos-arm64": ["translation"],
+                                                 "macos-x64": ["translation"]}, "Windows 锁与作者摘要混淆")
     if WIN in paths or ABI in paths:
         require("host" in audit["changed_units"], "Host 传递依赖缺失")
     if ABI in paths:
@@ -200,7 +219,7 @@ def replay(name, edits, expected, before, scripts):
         require(paths[TERMINAL] == "D" and set(paths.values()) == {"A", "D"}
                 and set(audit["changed_execution_files"]) == paths.keys()
                 and set(audit["changed_scripts"]) == ALL, "移动未覆盖两侧运行输入")
-    return row
+    return row, after
 
 
 def main():
@@ -236,7 +255,14 @@ def main():
                 os.environ[f"GIT_{role}_DATE"] = "2000-01-01T00:00:00Z"
             for name, edits, expected in fixtures():
                 print("replay", name, flush=True)
-                report["replays"].append(replay(name, edits, expected, before, scripts))
+                row, after = replay(name, edits, expected, before, scripts)
+                report["replays"].append(row)
+                if name == "generator":
+                    print("replay hidden-only", flush=True)
+                    hidden, _ = replay("hidden-only", {HIDDEN: "CM v2\n"}, set(), after, runtime(after))
+                    report["replays"].append(hidden)
+        names = [row["case"] for row in report["replays"]]
+        require(set(names) == CASES and len(names) == len(CASES), "回放缺项或重名")
         require(git("rev-parse", "HEAD").strip() == BASE, "基线检出被替换")
         report["exit"] = 0
     finally:
