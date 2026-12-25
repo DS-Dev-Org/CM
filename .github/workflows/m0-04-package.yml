@@ -1,0 +1,41 @@
+name: M0-04 工作区与作者包核验
+on:
+  push:
+    branches: [validation/m0-04-package-1f1f038]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [workspace, sdk, cargo-cm]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 1f1f0380daebc8901b8837dc86149bad4a9f9072
+          persist-credentials: false
+      - name: 核对源码和工具链
+        run: |
+          test "$(git rev-parse HEAD)" = 1f1f0380daebc8901b8837dc86149bad4a9f9072
+          test ! -e target
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cargo -V
+      - if: matrix.check == 'workspace'
+        run: cargo test --workspace --locked
+      - if: matrix.check == 'sdk'
+        run: |
+          cargo package --locked -p codex-modloader-abi -p codex-modloader-macros -p codex-modloader
+          for name in codex-modloader-abi codex-modloader-macros codex-modloader; do
+            archive="target/package/$name-0.1.0.crate"
+            sha256sum "$archive"
+            tar -tf "$archive" > "$RUNNER_TEMP/entries"
+            grep -Fx "$name-0.1.0/LICENSE" "$RUNNER_TEMP/entries"
+            grep -Fx "$name-0.1.0/NOTICE" "$RUNNER_TEMP/entries"
+          done
+      - if: matrix.check == 'cargo-cm'
+        run: cargo package --locked -p cargo-cm
