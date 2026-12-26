@@ -1,0 +1,55 @@
+name: M1-05 导出 macOS 补丁对照
+on:
+  push:
+    branches: [validation/m1-05-x64-export-b715b36]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: b715b3670732923d9e790295a33f3116dd963f92
+          persist-credentials: false
+      - name: 仅补充 0014 的提交说明并重新导出
+        env:
+          PATCH: integration/codex/patches/0014-Record-CM-macOS-Keychain-dependency.patch
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = b715b3670732923d9e790295a33f3116dd963f92
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cargo xtask upstream sync
+          (
+            cd target/upstream/codex
+            test "$(git branch --show-current)" = cm/integration
+            tip=$(git rev-parse HEAD)
+            tree=$(git rev-parse 'HEAD^{tree}')
+            git switch --detach HEAD~1
+            subject=$(git log -1 --format=%s)
+            test "$subject" = 'Record CM macOS Keychain dependency'
+            git config user.name CM
+            git config user.email cm-integration@users.noreply.github.com
+            git commit --amend -m "$subject" -m 'Keep the macOS Keychain dependency in the upstream lockfile for CM builds.'
+            git cherry-pick "$tip"
+            test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+            git branch -f cm/integration HEAD
+            git switch cm/integration
+            echo "UPSTREAM_TREE $tree"
+          )
+          cargo xtask upstream export
+          test "$(git diff --name-only)" = "$PATCH"
+          test "$(git diff --numstat)" = "$(printf '1\t0\t%s' "$PATCH")"
+          cmp <(git show "HEAD:$PATCH" | sed -n '/^diff --git /,$p') <(sed -n '/^diff --git /,$p' "$PATCH")
+          cargo xtask upstream check
+          sha256sum "$PATCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exported-0014
+          path: integration/codex/patches/0014-Record-CM-macOS-Keychain-dependency.patch
+          if-no-files-found: error
+          retention-days: 7
