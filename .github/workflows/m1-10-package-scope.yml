@@ -1,0 +1,89 @@
+name: M1-10 核对测试程序编译范围
+on:
+  push:
+    branches: [validation/m1-10-package-scope-b715b36]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  quick:
+    uses: ./.github/workflows/cm-quick.yml
+    with:
+      base: b715b3670732923d9e790295a33f3116dd963f92
+
+  scope:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            platform: linux-x64
+          - os: windows-2025
+            platform: windows-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: 按锁定提交核对新旧测试配方与复用判定
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/scope
+          test "$(git rev-parse HEAD^)" = 8b9d243f7d0d309d3325d84992185257f039f9b8
+          test "$(git rev-parse HEAD^^)" = b715b3670732923d9e790295a33f3116dd963f92
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/m1-10-package-scope.yml'
+          cargo xtask ci source-inputs b715b3670732923d9e790295a33f3116dd963f92 > target/scope/base.json
+          cargo xtask ci source-inputs 8b9d243f7d0d309d3325d84992185257f039f9b8 > target/scope/fix.json
+          cargo xtask ci fingerprints linux-x64 > target/scope/worker.json
+          python3 -I -B - <<'PY'
+          import json, pathlib, sys
+          sys.path.insert(0, 'xtask/src/ci')
+          import flow, witness
+          root = pathlib.Path('target/scope')
+          old, new, actual = [json.loads((root / (key + '.json')).read_text()) for key in ('base', 'fix', 'worker')]
+          assert old['units'].keys() == new['units'].keys()
+          affected = {key for key in new['units'] if key.startswith('test-') or key == 'aux-cargo-cm'}
+          assert len(affected) == 24 and new['units'].keys() - affected == {'host', 'mod-example-tool'}
+          changed = {k for k in new['units'] if old['units'][k] != new['units'][k]}
+          assert changed == affected, changed ^ affected
+          for platform in ('macos-x64', 'macos-arm64'):
+              for lane in ('standard', 'mbx'):
+                  plan = dict(platform=platform, pipeline=lane, environment={}, sccache_version='', mbx={}, toolchain='1.95.0', source={'sha':new['sha']})
+                  before, after = flow.expected(plan, old), flow.expected(plan, new)
+                  assert {k for k in before if before[k] != after[k]} == affected
+          by_unit = {row['inputs']['unit']:row for row in actual}
+          audit = {}
+          for k in sorted(affected):
+              record = new['units'][k]
+              fp = next(row for row in by_unit.values() if row['unit'] == record['unit'])
+              assert fp['files'] == record['files'], k
+              old_key, new_key = [witness.fingerprint(m['version'], fp['inputs'], m['units'][k]['files']) for m in (old, new)]
+              assert old_key != new_key == fp['digest'], k
+              audit[k] = [old_key, new_key]
+          print('24 changed test/helper keys, retained host and mod-example-tool')
+          (root/'keys.json').write_text(json.dumps(audit, sort_keys=True, indent=2))
+          PY
+      - name: 比对完整构建和单项补建的程序，搬迁后运行作者测试
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/scope
+          cargo xtask ci verify-test-move ${{ matrix.platform }} | tee target/scope/relocation.log
+          grep -F 'package scope test-cm-runtime-test-settings ' target/scope/relocation.log
+          grep -F 'package scope test-xtask-bin-xtask ' target/scope/relocation.log
+          grep -F 'author relocation ' target/scope/relocation.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: scope-${{ matrix.platform }}
+          path: |
+            target/scope/keys.json
+            target/scope/relocation.log
+          if-no-files-found: warn
+          retention-days: 30
