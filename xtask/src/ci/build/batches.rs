@@ -34,17 +34,8 @@ pub(super) fn plan<'a>(
     missing: &[&'a Fingerprint],
     total: usize,
 ) -> BTreeMap<String, Vec<&'a Fingerprint>> {
-    let mut batches = BTreeMap::new();
-    let Some(first) = missing.first() else {
-        return batches;
-    };
-    if missing.len() == total
-        && first.inputs.get("features").is_some_and(|v| v == "default")
-        && missing.iter().all(|fp| same_inputs(first, fp))
-    {
-        batches.insert(first.unit.key(), missing.to_vec());
-        return batches;
-    }
+    debug_assert!(missing.len() <= total);
+    let mut batches: BTreeMap<String, Vec<&Fingerprint>> = BTreeMap::new();
     for &fp in missing {
         if let Some(batch) = batches.values_mut().find(|v| single_package(v[0], fp)) {
             batch.push(fp);
@@ -80,39 +71,11 @@ pub(super) fn command(
     platform: &Platform,
     mode: Cache,
     selection: &[&Fingerprint],
-    cargo: &serde_json::Value,
 ) -> Result<Command> {
     let first = selection.first().ok_or("无编译目标")?;
-    if selection.len() == 1 || selection.iter().all(|fp| single_package(first, fp)) {
-        let mut cmd = recipe::tests(root, platform, mode, &selection[..1])?;
-        additional_targets(&mut cmd, selection)?;
-        return Ok(cmd);
-    }
-    if first.inputs.get("features").is_none_or(|f| f != "default")
-        || !selection.iter().all(|fp| same_inputs(first, fp))
-    {
-        return Err("工作区编译输入不一致".into());
-    }
-    // 仅在所选身份与 Cargo 工作区完全相同时才允许展开 --workspace。
-    let mut keys = std::collections::BTreeSet::new();
-    for package in cargo["packages"].as_array().ok_or("缺少包清单")? {
-        for target in package["targets"].as_array().ok_or("缺少目标清单")? {
-            if target["test"] == true {
-                keys.insert(
-                    Unit::Test {
-                        package: package["name"].as_str().ok_or("缺少包名")?.into(),
-                        target: target["name"].as_str().ok_or("缺少目标名")?.into(),
-                        kind_name: target["kind"][0].as_str().ok_or("缺少目标类型")?.into(),
-                    }
-                    .key(),
-                );
-            }
-        }
-    }
-    if keys.len() != selection.len() || !selection.iter().all(|fp| keys.remove(&fp.unit.key())) {
-        return Err("局部缺口不能按整个工作区编译".into());
-    }
-    recipe::tests(root, platform, mode, selection)
+    let mut cmd = recipe::tests(root, platform, mode, first)?;
+    additional_targets(&mut cmd, selection)?;
+    Ok(cmd)
 }
 
 #[cfg(test)]
@@ -175,6 +138,22 @@ mod tests {
 
     #[test]
     fn mixed_settings_and_uncertain_inputs_do_not_expand_partial_requests() {
+        let settings = test(0);
+        let mut other = test(1);
+        other.unit = Unit::Test {
+            package: "xtask".into(),
+            kind_name: "bin".into(),
+            target: "xtask".into(),
+        };
+        other.dir = "xtask".into();
+        other.inputs.insert("unit".into(), other.unit.key());
+        let full = plan(&[&settings, &other], 2);
+        assert_eq!(full.len(), 2);
+        for fp in [&settings, &other] {
+            let key = fp.unit.key();
+            assert_eq!(full[&key], plan(&[fp], 2)[&key]);
+        }
+
         let mut units: Vec<_> = (0..8).map(test).collect();
         for (i, k) in [
             (1, "features"),
