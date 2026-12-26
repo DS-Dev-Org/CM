@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          fetch-depth: 3
+          fetch-depth: 5
           persist-credentials: false
       - name: 按锁定提交核对新旧测试配方与复用判定
         if: runner.os == 'Linux'
@@ -35,11 +35,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/scope
-          test "$(git rev-parse HEAD^)" = 8b9d243f7d0d309d3325d84992185257f039f9b8
-          test "$(git rev-parse HEAD^^)" = b715b3670732923d9e790295a33f3116dd963f92
+          test "$(git rev-parse HEAD^)" = 4bba91d57ff0a3118c59f9d5273c23934345e44b
+          test "$(git rev-parse HEAD~4)" = b715b3670732923d9e790295a33f3116dd963f92
           git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/m1-10-package-scope.yml'
           cargo xtask ci source-inputs b715b3670732923d9e790295a33f3116dd963f92 > target/scope/base.json
-          cargo xtask ci source-inputs 8b9d243f7d0d309d3325d84992185257f039f9b8 > target/scope/fix.json
+          cargo xtask ci source-inputs 4bba91d57ff0a3118c59f9d5273c23934345e44b > target/scope/fix.json
           cargo xtask ci fingerprints linux-x64 > target/scope/worker.json
           python3 -I -B - <<'PY'
           import json, pathlib, sys
@@ -57,11 +57,10 @@ jobs:
                   plan = dict(platform=platform, pipeline=lane, environment={}, sccache_version='', mbx={}, toolchain='1.95.0', source={'sha':new['sha']})
                   before, after = flow.expected(plan, old), flow.expected(plan, new)
                   assert {k for k in before if before[k] != after[k]} == affected
-          by_unit = {row['inputs']['unit']:row for row in actual}
           audit = {}
           for k in sorted(affected):
               record = new['units'][k]
-              fp = next(row for row in by_unit.values() if row['unit'] == record['unit'])
+              fp = next(row for row in actual if row['unit'] == record['unit'])
               assert fp['files'] == record['files'], k
               old_key, new_key = [witness.fingerprint(m['version'], fp['inputs'], m['units'][k]['files']) for m in (old, new)]
               assert old_key != new_key == fp['digest'], k
