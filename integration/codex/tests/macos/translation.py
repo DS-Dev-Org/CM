@@ -66,7 +66,7 @@ def author_translation(repo, binary, target, fixtures):
                 run("mod", "install", str(path), "--json")
                 report = json.loads(run("mod", "list", "--json").stdout)
                 item = report["mods"]["translate"]
-                assert item["enabled"] and item["version"] == version, item
+                assert item["enabled"] is True and item["version"] == version, item
                 return report["generation"]
 
             generation = install(first, "0.1.0")
