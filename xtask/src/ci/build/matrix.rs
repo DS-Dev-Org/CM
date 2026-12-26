@@ -435,7 +435,11 @@ fn verify_groups(
 pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     use super::nextest;
     use crate::ci::fingerprint::Unit;
-    let temp = tempfile::tempdir()?;
+    // Windows 默认 TEMP 可能含 8.3 短名称，搬迁后仍需通过原生完整路径校验。
+    let temp = match super::windows_temp(platform)? {
+        Some(dir) => dir,
+        None => tempfile::tempdir()?,
+    };
     let before = temp.path().join("before");
     let after = temp.path().join("after");
     let files = capture(command(source, "git").args([
