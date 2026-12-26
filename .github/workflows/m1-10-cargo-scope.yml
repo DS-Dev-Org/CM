@@ -1,0 +1,46 @@
+name: M1-10 比较 macOS 测试依赖特性
+on:
+  push:
+    branches: [validation/m1-10-cargo-scope-9c81809]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  features:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 9c81809fa65b0fd44fbfdbff95eeaf10d270a047
+          persist-credentials: false
+      - name: 对照缺口补建与全工作区的依赖选择
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          git rev-parse HEAD | tee evidence/commit
+          test "$(cat evidence/commit)" = 9c81809fa65b0fd44fbfdbff95eeaf10d270a047
+          cargo --version | tee evidence/toolchain
+          sha256sum Cargo.lock Cargo.toml crates/cm-runtime/Cargo.toml crates/cargo-cm/Cargo.toml xtask/Cargo.toml > evidence/inputs
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            for scope in cm-runtime xtask workspace; do
+              flags=(-p "$scope")
+              if [[ "$scope" == workspace ]]; then flags=(--workspace); fi
+              file="evidence/$target-$scope"
+              cargo tree --locked --target "$target" "${flags[@]}" --edges normal,dev --prefix none --format '{p}|{f}' |
+                sed -E 's/ [(][*][)]$//' | LC_ALL=C sort -u > "$file"
+              test -s "$file"
+              echo "$file"
+              grep -E '^(object|libc|ratatui-core|kasuari) v' "$file" || true
+            done
+          done
+          sha256sum -c evidence/inputs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-dependency-features
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
