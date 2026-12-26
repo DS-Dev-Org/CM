@@ -1,0 +1,45 @@
+name: M1-10 旧索引与依赖缓存
+on:
+  push:
+    branches: [validation/m1-10-legacy-30f7e23]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  restore:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: sh xtask/src/ci/jobs.sh
+      - name: 在现有依赖上补建旧测试并完整恢复
+        env:
+          CARGO_ALIAS_XTASK: run --quiet --locked --package xtask --
+          CARGO_HOME: ${{ runner.temp }}/m1-10-cargo
+        run: |
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw "依赖准备失败" }
+          $root = Join-Path $env:CARGO_HOME 'registry/cache'
+          $before = @(Get-ChildItem -LiteralPath $root -File -Recurse -Filter '*.crate' | Get-FileHash)
+          if (!$before.Count) { throw "没有可核对的依赖" }
+          cargo xtask ci verify-preparation windows-x64
+          if ($LASTEXITCODE) { throw "补建或恢复失败" }
+          $evidence = 'target/restore-evidence'
+          $records = foreach ($file in $before) {
+            $after = Get-FileHash -LiteralPath $file.Path
+            if ($file.Hash -cne $after.Hash) { throw "依赖发生变化 $($file.Path)" }
+            [ordered]@{ file = [IO.Path]::GetRelativePath($root, $file.Path); before = $file.Hash; after = $after.Hash }
+          }
+          ConvertTo-Json -InputObject @($records) | Set-Content -LiteralPath "$evidence/dependencies.json"
+          "Verified $($before.Count) existing dependency archives"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: legacy-cache-evidence
+          path: target/restore-evidence
+          if-no-files-found: error
+          retention-days: 14
