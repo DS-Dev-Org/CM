@@ -62,7 +62,7 @@ fn settings_apply_between_turns_without_public_values() {
     let config = |edit, secret| store.config(Some("translate"), edit, secret);
     let panel = store.config(None, None, false).unwrap();
     assert_eq!(panel["translate"]["target_lang"]["value"], "fr");
-    assert_eq!(panel["translate"]["attempts"]["value"], 3);
+    assert_eq!(panel["translate"]["attempts"]["value"].as_u64(), Some(3));
     assert_eq!(panel["translate"]["api_key"]["value"], "<redacted>");
     let invalid = config(Some(("attempts", "abc")), false).unwrap_err();
     assert!(
