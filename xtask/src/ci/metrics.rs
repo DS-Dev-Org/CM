@@ -26,6 +26,27 @@ pub(super) struct Measure {
     sampler: Option<Child>,
 }
 
+// 等待首个读数，保留启动耗时。旧采集器没有就绪回执，超时后按缺测处理。
+fn wait_for_sample(mut child: Child) -> Option<Child> {
+    use std::{io::Read, sync::mpsc, thread, time::Duration};
+    let mut output = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut marker = [0];
+        if output.read_exact(&mut marker).is_ok() && marker == [b'+'] {
+            let _ = tx.send(output);
+        }
+    });
+    if let Ok(output) = rx.recv_timeout(Duration::from_secs(10)) {
+        child.stdout = Some(output);
+        Some(child)
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    }
+}
+
 impl Measure {
     pub(super) fn begin(root: &Path) -> Self {
         let stamp = now();
@@ -34,13 +55,22 @@ impl Measure {
         let sampler = if env::var("CM_CI_METRICS").as_deref() == Ok("off") {
             None
         } else {
+            let bounds = cfg!(target_os = "linux");
             command(root, python)
                 .args(["-I", "-B", "xtask/src/ci/resources.py"])
                 .arg(std::process::id().to_string())
+                .args(bounds.then_some("bounds"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .ok()
+                .and_then(|child| {
+                    if bounds {
+                        wait_for_sample(child)
+                    } else {
+                        Some(child)
+                    }
+                })
         };
         Self {
             start,

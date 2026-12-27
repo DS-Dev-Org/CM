@@ -177,10 +177,11 @@ def watch_links(root, period):
     return link_intervals(sample(), period)
 
 
-def watch(root):
+def watch(root, bounds=False):
     done = stop_signal()
     data = Sampler()
     start = memory_events() if sys.platform == "linux" else {}
+    first, final = bounds, False
     while True:
         try:
             disk = shutil.disk_usage(".")
@@ -194,7 +195,15 @@ def watch(root):
         except (ValueError, OSError, subprocess.SubprocessError):
             current = {}
         data.observe(current, time.monotonic(), used)
-        if done.wait(3 if sys.platform == "win32" else 1):
+        if first:
+            sys.stdout.write("+")
+            sys.stdout.flush()
+            first = False
+        if not final and not done.wait(3 if sys.platform == "win32" else 1):
+            continue
+        if bounds and not final:
+            final = True
+        else:
             end = memory_events() if start else {}
             events = {k:end[k]-v for k,v in start.items() if k in end and end[k]>=v}
             return dict(data.result(), cgroup_events=events or None)
@@ -202,5 +211,6 @@ def watch(root):
 
 if __name__ == "__main__":
     root = int(sys.argv[1])
-    result = watch_links(root, int(sys.argv[3])) if sys.argv[2:3] == ["link"] else watch(root)
+    result = (watch_links(root, int(sys.argv[3])) if sys.argv[2:3] == ["link"]
+              else watch(root, sys.argv[2:3] == ["bounds"]))
     print(json.dumps(result, allow_nan=False))
