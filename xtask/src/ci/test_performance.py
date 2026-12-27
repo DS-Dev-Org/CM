@@ -144,6 +144,37 @@ class Performance(unittest.TestCase):
         self.assertIsNone(measurements.transfer(sample.replace(b"123 B",b"121 B"),1))
         self.assertIsNone(measurements.transfer(sample*2,1))
 
+    def test_mbx_prefix_transfers_include_the_archives_and_dependency_only_once(self):
+        # 52109259316/1 先恢复依赖，mbx 随后按旧前缀恢复四个对象。
+        target = "linux-x64-mbx-g1-target-rust-0f1e5974425d-deps-21f1a909f3e614e8"
+        primary = target.rsplit("-", 1)[0] + "-c5c508adc24e4955"
+        report = dict(restore=dict(deps=dict(status="prefix")), mbx=dict(cache_key=primary, cache_hit=False))
+        plan = dict(worker=dict(repository="DS-Dev-Org/CM-build-linux-x64-mbx"))
+
+        def receipt(size):
+            return (f"t Received {size} of {size} (100.0%), 1.0 MBs/sec\n"
+                    f"t Cache Size: ~{size // 1048576} MB ({size} B)\nt Cache restored successfully\n")
+
+        def read(log):
+            return measurements.downloads(lambda path, binary: log.encode(), plan, dict(id=161128189545), report)
+
+        action = ("t   backend: github\n"
+                  "t Cache hit for restore-key: mbx-compiler-pages-v1-linux-x64-rust-0f1e5974425d-3b1f1edfcbaff003\n"
+                  f"t Cache hit for restore-key: {target}-source-times\n" + receipt(3185) + receipt(580345)
+                  + f"t Cache hit for restore-key: {target}\n" + receipt(4389099835)
+                  + f"t Cache hit for restore-key: {target}-incremental-{'a'*40}-run-50540644128-1\n"
+                  + receipt(362526655) + f"t Restored mbx cache from {target}\n")
+        log = receipt(2863577550) + action
+        self.assertEqual(read(log), 7615787570)
+        for bad in (log.replace("backend: github", "backend: local"), log + action,
+                    log.replace("linux-x64", "linux-arm64"), log.replace(receipt(3185), ""),
+                    log.replace("3185 B", "3186 B"), log.replace("Restored mbx cache", "incomplete")):
+            self.assertIsNone(read(bad))
+        report["restore"]["deps"]["status"] = "miss"
+        self.assertEqual(read(action), 4752210020)
+        report["mbx"]["cache_key"] = ""
+        self.assertEqual(read(""), 0)
+
     def test_private_resources(self):
         rows = [(1,0,"xtask",100,0),(2,1,"/temp/secret",120,2),(3,2,"rustc",80,3),
                 (4,1,"sampler",22,2),(5,4,"child",1000,60),(6,0,"unrelated",8000,500)]

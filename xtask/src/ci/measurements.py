@@ -112,12 +112,37 @@ def transfer(log, expected):
     return None
 
 
+def mbx_archives(log, primary):
+    # mbx 的前缀恢复也会传输多个对象。只计字节，不据此认定命中或父代。
+    parts = re.split(rb"(?m)^\S+   backend: (\w+)\r?$", log)
+    if not isinstance(primary, str) or len(parts) != 3 or parts[1] != b"github":
+        return None
+    result = re.split(rb"(?m)^\S+ Restored mbx cache from ([\w.-]+)\r?$", parts[2])
+    if len(result) != 3:
+        return None
+    body, matched, _ = result
+    keys = re.findall(rb"(?m)^\S+ Cache hit for (?:restore-)?key: ([\w.-]+)\r?$", body)
+    prefix, sep, _ = primary.encode().rpartition(b"-deps-")
+    if not sep or not prefix or not matched.startswith(prefix + sep):
+        return None
+    if matched not in keys or len(set(keys)) != len(keys):
+        return None
+    return len(keys)
+
+
 def downloads(api, plan, job, report):
     from contextlib import suppress
     expected = cache_cost(report)["archive"]["hits"]
-    if not expected:
+    primary = (report.get("mbx") or {}).get("cache_key")
+    if not expected and not primary:
         return 0 if report.get("restore") else None
     path = f"repos/{plan['worker']['repository']}/actions/jobs/{job['id']}/logs"
     with suppress(subprocess.SubprocessError, OSError):
-        return transfer(api(path,binary=True), expected)
+        log = api(path, binary=True)
+        if primary:
+            extra = mbx_archives(log, primary)
+            if extra is None:
+                return None
+            expected += extra
+        return transfer(log, expected)
     return None
