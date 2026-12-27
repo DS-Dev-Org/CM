@@ -113,7 +113,9 @@ def verify_cli(cm, official, cm_version, upstream_version, *, version_timeout=30
             if f"cm {group}" not in help_text:
                 raise AssertionError(f"missing help for {group}")
         listing = json.loads(invoke(cm, codex_directory, "mod", "list", "--json"))
-        if listing.get("command") != "list" or listing.get("mods") != {}:
+        if listing.get("command") != "list":
+            raise AssertionError("mod list did not report its command")
+        if listing.get("mods") != {}:
             raise AssertionError("empty CODEX_HOME has unexpected mods")
         verify_diagnostics(cm, codex_directory)
 
