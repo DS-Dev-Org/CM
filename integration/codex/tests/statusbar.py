@@ -41,5 +41,6 @@ def check_statusbar(binary, fixtures):
         listing = json.loads(run("mod", "list", "--json").stdout)
         slot, = [s for s in listing["mods"]["meter"]["extensions"] if s["point"] == "ui.slot.statusbar.right"]
         assert slot["owner"] == "meter" and slot["active"] and slot["module"] == "statusbar", slot
+        assert slot["active"] is False, "M1-14 controlled failure: expected inactive meter"
         if os.name == "posix":
             check_tui(binary, root, env, resize_scenario=delayed_frame)
