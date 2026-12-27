@@ -177,6 +177,16 @@ def watch_links(root, period):
     return link_intervals(sample(), period)
 
 
+def family_clock(root):
+    """proc_pid_stat(5) 第 14–17 项。采集器此时尚未被回收。"""
+    try:
+        raw = Path(f"/proc/{root}/stat").read_bytes()
+        fields = raw[raw.rindex(b")") + 2:].split()
+        return sum(int(fields[i]) for i in range(11, 15)), time.monotonic()
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def watch(root, bounds=False):
     done = stop_signal()
     data = Sampler()
@@ -196,6 +206,7 @@ def watch(root, bounds=False):
             current = {}
         data.observe(current, time.monotonic(), used)
         if first:
+            initial = family_clock(root)
             sys.stdout.write("+")
             sys.stdout.flush()
             first = False
@@ -206,7 +217,20 @@ def watch(root, bounds=False):
         else:
             end = memory_events() if start else {}
             events = {k:end[k]-v for k,v in start.items() if k in end and end[k]>=v}
-            return dict(data.result(), cgroup_events=events or None)
+            row = dict(data.result(), cgroup_events=events or None)
+            if bounds:
+                final_clock = family_clock(root)
+                if not initial or not final_clock or final_clock[0] < initial[0] or final_clock[1] <= initial[1]:
+                    row["gaps"].append("family-clock-unavailable")
+                elif row["cpu_seconds"] is not None:
+                    # 进程树采样和父进程回收的子进程有重叠，只取观测下界较大的一项。
+                    cpu = (final_clock[0] - initial[0]) / os.sysconf("SC_CLK_TCK")
+                    row["sampled_cpu_seconds"] = row["cpu_seconds"]
+                    row["family_cpu_seconds"] = cpu
+                    row["cpu_seconds"] = max(cpu, row["cpu_seconds"])
+                    cores = cpu / (final_clock[1] - initial[1])
+                    row["peak"]["cpu_cores"] = max(cores, row["peak"]["cpu_cores"])
+            return row
 
 
 if __name__ == "__main__":

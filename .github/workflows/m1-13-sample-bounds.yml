@@ -25,11 +25,14 @@ jobs:
           python3 -I -B xtask/src/ci/test_performance.py
           python3 -I -B - <<'PY'
           import os, json, subprocess, sys
-          def probe(pid, *options):
+          def probe(pid, *options, work=False):
               with subprocess.Popen([sys.executable, "-I", "-B", "xtask/src/ci/resources.py", str(pid), *options],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
                   if options:
                       assert p.stdout.read(1) == b"+"
+                  if work:
+                      subprocess.run([sys.executable, "-I", "-c",
+                                      "import time\nwhile time.process_time() < 0.12: pass"], check=True)
                   raw, _ = p.communicate(timeout=10)
                   assert p.returncode == 0
                   return json.loads(raw)
@@ -38,6 +41,11 @@ jobs:
           assert short["peak"]["tree_rss_bytes"] > 0 and "cpu_cores" in short["peak"]
           missing = probe(0, "bounds")
           assert missing["cpu_seconds"] is None and "process-table-unavailable" in missing["gaps"], missing
+          assert "family-clock-unavailable" in missing["gaps"]
+          child = probe(os.getpid(), "bounds", work=True)
+          assert child["family_cpu_seconds"] >= 0.10 and not child["gaps"], child
+          assert child["cpu_seconds"] == max(child["family_cpu_seconds"], child["sampled_cpu_seconds"])
+          print("CM reaped child", child["sampled_cpu_seconds"], child["family_cpu_seconds"], child["cpu_seconds"])
           legacy = probe(os.getpid())
           assert legacy["samples"] >= 1
           print("CM sample bounds", json.dumps([short, missing, legacy]))
@@ -58,7 +66,8 @@ jobs:
           row = json.loads(Path("target/rust-tests/linux-x64/resource-test-mods.json").read_bytes())
           r = row["resources"]
           assert row["success"] and row["bootstrap_jobs"] == row["logical_cpu"] == row["cargo_build_jobs"] > 0
-          assert r["samples"] >= 2 and r["cpu_seconds"] is not None and not r["gaps"], row
+          assert r["samples"] >= 2 and r["cpu_seconds"] > 0 and not r["gaps"], row
+          assert r["family_cpu_seconds"] > 0 and r["peak"]["cpu_cores"] > 0, row
           print("CM sample verified", row["duration_us"], r["samples"], r["cpu_seconds"])
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
