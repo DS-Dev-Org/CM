@@ -266,6 +266,15 @@ class Performance(unittest.TestCase):
             {"test":dict(started_ms=1797612345678,duration_us=130000001)},[],{}
         )["rust"]["duration_us"],130000001)
 
+    def test_one_microsecond_above_regression_limits(self):
+        for seconds,expected in [(210,"warn"),(220,"investigate"),(240,"block-rollout")]:
+            rows = [pair(i,seconds,runner=450.000001) for i in range(5)]
+            for old,new in rows:
+                old["rust_us"],new["rust_us"] = 200_000_000,seconds*1_000_000+1
+            stats = comparison.compare(rows,confirmed=True)
+            self.assertEqual(stats["regression"],expected)
+            self.assertEqual(stats["cost"],"review")
+
     def test_platform_and_controller_summary(self):
         import io
         cases = [pair(i,n) for i,n in enumerate((110,120,130,140,150))]
