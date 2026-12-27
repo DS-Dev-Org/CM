@@ -148,6 +148,24 @@ pub(super) fn requests(file: &Path) -> Result<Value> {
     Ok(counts)
 }
 
+// 只在诊断分支使用。按记录写入顺序核对持锁区间，写记录的锁不跨越编译。
+fn trace_slot(path: &Path, slot: usize, phase: u8, stamp: u128, elapsed: u128) {
+    use std::io::Write;
+    let mut log = fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path.with_file_name("slots.log"))
+        .expect("打开编译名额记录");
+    log.lock().expect("串行记录名额事件");
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("采集时间")
+        .as_micros();
+    let pid = std::process::id();
+    writeln!(log, "{phase},{slot},{pid},{wall},{stamp},{elapsed}").expect("保存名额事件");
+}
+
 /// 作者项目另计 Cargo 启动，两个入口均不落盘命令行。
 pub(crate) fn measure_command() -> std::process::ExitCode {
     use std::io::Write;
@@ -226,6 +244,9 @@ pub(crate) fn measure_command() -> std::process::ExitCode {
     } else {
         None
     };
+    if let Some(slot) = permit.as_ref().and_then(|p| p.slot) {
+        trace_slot(Path::new(&path), slot, 1, 0, 0);
+    }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -266,6 +287,11 @@ pub(crate) fn measure_command() -> std::process::ExitCode {
             p.kind,
             stamp.saturating_sub(wait)
         ));
+        if let Some(slot) = p.slot {
+            trace_slot(Path::new(&path), slot, 2, stamp, elapsed);
+            drop(p);
+            trace_slot(Path::new(&path), slot, 3, stamp, elapsed);
+        }
     }
     if builds {
         line.push_str(&format!(

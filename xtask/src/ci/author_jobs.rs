@@ -13,6 +13,7 @@ pub(super) struct Permit {
     _lock: File,
     pub(super) kind: &'static str,
     pub(super) wait: Duration,
+    pub(super) slot: Option<usize>,
 }
 
 fn file(root: &Path, name: &str) -> io::Result<File> {
@@ -31,6 +32,7 @@ pub(super) fn acquire(
     builds: bool,
 ) -> io::Result<Option<Permit>> {
     let start = Instant::now();
+    let mut slot = None;
     let (lock, kind) = match (slots, compiler, builds) {
         (Some(n), true, true) => {
             // 只在真正的 rustc 前取得一个名额。外层 Cargo 等待子进程时不占名额。
@@ -38,7 +40,10 @@ pub(super) fn acquire(
                 for i in 0..n.get() {
                     let f = file(root, &format!("rustc-{i}.lock"))?;
                     match f.try_lock() {
-                        Ok(()) => break 'available f,
+                        Ok(()) => {
+                            slot = Some(i);
+                            break 'available f;
+                        }
                         Err(TryLockError::WouldBlock) => continue,
                         Err(TryLockError::Error(e)) => return Err(e),
                     }
@@ -59,6 +64,7 @@ pub(super) fn acquire(
         _lock: lock,
         kind,
         wait: start.elapsed(),
+        slot,
     }))
 }
 

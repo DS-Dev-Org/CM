@@ -57,6 +57,32 @@ def traces(folder):
                               slots=sorted({n for _,n,_ in jobs if n}),
                               unknown=any(not n for n,_,_ in jobs),
                               makeflags=any(flag for _,_,flag in jobs), peak=peak)
+    log = Path(folder) / "slots.log"
+    if log.exists():
+        if log.is_symlink() or not log.is_file() or log.stat().st_size > 2**20:
+            raise ValueError("invalid slot record")
+        events, active, pending, peak = [], {}, set(), 0
+        for line in log.read_text(encoding="ascii").splitlines():
+            if not re.fullmatch(r"[1-3](?:,[0-9]{1,16}){5}", line):
+                raise ValueError("invalid slot event")
+            event = list(map(int, line.split(",")))
+            phase, slot, pid, wall, stamp, length = event
+            events.append(event)
+            if phase == 1:
+                if slot in active or slot >= max(result["jobs"]["slots"]):
+                    raise ValueError("slot already held or out of range")
+                active[slot] = pid
+                peak = max(peak, len(active))
+            elif phase == 2:
+                if active.pop(slot, None) != pid or not stamp:
+                    raise ValueError("wrong slot owner")
+                pending.add((slot, pid, stamp, length))
+            else:
+                pending.remove((slot, pid, stamp, length))
+        if active or pending or len(events) != 3 * len(rows["author","slot"]):
+            raise ValueError("incomplete slot history")
+        result["slot_events"] = events
+        result["observed_slot_peak"] = peak
     return result
 
 
