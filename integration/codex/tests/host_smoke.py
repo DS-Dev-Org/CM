@@ -151,6 +151,12 @@ def main():
     if args.official:
         verify_cli(args.cm.resolve(), args.official.resolve(), cm_version, upstream_version)
         return
+    if args.target == "aarch64-apple-darwin":
+        arch = subprocess.check_output(["/usr/bin/lipo", "-archs", args.cm], text=True, timeout=30).split()
+        if arch != ["arm64"]:
+            raise AssertionError(f"Host 缺少唯一的 arm64 切片 {arch}")
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", args.cm], check=True, timeout=60)
+        print("CM arm64 Host slice and code signature verified", flush=True)
     with tempfile.TemporaryDirectory(prefix="cm-official-codex-") as temporary:
         official = fetch_reference(Path(temporary), upstream["tag"], args.target)
         # Rosetta 首次运行两个 x64 程序时可能超过 30 秒。后续命令保留原时限。

@@ -20,8 +20,10 @@ cargo cm test
 test -s mock-ran
 rm mock-ran
 sed -i 's/hello, cm/wrong/' src/lib.rs
-if cargo cm test; then exit 1; fi
+if cargo cm test > negative.log 2>&1; then exit 1; fi
 test -s mock-ran
+grep -Fq 'hello, cm' negative.log
+grep -Fq 'wrong' negative.log
 mv original.rs src/lib.rs
 cargo cm pack
 sha256sum hello-0.1.0-linux-x64.cmod
@@ -32,4 +34,21 @@ cm mod list --json > installed.json
 cat installed.json
 grep -q '"hello"' installed.json
 grep -q '"greet"' installed.json
+grep -Fq '"version":"0.1.0"' installed.json
+sed -i 's/^version = "0.1.0"/version = "0.1.1"/' Cargo.toml mod.toml
+sed -i 's/hello, {}/hi, {}/' src/lib.rs
+cargo cm pack
+updated=./hello-0.1.1-linux-x64.cmod
+sha256sum "$updated"
+if cm mod install "$updated" --json > rejected.json; then exit 1; fi
+grep -Fq '"code":"installation_conflict"' rejected.json
+grep -Fq '"already_native_executed":false' rejected.json
+cm mod list --json > unchanged.json
+cmp installed.json unchanged.json
+cm mod remove hello --json
+cm mod install "$updated" --json
+cm mod list --json > updated.json
+grep -Fq '"version":"0.1.1"' updated.json
+grep -Fq '"greet"' updated.json
+cm mod list | grep -F 'hello 0.1.1  enabled'
 echo 'CM author acceptance passed'

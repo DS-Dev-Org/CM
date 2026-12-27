@@ -1,0 +1,29 @@
+name: M1-15 分层候选快检
+on:
+  push:
+    branches: [validation/m1-15-platform-audit]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  quick:
+    uses: ./.github/workflows/cm-quick.yml
+    with:
+      base: '14024cf1a352ab5f57eadd94447356a56e0ad324'
+  architecture:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 对调同系统另一架构结果并修改共享输入
+        run: python3 -I -B xtask/src/ci/platform_audit.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: platform-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/platform.json
+          retention-days: 14
+          if-no-files-found: error
