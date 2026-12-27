@@ -1,0 +1,26 @@
+name: M1-13 核验双端快检配对
+on:
+  push:
+    branches: [validation/m1-13-quick-review]
+cache-mode: none
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 只读核验来源、用例、产物、开销和分平台结论
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B xtask/src/ci/quick_review.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m1-13-quick-review
+          path: quick-pairs.json
+          if-no-files-found: error
+          retention-days: 14
