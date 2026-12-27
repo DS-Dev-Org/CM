@@ -194,7 +194,9 @@ def watch(root):
         except (ValueError, OSError, subprocess.SubprocessError):
             current = {}
         data.observe(current, time.monotonic(), used)
-        if done.wait(3 if sys.platform == "win32" else 1):
+        # 夹具准备可能不足一秒，先在运行中取得第二个读数，不延长被测步骤。
+        period = 3 if sys.platform == "win32" else 1
+        if done.wait(0.1 if data.count == 1 else period):
             end = memory_events() if start else {}
             events = {k:end[k]-v for k,v in start.items() if k in end and end[k]>=v}
             return dict(data.result(), cgroup_events=events or None)

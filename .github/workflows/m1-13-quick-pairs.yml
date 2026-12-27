@@ -1,0 +1,235 @@
+name: M1-13 双端快检独立配对
+
+on:
+  push:
+    branches: [validation/m1-13-quick-pairs]
+
+cache-mode: read
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        pair: [1, 2, 3, 4, 5]
+        arm: [base, candidate]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: 准备工具链
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component rustfmt --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cm-workspace
+          cache-on-failure: "false"
+          save-if: "false"
+      - name: 探测引导编译并行度
+        run: |
+          sh xtask/src/ci/jobs.sh
+          rustc -Vv
+          cargo -V
+          echo "image=$ImageOS/$ImageVersion"
+          echo 'CARGO_ALIAS_XTASK=run --quiet --locked --package xtask --' >> "$GITHUB_ENV"
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: 对照十二库的入口、测试范围和分路计划
+        run: cargo xtask ci lanes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-lane-plans-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/ci-lanes.json
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-lane-templates-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/ci-lane-templates/*.yml
+          retention-days: 14
+          if-no-files-found: error
+      - name: 在用例计时前准备原生测试 mod
+        run: cargo xtask ci test-mods linux-x64
+      - name: 按范围验收 Rust 测试、文档和示例包
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          if [ "$ARM" = candidate ]; then
+            cp .cargo/config.toml "$RUNNER_TEMP/quick-config.toml"
+            trap 'cp "$RUNNER_TEMP/quick-config.toml" .cargo/config.toml' EXIT
+            printf '\n[profile.test.package.zlib-rs]\nopt-level = 2\n' >> .cargo/config.toml
+          fi
+          cargo xtask ci rust-tests linux-x64
+      - name: 核对三份示例包与原生夹具
+        shell: bash
+        run: |
+          python3 -I -B - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+          def contents(path):
+              with zipfile.ZipFile(path) as archive:
+                  assert archive.testzip() is None
+                  return {name: hashlib.sha256(archive.read(name)).hexdigest() for name in archive.namelist()}
+          packages = {p.name: [sha(p), contents(p)] for p in Path("examples/mods").glob("*/*.cmod")}
+          mods = {p.name: sha(p) for p in Path("target/cm-test-mods/debug").iterdir() if p.suffix in (".dll", ".so")}
+          assert len(packages) == 3 and mods, (list(packages), list(mods))
+          profiles = sorted({json.loads(p.read_bytes())["profile"] for p in
+                             Path("target/debug/.fingerprint").glob("zlib-rs-*/lib-zlib_rs.json")})
+          for meter in Path("target/rust-tests").glob("*/resource-*.json"):
+              sample = json.loads(meter.read_bytes())
+              assert sample["logical_cpu"] == sample["cargo_build_jobs"] == sample["bootstrap_jobs"] > 0
+              print("CM QUICK SAMPLES", meter.stem, sample["resources"]["samples"], sample["resources"]["gaps"])
+          print("CM QUICK PROOF", json.dumps(dict(packages=packages, mods=mods, profiles=profiles), sort_keys=True))
+          PY
+      - name: 保留 JUnit 和各命令退出状态
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-tests-linux-x64-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/rust-tests/linux-x64
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('target/ci-performance/summary.json') != '' }}
+        with:
+          name: cm-performance-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/ci-performance/summary.json
+          retention-days: 90
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && vars.CM_PERF_DETAIL == format('{0}-{1}', github.repository_id, github.sha) && hashFiles('target/ci-performance/diagnostic.json') != '' }}
+        continue-on-error: true
+        with:
+          name: cm-diagnostic-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/ci-performance/diagnostic.json
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+      - run: cargo xtask lint
+      - name: 检查 ABI 生成物与快照
+        env:
+          BASE: 271b476b9fd194f3cf88adf6024bb7ce9abd0c80
+        run: |
+          if ! git cat-file -e "$BASE^{commit}"; then
+            git fetch --no-tags --depth=1 origin "$BASE"
+          fi
+          cargo xtask gen --check --base "$BASE"
+      - name: 检查界面变更
+        id: render
+        env:
+          BASE: 271b476b9fd194f3cf88adf6024bb7ce9abd0c80
+        run: cargo xtask ci render-plan "$BASE"
+      - name: 测量状态栏帧指令数
+        if: steps.render.outputs.run == 'true'
+        run: |
+          if ! command -v valgrind >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends valgrind
+          fi
+          cargo xtask ci render-bench
+      - name: 保存指令数与基准结果
+        if: ${{ !cancelled() && steps.render.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: statusbar-instructions-linux-x64-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/statusbar-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
+      - run: cargo xtask upstream check
+      - name: 测量示例 mod 加载与请求往返
+        run: cargo xtask ci runtime-bench
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-benchmark-linux-x64-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/runtime-benchmark.json
+          if-no-files-found: error
+          retention-days: 14
+
+  abi-layout-windows:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        pair: [1, 2, 3, 4, 5]
+        arm: [base, candidate]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cm-windows-x64-workspace
+          cache-on-failure: "false"
+          save-if: "false"
+      - name: 探测引导编译并行度
+        shell: bash
+        run: |
+          sh xtask/src/ci/jobs.sh
+          rustc -Vv
+          cargo -V
+          echo "image=$ImageOS/$ImageVersion"
+          if [ "${{ matrix.arm }}" = candidate ]; then
+            echo 'CARGO_ALIAS_XTASK=run --quiet --locked --package xtask --' >> "$GITHUB_ENV"
+          fi
+      - name: 在用例计时前准备原生测试 mod
+        run: cargo xtask ci test-mods windows-x64
+      - name: 按范围验收 Rust 测试、文档和示例包
+        run: cargo xtask ci rust-tests windows-x64
+      - name: 核对三份示例包与原生夹具
+        shell: bash
+        run: |
+          python -I -B - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+          def contents(path):
+              with zipfile.ZipFile(path) as archive:
+                  assert archive.testzip() is None
+                  return {name: hashlib.sha256(archive.read(name)).hexdigest() for name in archive.namelist()}
+          packages = {p.name: [sha(p), contents(p)] for p in Path("examples/mods").glob("*/*.cmod")}
+          mods = {p.name: sha(p) for p in Path("target/cm-test-mods/debug").iterdir() if p.suffix in (".dll", ".so")}
+          assert len(packages) == 3 and mods, (list(packages), list(mods))
+          profiles = sorted({json.loads(p.read_bytes())["profile"] for p in
+                             Path("target/debug/.fingerprint").glob("zlib-rs-*/lib-zlib_rs.json")})
+          for meter in Path("target/rust-tests").glob("*/resource-*.json"):
+              sample = json.loads(meter.read_bytes())
+              assert sample["logical_cpu"] == sample["cargo_build_jobs"] == sample["bootstrap_jobs"] > 0
+              print("CM QUICK SAMPLES", meter.stem, sample["resources"]["samples"], sample["resources"]["gaps"])
+          print("CM QUICK PROOF", json.dumps(dict(packages=packages, mods=mods, profiles=profiles), sort_keys=True))
+          PY
+      - name: 保留 JUnit 和各命令退出状态
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-tests-windows-x64-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/rust-tests/windows-x64
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('target/ci-performance/summary.json') != '' }}
+        with:
+          name: cm-performance-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/ci-performance/summary.json
+          retention-days: 90
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && vars.CM_PERF_DETAIL == format('{0}-{1}', github.repository_id, github.sha) && hashFiles('target/ci-performance/diagnostic.json') != '' }}
+        continue-on-error: true
+        with:
+          name: cm-diagnostic-windows-x64-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pair }}-${{ matrix.arm }}
+          path: target/ci-performance/diagnostic.json
+          retention-days: 7
+          if-no-files-found: ignore
