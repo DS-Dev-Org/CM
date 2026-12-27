@@ -28,29 +28,50 @@ def phases(steps):
     return spans if any(s[0] == "build" for s in spans) else None
 
 
+def outcomes(job, prefix):
+    return [s["conclusion"] for s in job["steps"] if s["name"].startswith(prefix)]
+
+
 def cache_origin(api, plan, report, job, actor):
     """只按同一个库、原始运行和尝试核对恢复键。无法证明同父代时排除。"""
     repo = plan["worker"]["repository"]
-    if plan["reuse"] == "cold":
+    if (plan["reuse"] != "rebuild" or job["name"] != "verify"
+            or report.get("cache_policy", {}).get("compiler") != "success"):
         return None
+    path = f"repos/{repo}/actions/jobs/{job['id']}/logs"
     if plan["pipeline"] == "standard":
-        key = report.get("restore", {}).get("sccache", {}).get("key") or ""
+        restored = report.get("restore", {}).get("sccache", {})
+        if restored.get("status") not in ("exact", "prefix") or outcomes(job, "恢复 sccache 快照") != ["success"]:
+            return None
+        key = restored.get("key") or ""
         prefix = plan["cache"]["sccache"]["key_prefix"]
         match = re.fullmatch(re.escape(prefix) + r"(\d+)-(\d+)", key)
         if not match:
             return None
+        log = api(path, binary=True)
+        hits = re.split(rb"(?m)^\S+ Cache hit for(?: (?:restore-)?key)?: ("
+                        + re.escape(prefix.encode()) + rb"[^\r\n]*)\r?$", log)
+        if (len(hits) != 3 or hits[1] != key.encode()
+                or not re.search(rb"(?m)^\S+ Cache restored successfully\r?$", hits[2])):
+            return None
         rid, attempt = match.groups()
         workflow = None
     else:
-        log = api(f"repos/{repo}/actions/jobs/{job['id']}/logs", binary=True)
+        if outcomes(job, "Run jdx/mr-boxington-action@") != ["success"]:
+            return None
+        log = api(path, binary=True)
+        if re.findall(rb"(?m)^\S+   backend: (\w+)\r?$", log) != [b"github"]:
+            return None
         rows = re.findall(rb"(?m)^\S+ Cache hit for (?:restore-)?key: ([\w.-]+)-incremental-([0-9a-f]{40})-run-(\d+)-(\d+)\r?$", log)
         if len(rows) != 1:
             return None
         prefix, workflow, rid, attempt = [s.decode() for s in rows[0]]
-        if prefix != report.get("mbx",{}).get("cache_key") or not re.search(
-                rb"(?m)^\S+ Restored mbx cache from " + re.escape(prefix.encode()) + rb"\r?$", log):
+        restored = re.findall(rb"(?m)^\S+ Restored mbx cache from ([\w.-]+)\r?$", log)
+        if prefix != report.get("mbx",{}).get("cache_key") or restored != [prefix.encode()]:
             return None
         key = f"{prefix}-incremental-{workflow}-run-{rid}-{attempt}"
+    if int(rid) == job["run_id"]:
+        return None
     run = api(f"repos/{repo}/actions/runs/{rid}/attempts/{attempt}")
     title = re.fullmatch(r"CM " + re.escape(plan["platform"]) + r" ([0-9a-f]{40})",run["display_title"])
     if (not title or not worker_identity(run, repo, actor, "main") or run["id"] != int(rid)
@@ -66,12 +87,10 @@ def cold_start(api, plan, job):
     """同一作业内可能再次请求已编译的单元，冷起点由恢复步骤和编译前的目录核验确定。"""
     if plan["reuse"] != "cold" or job["name"] != "verify":
         return None
-    def outcomes(prefix):
-        return [s["conclusion"] for s in job["steps"] if s["name"].startswith(prefix)]
     mbx = plan["pipeline"] == "mbx"
-    if (outcomes("Run actions/cache/restore@") != ["skipped"]
-            or outcomes("恢复 sccache 快照") != ([] if mbx else ["skipped"])
-            or outcomes("Run jdx/mr-boxington-action@") != (["success"] if mbx else [])):
+    if (outcomes(job, "Run actions/cache/restore@") != ["skipped"]
+            or outcomes(job, "恢复 sccache 快照") != ([] if mbx else ["skipped"])
+            or outcomes(job, "Run jdx/mr-boxington-action@") != (["success"] if mbx else [])):
         return None
     repo = plan["worker"]["repository"]
     log = api(f"repos/{repo}/actions/jobs/{job['id']}/logs", binary=True)
@@ -86,12 +105,19 @@ def cold_start(api, plan, job):
     return dict(backend="local", repository=repo, job=job["id"], run=job["run_id"], attempt=job["run_attempt"])
 
 
+def build_job(attempt):
+    # Linux 冒烟另起作业，编译和缓存回执只来自第一项 verify。
+    jobs = attempt["seconds"].get("jobs", [])
+    return jobs[0]["id"] if jobs else None
+
+
 def cold_compiler(plan, report, entry, attempt):
     outcome = report["cache_policy"].get("compiler")
     standard = plan["pipeline"] == "standard"
     local = entry.get("local_sccache" if standard else "local_mbx")
     if (not local or local["backend"] != "local" or local["repository"] != plan["worker"]["repository"]
-            or local["run"] != attempt["id"] or local["attempt"] != attempt["attempt"]):
+            or local["run"] != attempt["id"] or local["attempt"] != attempt["attempt"]
+            or not local.get("job") or local["job"] != build_job(attempt)):
         return False
     if standard:
         checkout = report["build_inputs"]["host"]["inputs"].get("checkout")
@@ -150,7 +176,9 @@ def row(item, entry):
         if version != plan["mbx"]["version"] or hits + misses + bypasses == 0:
             errors.append("mbx-fallback")
     cache = entry.get("pair_cache")
-    if item["mode"] == "rebuild" and (not cache or cache["sha"] != item["parent"]):
+    if item["mode"] == "rebuild" and (not cache or cache["sha"] != item["parent"]
+            or cache.get("repository") != origin[0] or cache.get("run") in (None, origin[1])
+            or not cache.get("runner") or cache["runner"] != build_job(attempt)):
         errors.append("unproven-parent")
     if item["mode"] == "cold" and (cache or report["cache_policy"]["reason"] != "cold start"
             or report["cache_policy"]["dependencies"] != "skipped" or not cold_compiler(plan,report,entry,attempt)

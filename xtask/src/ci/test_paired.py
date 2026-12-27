@@ -151,15 +151,50 @@ class Metrics(unittest.TestCase):
                   measurements=dict(compile=dict(resources=dict(peak=dict(tree_rss_bytes=4096)))))
         self.entry = dict(plan=self.plan, report=self.report, verified=True, digest="sha256:"+"a"*64,
                           attempts=[dict(id=20,attempt=1,url="url",conclusion="success",
-                                         seconds=dict(queue=10,job=40,total=50))],
-                          pair_cache=dict(sha=self.item["parent"]), pair_spans=[["prepare",1,10],["build",7,21]])
+                                         seconds=dict(queue=10,job=40,total=50,jobs=[dict(id=50)]))],
+                          pair_cache=dict(sha=self.item["parent"],run=19,repository="standard",runner=50),
+                          pair_spans=[["prepare",1,10],["build",7,21]])
+
+    def test_sccache_origin_requires_the_actual_restore_job_and_a_separate_producer(self):
+        # 52104794681/1 的恢复键。实际父提交为 b715b36，生产来源为 3c94602。
+        repo = "DS-Dev-Org/CM-build-linux-arm64"
+        prefix = "cm-g1-sccache-linux-arm64-1.95.0-main-"
+        key = prefix + "50022761250-1"
+        sha = "3c94602e09c52f3274cc70e8a1ab4f0f5108562c"
+        run = dict(id=50022761250,run_attempt=1,event="workflow_dispatch",actor=dict(id=367684286),
+                   path=".github/workflows/build.yml",conclusion="success",head_branch="main",
+                   repository=dict(full_name=repo),head_repository=dict(full_name=repo),
+                   display_title="CM linux-arm64 " + sha,head_sha="d802482c330290cd432ec381644688bc24704d24")
+        plan = dict(self.plan,platform="linux-arm64",worker=dict(repository=repo),
+                    cache=dict(sccache=dict(key_prefix=prefix)))
+        log = f"t Cache hit for restore-key: {key}\r\nt Cache restored successfully\r\n".encode()
+        job = dict(id=161113919301,name="verify",run_id=52104794681,
+                   steps=[dict(name="恢复 sccache 快照",conclusion="success")])
+        def resolve(data=log, status="prefix"):
+            def read(path, binary=False):
+                self.assertEqual(path, f"repos/{repo}/actions/" + (
+                    "jobs/161113919301/logs" if binary else "runs/50022761250/attempts/1"))
+                return data if binary else run
+            report = dict(cache_policy=dict(compiler="success"), restore=dict(sccache=dict(status=status,key=key)))
+            return metrics.cache_origin(read,plan,report,job,367684286)
+        self.assertEqual(resolve()["sha"], sha)
+        self.assertIsNone(resolve(status="miss"))
+        self.assertIsNone(resolve(log.splitlines(keepends=True)[0]))
+        self.assertIsNone(resolve(log + log))
+        self.assertIsNone(resolve(log.replace(b"50022761250", b"50022761251")))
+        job["steps"][0]["conclusion"] = "skipped"
+        self.assertIsNone(resolve())
+        job["steps"][0]["conclusion"] = "success"
+        job["run_id"] = run["id"]
+        self.assertIsNone(resolve())
 
     def test_incremental_key_binds_the_worker_commit_not_the_cm_parent(self):
         worker = "11b2e23e5b31c481f3896e099a23eddcdc31044b"
         parent = "8161c119d766f809b0e772d34af7b7ce511497d6"
         prefix = "linux-x64-mbx-g1-target-rust-0f1e5974425d-deps-21f1a909f3e614e8"
         repo = "DS-Dev-Org/CM-build-linux-x64-mbx"
-        log = (f"2026-12-20T11:34:33Z Cache hit for restore-key: {prefix}-incremental-{worker}-run-50540644128-1\n"
+        log = ("2026-12-20T11:34:30Z   backend: github\n"
+               f"2026-12-20T11:34:33Z Cache hit for restore-key: {prefix}-incremental-{worker}-run-50540644128-1\n"
                f"2026-12-20T11:34:40Z Restored mbx cache from {prefix}\n").encode()
         run = dict(id=50540644128, run_attempt=1, event="workflow_dispatch", actor=dict(id=367684286),
                    path=".github/workflows/build.yml", conclusion="success", head_branch="main",
@@ -171,12 +206,18 @@ class Metrics(unittest.TestCase):
                 self.assertEqual(path, f"repos/{repo}/actions/" + (
                     "jobs/50/logs" if binary else "runs/50540644128/attempts/1"))
                 return log if binary else run
-            return metrics.cache_origin(read,plan,dict(mbx=dict(cache_key=expected)),dict(id=50),367684286)
+            job = dict(id=50,name="verify",run_id=20,
+                       steps=[dict(name="Run jdx/mr-boxington-action@abc",conclusion="success")])
+            report = dict(cache_policy=dict(compiler="success"),mbx=dict(cache_key=expected))
+            return metrics.cache_origin(read,plan,report,job,367684286)
         self.assertEqual((resolve()["workflow"],resolve()["sha"]), (worker,parent))
         self.assertIsNone(resolve("outdated"))
         run["head_sha"] = parent
         self.assertIsNone(resolve())
         run["head_sha"] = worker
+        log = log.replace(b"backend: github", b"backend: local")
+        self.assertIsNone(resolve())
+        log = log.replace(b"backend: local", b"backend: github")
         log += log
         self.assertIsNone(resolve())
 
@@ -187,6 +228,9 @@ class Metrics(unittest.TestCase):
         self.assertEqual(sample["hits"],20)
         self.assertEqual(metrics.row(self.item,dict(self.entry,pair_cache=None))["errors"],["unproven-parent"])
         self.assertIn("unproven-parent", metrics.row(self.item,dict(self.entry,pair_cache=dict(sha="z"*40)))["errors"])
+        for wrong in (dict(run=20), dict(repository="other"), dict(runner=51)):
+            entry = dict(self.entry, pair_cache=dict(self.entry["pair_cache"], **wrong))
+            self.assertIn("unproven-parent", metrics.row(self.item,entry)["errors"])
         self.assertIn("program-reuse", metrics.row(self.item,dict(self.entry,report=dict(
             self.report,compile_counts={"host":0})))["errors"])
         fake = dict(self.report,compiler_runs=[dict(driver="other",exit=0)])
@@ -233,7 +277,8 @@ class Metrics(unittest.TestCase):
         entry = dict(self.entry, plan=plan, report=report, pair_cache=None, local_sccache=local)
         sample = metrics.row(cold, entry)
         self.assertEqual((sample["errors"], sample["hits"]), ([], 86))
-        for invalid in (None, dict(local, run=21), dict(local, attempt=2), dict(local, repository="mbx")):
+        for invalid in (None, dict(local, run=21), dict(local, attempt=2), dict(local, repository="mbx"),
+                        dict(local, job=51)):
             self.assertIn("warm-input", metrics.row(cold, dict(entry, local_sccache=invalid))["errors"])
         report["sccache"]["stats"]["cache_hits"]["counts"] = {}
         self.assertFalse(metrics.row(cold, entry)["errors"])
@@ -273,7 +318,9 @@ class Metrics(unittest.TestCase):
             cache_policy=dict(reason="cold start",dependencies="skipped",compiler="success"),
             mbx=dict(version="2.1.0",cache_key="",cache_hit=None,cache_save_eligible=None,cache_save_reason="",
                      compilations=dict(hits=0,misses=8,bypasses=238)))
-        attempt = dict(self.entry["attempts"][0],id=job["run_id"])
+        attempt = deepcopy(self.entry["attempts"][0])
+        attempt.update(id=job["run_id"])
+        attempt["seconds"]["jobs"] = [dict(id=job["id"]), dict(id=51)]
         entry = dict(self.entry,attempts=[attempt],plan=plan,report=report,pair_cache=None,local_mbx=local)
         cold = dict(self.item,mode="cold")
         self.assertFalse(metrics.row(cold,entry)["errors"])
