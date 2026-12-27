@@ -8,6 +8,8 @@
 mod fixture;
 #[path = "fixture/managed.rs"]
 mod managed;
+#[path = "fixture/receipt.rs"]
+mod receipt;
 
 use cm_runtime::{
     config::Options,
@@ -15,6 +17,7 @@ use cm_runtime::{
     state::{self, Command as State},
     store::{Change, OpenOptions, Store},
 };
+use serde_json::json;
 use std::io::{BufRead, IsTerminal, Write};
 use std::{fs, path::Path, process::Stdio};
 
@@ -36,6 +39,18 @@ fn value(home: &Path) -> Vec<u8> {
     fs::read(Path::new(row["path"].as_str().unwrap()).join("value")).unwrap()
 }
 
+fn checked_start(test: &str, expected: serde_json::Value) -> Option<std::path::PathBuf> {
+    assert_eq!(std::thread::current().name(), Some(test));
+    let is_child = std::env::var_os("CM_FIXTURE_HOME").is_some();
+    assert_eq!(is_child, std::env::var_os(receipt::RECEIPT).is_some());
+    if is_child {
+        return managed::start(test);
+    }
+    let harness = managed::Harness::new();
+    receipt::run(&mut harness.child(test), test, expected);
+    None
+}
+
 #[test]
 fn query_and_ownership() {
     let Some(home) = managed::start("query_and_ownership") else {
@@ -54,7 +69,8 @@ fn query_and_ownership() {
 
 #[test]
 fn restart_and_rollback() {
-    let Some(home) = managed::start("restart_and_rollback") else {
+    let expected = json!([b"42", "state_ownership"]);
+    let Some(home) = checked_start("restart_and_rollback", expected) else {
         return;
     };
     let options = Options::default();
@@ -83,12 +99,10 @@ fn restart_and_rollback() {
     );
     assert_eq!(value(&home), b"42");
     let exe = std::env::current_exe().unwrap();
-    assert!(
-        managed::child(&exe, &home, "read_after_restart")
-            .arg("--ignored")
-            .status()
-            .unwrap()
-            .success()
+    receipt::run(
+        managed::child(&exe, &home, "read_after_restart").arg("--ignored"),
+        "read_after_restart",
+        json!([b"42", b"restarted", "state_busy"]),
     );
     Store::open(OpenOptions {
         home: &home,
@@ -97,25 +111,27 @@ fn restart_and_rollback() {
     .unwrap()
     .change(Change::Remove("example"))
     .unwrap();
-    assert_eq!(value(&home), b"42");
-    assert!(
-        state::run(
-            &home,
-            State::Clean {
-                id: "example",
-                confirm: "other"
-            },
-            &options
-        )
-        .is_err()
-    );
+    let saved = value(&home);
+    assert_eq!(saved, b"42");
+    let refused = state::run(
+        &home,
+        State::Clean {
+            id: "example",
+            confirm: "other",
+        },
+        &options,
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, "state_ownership");
+    receipt::finish(json!([saved, refused.code]));
 }
 
 #[test]
 #[ignore = "child"]
 fn read_after_restart() {
     let home = managed::start("read_after_restart").unwrap();
-    assert_eq!(value(&home), b"42");
+    let saved = value(&home);
+    assert_eq!(saved, b"42");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -130,15 +146,53 @@ fn read_after_restart() {
             .await
             .unwrap();
         assert_eq!(echo, b"restarted");
-        assert_eq!(
-            Hub::load(&home, &Options::default())
-                .await
-                .err()
-                .unwrap()
-                .code,
-            "state_busy"
-        );
+        let code = Hub::load(&home, &Options::default())
+            .await
+            .err()
+            .unwrap()
+            .code;
+        assert_eq!(code, "state_busy");
+        receipt::finish(json!([saved, echo, code]));
     });
+}
+
+#[test]
+fn rejects_skipped_or_incomplete_helper() {
+    let dir = cm_test_support::TempHome::new().unwrap();
+    let home = dir.path().join("profile");
+    let path = dir.path().join("receipt.json");
+    let exe = std::env::current_exe().unwrap();
+    let empty = managed::child(&exe, &home, "read_after_restart_missing")
+        .arg("--ignored")
+        .env(receipt::RECEIPT, &path)
+        .output()
+        .unwrap();
+    assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("running 0 tests"));
+    let result = json!([b"42", b"restarted", "state_busy"]);
+    let expected = receipt::record(&path, "read_after_restart", result);
+    let check = |ok| receipt::verify(ok, &path, &expected);
+    assert_eq!(check(empty.status.success()), Err("缺少有效的断言回执"));
+    for (field, value) in [
+        (0usize, json!("stale")),
+        (1, json!("busy_writer")),
+        (2, json!([b"42", b"restarted"])),
+    ] {
+        let mut wrong = expected.clone();
+        wrong[field] = value;
+        fs::write(&path, wrong.to_string()).unwrap();
+        assert_eq!(check(true), Err("用例或断言结果不符"));
+    }
+    fs::write(&path, expected.to_string()).unwrap();
+    let failed = managed::child(&exe, &home, "read_after_restart")
+        .arg("--invalid-test-option")
+        .env(receipt::RECEIPT, &path)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("invalid-test-option"));
+    assert_eq!(check(failed.status.success()), Err("子进程异常退出"));
+    check(true).unwrap();
 }
 
 #[test]
@@ -159,7 +213,8 @@ fn lease_holder() {
 
 #[test]
 fn stdio_lease_and_interruption() {
-    let Some(home) = managed::start("stdio_lease_and_interruption") else {
+    let expected = json!(["state_busy", "state_busy", true, b"42"]);
+    let Some(home) = checked_start("stdio_lease_and_interruption", expected) else {
         return;
     };
     install(&home);
@@ -175,53 +230,65 @@ fn stdio_lease_and_interruption() {
     assert!(lines.any(|s| s.unwrap().contains("lease-held")));
     let busy = state::run(&home, State::Checkpoint, &Options::default()).unwrap_err();
     assert_eq!(busy.code, "state_busy");
-    assert!(state::write(&home, "example", "value", b"43").is_err());
+    let write = state::write(&home, "example", "value", b"43").unwrap_err();
+    assert_eq!(write.code, "state_busy");
     child.kill().unwrap();
-    child.wait().unwrap();
-    assert_eq!(run(&home, State::Checkpoint)["complete"], true);
-    assert_eq!(value(&home), b"42");
+    assert!(!child.wait().unwrap().success());
+    let checkpoint = run(&home, State::Checkpoint);
+    let complete = checkpoint["complete"].as_bool().unwrap();
+    assert!(complete);
+    let saved = value(&home);
+    assert_eq!(saved, b"42");
+    receipt::finish(json!([busy.code, write.code, complete, saved]));
 }
 
 #[test]
 fn terminal_lease() {
-    let Some(home) = managed::start("terminal_lease") else {
+    let Some(home) = checked_start("terminal_lease", json!(true)) else {
         return;
     };
     install(&home);
     state::write(&home, "example", "value", b"42").unwrap();
     let python = if cfg!(windows) { "python" } else { "python3" };
-    let status = std::process::Command::new(python)
-        .args(["-I", "-B"])
-        .arg(
-            std::env::current_dir()
-                .unwrap()
-                .join("tests/fixture/terminal.py"),
-        )
-        .arg(std::env::current_exe().unwrap())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    assert_eq!(run(&home, State::Checkpoint)["complete"], true);
+    let script = std::env::current_dir()
+        .unwrap()
+        .join("tests/fixture/terminal.py");
+    receipt::run(
+        std::process::Command::new(python)
+            .args(["-I", "-B"])
+            .arg(script)
+            .arg(std::env::current_exe().unwrap()),
+        "terminal_owner",
+        json!({"tty": true, "value": b"42", "writer": true}),
+    );
+    let checkpoint = run(&home, State::Checkpoint);
+    let complete = checkpoint["complete"].as_bool().unwrap();
+    assert!(complete);
+    receipt::finish(json!(complete));
 }
 
 #[test]
 #[ignore = "child"]
 fn terminal_owner() {
-    assert!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    assert!(tty);
     let home = managed::start("terminal_owner").unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap();
     let hub = rt.block_on(Hub::load(&home, &Options::default())).unwrap();
-    assert_eq!(value(&home), b"42");
+    let saved = value(&home);
+    assert_eq!(saved, b"42");
     let exe = std::env::current_exe().unwrap();
-    let check = managed::child(&exe, &home, "busy_writer")
-        .arg("--ignored")
-        .output()
-        .unwrap();
-    assert!(check.status.success(), "{check:?}");
+    let writer = receipt::run(
+        managed::child(&exe, &home, "busy_writer").arg("--ignored"),
+        "busy_writer",
+        json!(["state_busy", "state_busy", b"42"]),
+    );
     drop(hub);
+    let checked = writer.status.success();
+    receipt::finish(json!({"tty": tty, "value": saved, "writer": checked}));
     println!("terminal-checked");
     std::io::stdout().flush().unwrap();
 }
@@ -230,19 +297,17 @@ fn terminal_owner() {
 #[ignore = "child"]
 fn busy_writer() {
     let home = managed::start("busy_writer").unwrap();
-    assert_eq!(
-        state::write(&home, "example", "value", b"43")
-            .unwrap_err()
-            .code,
-        "state_busy"
-    );
-    assert_eq!(
-        state::run(&home, State::Checkpoint, &Options::default())
-            .unwrap_err()
-            .code,
-        "state_busy"
-    );
-    assert_eq!(value(&home), b"42");
+    let write = state::write(&home, "example", "value", b"43")
+        .unwrap_err()
+        .code;
+    assert_eq!(write, "state_busy");
+    let checkpoint = state::run(&home, State::Checkpoint, &Options::default())
+        .unwrap_err()
+        .code;
+    assert_eq!(checkpoint, "state_busy");
+    let saved = value(&home);
+    assert_eq!(saved, b"42");
+    receipt::finish(json!([write, checkpoint, saved]));
 }
 
 #[cfg(feature = "fault-injection")]

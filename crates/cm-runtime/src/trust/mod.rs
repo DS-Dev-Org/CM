@@ -237,6 +237,8 @@ fn collect_verifier(mut child: Child, timeout: Duration) -> Result<Vec<u8>, Load
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            #[cfg(all(test, windows))]
+            Err(error) => panic!("verifier poll failed: {error}"),
             _ => {
                 // Descendants must not retain the pipes beyond the verifier deadline.
                 #[cfg(not(windows))]
@@ -264,6 +266,8 @@ fn collect_verifier(mut child: Child, timeout: Duration) -> Result<Vec<u8>, Load
         .ok()
         .and_then(Result::ok)
         .ok_or_else(|| failure("verifier diagnostics failed"))?;
+    #[cfg(all(test, windows))]
+    windows::tests::observe(status, stdout.len() as u64, &stderr);
     if status.is_none_or(|s| !s.success())
         || stdout.len() as u64 > LIMIT
         || stderr.len() as u64 > LIMIT
