@@ -285,62 +285,80 @@ def verify_extensions(binary, fixtures):
     with tempfile.TemporaryDirectory(prefix="cm-extensions-") as directory, model_server() as (url, requests):
         root = Path(directory).resolve()
         home, cm, env, run = setup(binary, fixtures, root, url)
-        listing = json.loads(run("mod", "list", "--json").stdout)
-        if (set(listing["mods"]) != {"editor", "quiet", "toolkit"}
-                or listing["disabled"]["telemetry"] != ["quiet"]
-                or listing["disabled"]["banner"] != ["user"]
-                or listing["disabled"]["tools.web_search"] != ["toolkit"]
-                or not any(row["point"] == "command.replace" and row["resource"] == "/status"
-                           and row["owner"] == "editor" and row["active"]
-                           for row in listing["mods"]["editor"]["extensions"])):
-            raise AssertionError("cm mod list 未列出三份 mod 的实际占用")
-        command = run("hello")
-        if "CM extension active" not in command.stdout or "command finished" not in command.stderr:
-            raise AssertionError("CLI 命令或执行后拦截缺失")
-        if "added by editor" not in " ".join(run("--help").stdout.split()):
-            raise AssertionError("CLI 帮助缺少 mod 归属")
-        if "added by editor" in run("--safe-mode", "--help").stdout:
-            raise AssertionError("安全模式仍启用了 mod 命令")
-        print("CM CLI 命令、归属与三 mod 列表通过", flush=True)
-        run("exec", "--skip-git-repo-check", "Use greet for Sam.")
-        check_turn(requests)
-        print("CM 模型请求、工具 schema、禁用与执行结果通过", flush=True)
-        config = cm / "cm-runtime.toml"
-        original = config.read_text(encoding="utf-8")
-        for name in ("searcher", "filter"):
-            package = next(cm.glob(f"{name}-*.cmod"))
-            package.chmod(0o600)
-            package.rename(cm / "mods" / package.name)
-        # 对比同一提供方、同一模型的真实工具声明。两轮均不调用外部搜索。
-        def search_specs(request):
-            return [tool for tool in advertised(request)
-                    if tool.get("name") in ("run", "web_search") or tool["type"] == "web_search"]
-
-        config.write_text("format_version=2\nenabled=['quiet']\n", encoding="utf-8")
-        run("exec", "--skip-git-repo-check", "Check default tools.")
-        config.write_text("format_version=2\nenabled=['quiet','filter']\n", encoding="utf-8")
-        result = run("exec", "--skip-git-repo-check", "Check available tools.")
-        if (len(requests) != 4 or not search_specs(requests[2])
-                or search_specs(requests[2]) != search_specs(requests[3])
-                or "requires an active tool.replace:web_search" not in result.stderr):
-            raise AssertionError("未选择替代者时应保留默认搜索并拒绝包装")
-        config.write_text(
-            "format_version=2\nenabled=['quiet','filter','searcher']\n"
-            "[exclusive]\n\"tool.replace:web_search\"='searcher'\n", encoding="utf-8")
-        run("exec", "--skip-git-repo-check", "Use the local search provider.")
-        if len(requests) != 6 or not any(
-            tool.get("name") == "web_search" and tool["type"] == "function"
-            for tool in advertised(requests[4])
-        ) or not any(
-            item.get("call_id") == "query" and "filtered-hit" in str(item.get("output"))
-            for item in requests[5]["input"]
-        ):
-            raise AssertionError("搜索替代 mod 未收到改写后的关键词或模型未收到处理后的结果")
-        print("CM 默认搜索保持不变，选用替代 mod 后改写关键词与结果通过", flush=True)
-        config.write_text(original, encoding="utf-8")
+        check_cli(run)
+        check_combination(run, requests)
+        check_search(cm, run, requests)
         if os.name == "posix":
-            config.write_text(original.replace("banner=false", "banner=true"), encoding="utf-8")
-            check_tui(binary, root, env, True)
-            config.write_text(original, encoding="utf-8")
-            check_tui(binary, root, env, False)
-            print("CM 重启横幅、斜杠菜单和拦截通过", flush=True)
+            check_banners(binary, root, cm, env)
+
+
+def check_cli(run):
+    listing = json.loads(run("mod", "list", "--json").stdout)
+    if (set(listing["mods"]) != {"editor", "quiet", "toolkit"}
+            or listing["disabled"]["telemetry"] != ["quiet"]
+            or listing["disabled"]["banner"] != ["user"]
+            or listing["disabled"]["tools.web_search"] != ["toolkit"]
+            or not any(row["point"] == "command.replace" and row["resource"] == "/status"
+                       and row["owner"] == "editor" and row["active"]
+                       for row in listing["mods"]["editor"]["extensions"])):
+        raise AssertionError("cm mod list 未列出三份 mod 的实际占用")
+    command = run("hello")
+    if "CM extension active" not in command.stdout or "command finished" not in command.stderr:
+        raise AssertionError("CLI 命令或执行后拦截缺失")
+    if "added by editor" not in " ".join(run("--help").stdout.split()):
+        raise AssertionError("CLI 帮助缺少 mod 归属")
+    if "added by editor" in run("--safe-mode", "--help").stdout:
+        raise AssertionError("安全模式仍启用了 mod 命令")
+    print("CM CLI 命令、归属与三 mod 列表通过", flush=True)
+
+
+def check_combination(run, requests):
+    run("exec", "--skip-git-repo-check", "Use greet for Sam.")
+    check_turn(requests)
+    print("CM 模型请求、工具 schema、禁用与执行结果通过", flush=True)
+
+
+def check_search(cm, run, requests):
+    config = cm / "cm-runtime.toml"
+    original = config.read_text(encoding="utf-8")
+    for name in ("searcher", "filter"):
+        package = next(cm.glob(f"{name}-*.cmod"))
+        package.chmod(0o600)
+        package.rename(cm / "mods" / package.name)
+    # 对比同一提供方、同一模型的真实工具声明。两轮均不调用外部搜索。
+    def search_specs(request):
+        return [tool for tool in advertised(request)
+                if tool.get("name") in ("run", "web_search") or tool["type"] == "web_search"]
+
+    config.write_text("format_version=2\nenabled=['quiet']\n", encoding="utf-8")
+    run("exec", "--skip-git-repo-check", "Check default tools.")
+    config.write_text("format_version=2\nenabled=['quiet','filter']\n", encoding="utf-8")
+    result = run("exec", "--skip-git-repo-check", "Check available tools.")
+    if (len(requests) != 4 or not search_specs(requests[2])
+            or search_specs(requests[2]) != search_specs(requests[3])
+            or "requires an active tool.replace:web_search" not in result.stderr):
+        raise AssertionError("未选择替代者时应保留默认搜索并拒绝包装")
+    config.write_text(
+        "format_version=2\nenabled=['quiet','filter','searcher']\n"
+        "[exclusive]\n\"tool.replace:web_search\"='searcher'\n", encoding="utf-8")
+    run("exec", "--skip-git-repo-check", "Use the local search provider.")
+    if len(requests) != 6 or not any(
+        tool.get("name") == "web_search" and tool["type"] == "function"
+        for tool in advertised(requests[4])
+    ) or not any(
+        item.get("call_id") == "query" and "filtered-hit" in str(item.get("output"))
+        for item in requests[5]["input"]
+    ):
+        raise AssertionError("搜索替代 mod 未收到改写后的关键词或模型未收到处理后的结果")
+    print("CM 默认搜索保持不变，选用替代 mod 后改写关键词与结果通过", flush=True)
+    config.write_text(original, encoding="utf-8")
+
+
+def check_banners(binary, root, cm, env):
+    config = cm / "cm-runtime.toml"
+    original = config.read_text(encoding="utf-8")
+    config.write_text(original.replace("banner=false", "banner=true"), encoding="utf-8")
+    check_tui(binary, root, env, True)
+    config.write_text(original, encoding="utf-8")
+    check_tui(binary, root, env, False)
+    print("CM 重启横幅、斜杠菜单和拦截通过", flush=True)

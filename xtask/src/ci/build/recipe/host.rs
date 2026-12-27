@@ -20,6 +20,17 @@ pub(in crate::ci::build) fn host(
     // 与 Windows 一样走系统 Git，保留 Cargo.lock 固定的修订和 HTTPS 校验。
     if platform.host.ends_with("-apple-darwin") {
         build.env("CARGO_NET_GIT_FETCH_WITH_CLI", "true");
+    } else if platform.host.ends_with("-linux-gnu") {
+        if let Some(epoch) = crate::upstream::pinned_epoch(root)? {
+            build.env("SOURCE_DATE_EPOCH", epoch.to_string());
+        }
+    } else if platform.host.ends_with("-windows-msvc") {
+        let mut flags = std::env::var_os("_LINK_").unwrap_or_default();
+        if !flags.is_empty() {
+            flags.push(" ");
+        }
+        flags.push("/Brepro");
+        build.env("_LINK_", flags);
     }
     build.args([
         "build",
@@ -43,11 +54,77 @@ pub(in crate::ci::build) fn host(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ci::capture;
+    use std::fs;
+
+    #[test]
+    fn host_epoch_follows_the_pin_instead_of_patch_replay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let repo = root.join("target/upstream/codex");
+        let upstream = repo.join("codex-rs");
+        fs::create_dir_all(&upstream)?;
+        fs::write(
+            upstream.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel='1.99.1'\n",
+        )?;
+        let git = || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(&repo)
+                .args(["-c", "user.name=CM", "-c", "user.email=cm@example.org"]);
+            cmd
+        };
+        capture(git().args(["init", "--quiet"]))?;
+        let mut pins = Vec::new();
+        for seconds in ["1700000000", "1700000123"] {
+            capture(
+                git()
+                    .env("GIT_COMMITTER_DATE", format!("@{seconds} +0000"))
+                    .args(["commit", "--allow-empty", "--no-gpg-sign", "-m", seconds]),
+            )?;
+            let sha = capture(git().args(["rev-parse", "HEAD"]))?;
+            pins.push((String::from_utf8(sha.stdout)?, seconds));
+        }
+        let pin = |sha: &str| {
+            fs::write(
+                root.join("upstream.toml"),
+                format!(
+                    "repository='fixture'\ntag='rust-v1'\ncommit='{}'\nbranch='cm/integration'\n",
+                    sha.trim()
+                ),
+            )
+        };
+        assert!(crate::upstream::pinned_epoch(root).is_err());
+        pin(&"0".repeat(40))?;
+        assert!(crate::upstream::pinned_epoch(root).is_err());
+        for (sha, seconds) in pins {
+            pin(&sha)?;
+            for platform in crate::ci::PLATFORMS {
+                for cache in [Cache::Sccache, Cache::Mbx] {
+                    let cmd = host(root, &upstream, platform, cache)?;
+                    let value = |name: &str| {
+                        cmd.get_envs()
+                            .find(|(key, _)| *key == name)
+                            .and_then(|(_, v)| v?.to_str())
+                    };
+                    assert_eq!(
+                        value("SOURCE_DATE_EPOCH"),
+                        platform.name.starts_with("linux-").then_some(seconds)
+                    );
+                    assert_eq!(
+                        value("_LINK_").is_some_and(|s| s.ends_with("/Brepro")),
+                        platform.name.starts_with("windows-")
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn apple_host_uses_system_git_for_locked_submodules_in_both_pipelines() {
         let repo = tempfile::tempdir().unwrap();
-        std::fs::write(
+        fs::write(
             repo.path().join("rust-toolchain.toml"),
             "[toolchain]\nchannel='1.99.1'\n",
         )

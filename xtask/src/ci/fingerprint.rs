@@ -489,6 +489,8 @@ fn environment(
                     | "CFLAGS"
                     | "CXXFLAGS"
                     | "LDFLAGS"
+                    | "LINK"
+                    | "_LINK_"
                     | "SDKROOT"
                     | "MACOSX_DEPLOYMENT_TARGET"
                     | "VCToolsVersion"

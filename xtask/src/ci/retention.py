@@ -78,9 +78,9 @@ def keep(report, row, directory=METRICS):
 
 
 def controller(state, directory=METRICS):
-    records = [*state.get("controller_jobs", []), *state.get("results", [])]
-    rows = [dict(summary(item["performance"]), role="quick" if "plan" not in item else "accept")
-            for item in records if item.get("performance")]
+    rows = [dict(summary(item["performance"]), role=role)
+            for group, role in (("controller_jobs", "quick"), ("results", "accept"))
+            for item in state.get(group, []) if item.get("performance")]
     for producer in state.get("flow",{}).get("productions",{}).values():
         if producer.get("verified") and producer.get("performance"):
             rows.append(dict(summary(producer["performance"]), role="produce"))
