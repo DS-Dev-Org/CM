@@ -1,0 +1,39 @@
+name: M1-15 覆盖审阅和移交对照
+on:
+  push:
+    branches: [validation/m1-15-test-handoff]
+
+permissions:
+  contents: read
+  actions: read
+cache-mode: none
+
+jobs:
+  replay:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: 锁定 3.3 确认的调度程序
+        run: |
+          git diff --exit-code c8c34de18ee071b2ad79f09c748983f7fa79c927 HEAD -- . \
+            ':(exclude).github/workflows/m1-15-test-handoff.yml' ':(exclude)xtask/src/ci/test_handoff.py' ':(exclude)docs/test-handoff.md'
+      - name: 核对作者快检、关联清单和故障对照
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in 18005000217 18005025006 17833262003; do
+            gh api "repos/DS-Dev-Org/CM/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$id.zip"
+            gh api "repos/DS-Dev-Org/CM/actions/artifacts/$id" > "$RUNNER_TEMP/$id.json"
+          done
+      - name: 生成样例并回放拒绝条件
+        run: python3 -I -B xtask/src/ci/test_handoff.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/handoff/
+          retention-days: 14
+          if-no-files-found: error
