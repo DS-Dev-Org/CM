@@ -12,7 +12,7 @@ pub(in crate::ci::build) fn tests(
     root: &Path,
     platform: &Platform,
     mode: Cache,
-    selected: &[&Fingerprint],
+    first: &Fingerprint,
 ) -> Result<Command> {
     let runner = tools::runner(root, platform)?;
     let target = root.join(super::super::nextest::TARGET);
@@ -32,25 +32,22 @@ pub(in crate::ci::build) fn tests(
             "--message-format",
             "json",
         ]);
-    if let [fp] = selected {
-        let Unit::Test {
-            package,
-            target,
-            kind_name,
-        } = &fp.unit
-        else {
-            return Err("非测试目标".into());
-        };
-        cmd.args(["-p", package]);
-        match kind_name.as_str() {
-            "test" => cmd.args(["--test", target]),
-            "bin" => cmd.args(["--bin", target]),
-            "lib" | "proc-macro" => cmd.arg("--lib"),
-            _ => return Err("未知测试类型".into()),
-        };
-    } else {
-        cmd.arg("--workspace");
-    }
+    let Unit::Test {
+        package,
+        target,
+        kind_name,
+    } = &first.unit
+    else {
+        return Err("非测试目标".into());
+    };
+    // Cargo 会合并所选包的依赖特性，完整构建与补建必须使用同一个包范围。
+    cmd.args(["-p", package]);
+    match kind_name.as_str() {
+        "test" => cmd.args(["--test", target]),
+        "bin" => cmd.args(["--bin", target]),
+        "lib" | "proc-macro" => cmd.arg("--lib"),
+        _ => return Err("未知测试类型".into()),
+    };
 
     tools::test_environment(root, platform, &mut cmd)?;
     Ok(cmd)

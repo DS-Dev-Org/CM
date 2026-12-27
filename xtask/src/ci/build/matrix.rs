@@ -435,7 +435,11 @@ fn verify_groups(
 pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     use super::nextest;
     use crate::ci::fingerprint::Unit;
-    let temp = tempfile::tempdir()?;
+    // Windows 默认 TEMP 可能含 8.3 短名称，搬迁后仍需通过原生完整路径校验。
+    let temp = match super::windows_temp(platform)? {
+        Some(dir) => dir,
+        None => tempfile::tempdir()?,
+    };
     let before = temp.path().join("before");
     let after = temp.path().join("after");
     let files = capture(command(source, "git").args([
@@ -468,19 +472,21 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         .iter()
         .filter(|fp| matches!(fp.unit, Unit::Test { .. }))
         .collect::<Vec<_>>();
-    let files = nextest::compile(
-        &before,
-        platform,
-        Cache::None,
-        &cargo,
-        &tests,
-        &mut json!({}),
-    )?;
     let mut programs = programs::Programs::new();
-    for fp in tests {
-        let key = fp.unit.key();
-        let p = programs::Program::record(&before, fp.clone(), &files[&key])?;
-        programs.insert(key, p);
+    for batch in super::batches::plan(&tests, tests.len()).into_values() {
+        let files = nextest::compile(
+            &before,
+            platform,
+            Cache::None,
+            &cargo,
+            &batch,
+            &mut json!({}),
+        )?;
+        for fp in batch {
+            let key = fp.unit.key();
+            let p = programs::Program::record(&before, fp.clone(), &files[&key])?;
+            programs.insert(key, p);
+        }
     }
     let helper = units
         .iter()
@@ -518,6 +524,21 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
         ]),
     )?;
     println!("{}", std::str::from_utf8(&result.stdout)?);
+    for key in ["test-cm-runtime-test-settings", "test-xtask-bin-xtask"] {
+        let full = programs.get(key).ok_or("缺少跨包特性对照目标")?;
+        let single = nextest::compile(
+            &before,
+            platform,
+            Cache::None,
+            &cargo,
+            &[&full.fingerprint],
+            &mut json!({}),
+        )?;
+        if fingerprint::hash_file(&single[key])? != full.sha256 {
+            return Err(format!("完整构建与单项补建的程序不一致 {key}").into());
+        }
+        println!("package scope {key} {}", full.sha256);
+    }
     programs.retain(|key, _| matches!(key.as_str(), "test-cargo-cm-test-author" | "aux-cargo-cm"));
     let author = &programs["test-cargo-cm-test-author"].fingerprint;
     let single = nextest::compile(
@@ -531,7 +552,7 @@ pub(in crate::ci) fn verify_move(source: &Path, platform: &Platform) -> Result {
     if single.len() != 1 {
         return Err("单独构建额外生成了目标".into());
     }
-    // 单目标编译可能改变 Cargo 统一特性选取，作者程序和测试必须成对取自最后一次编译。
+    // 作者程序和测试必须成对取自最后一次编译。
     let current = programs::Program::record(&before, author.clone(), &single[&author.unit.key()])?;
     programs.insert(author.unit.key(), current);
     programs.insert(

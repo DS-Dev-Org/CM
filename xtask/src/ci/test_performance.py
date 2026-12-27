@@ -98,12 +98,18 @@ class Performance(unittest.TestCase):
             report["steps"]["compile"].update(status="failed", error=key)
             retention.keep(report,row,root)
             self.assertIn("compile",json.loads((root/"diagnostic.json").read_bytes())["failed"])
+            quick = dict(row, entry="quick", pipeline="quick", job=41, artifact=42)
             state = dict(batch=dict(dispatch=report,candidate=dict(source=dict(sha="b"*40))),
-                         results=[{"plan":{},"performance":row}])
+                         controller_jobs=[dict(plan=dict(role="quick"), performance=quick)],
+                         results=[{"plan":{},"performance":row}],
+                         flow=dict(productions={"p":dict(verified=True, performance=row)}))
             retention.controller(state, root/"control")
             control = json.loads((root/"control/summary.json").read_bytes())
             self.assertEqual(control["source"], "b"*40)
-            self.assertEqual(control["rows"], [dict(json.loads((root/"summary.json").read_bytes()),role="accept")])
+            saved_row = json.loads((root/"summary.json").read_bytes())
+            self.assertEqual(control["rows"], [
+                dict(saved_row, entry="quick", pipeline="quick", job=41, artifact=42, role="quick"),
+                dict(saved_row, role="accept"), dict(saved_row, role="produce")])
             self.assertNotIn(key,"".join(f.read_text() for f in root.rglob("*.json")))
 
     def test_linker_observation_excludes_gaps_and_counts_overlap_once(self):
