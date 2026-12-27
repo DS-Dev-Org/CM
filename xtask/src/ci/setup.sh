@@ -35,6 +35,20 @@ if [[ ${CM_TEST_COLD:-} == true ]]; then
 elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   export CARGO_HOME=C:/cmc CARGO_NET_GIT_FETCH_WITH_CLI=true
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
+  if [[ ${GITHUB_REF:-} == refs/heads/ci-test && ${6:-} == setup* ]]; then
+    # 仅在独立验证分支比较两套命令，日志不含进程、路径或环境原文。
+    python -I -B - <<'PY'
+import os, runpy, subprocess
+process_table = runpy.run_path("xtask/src/ci/resources.py")["process_table"]
+for shell in ("powershell.exe", "pwsh.exe"):
+    try:
+        own = [rss for pid, _, _, rss, _ in process_table(shell) if pid == os.getpid()]
+        status = "ok" if len(own) == 1 and own[0] > 0 else "missing-self"
+    except (OSError, subprocess.SubprocessError) as error:
+        status = type(error).__name__
+    print(f"CM sampler check shell={shell} status={status}")
+PY
+  fi
 fi
 if [[ ${AUDITWHEEL_POLICY:-} == manylinux_2_28 ]]; then
   # openssl-src 的 Configure 和 Unix Makefile 模板都需要 Perl 模块。

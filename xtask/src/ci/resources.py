@@ -25,7 +25,7 @@ def parse_table(raw, windows):
             continue
 
 
-def process_table():
+def process_table(shell="pwsh.exe"):
     if sys.platform == "linux":
         ticks = os.sysconf("SC_CLK_TCK")
         page = os.sysconf("SC_PAGE_SIZE")
@@ -42,7 +42,7 @@ def process_table():
                "ProcessId,ParentProcessId,Name,WorkingSetSize,UserModeTime,KernelModeTime | "
                "ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.ProcessId,$_.ParentProcessId,"
                "$_.WorkingSetSize,($_.UserModeTime+$_.KernelModeTime),$_.Name }")
-        raw = subprocess.check_output(["powershell.exe","-NoProfile","-NonInteractive","-Command",cmd],
+        raw = subprocess.check_output([shell,"-NoProfile","-NonInteractive","-Command",cmd],
                                       stderr=subprocess.DEVNULL, timeout=10)
         yield from parse_table(raw, True)
     elif sys.platform == "darwin":
