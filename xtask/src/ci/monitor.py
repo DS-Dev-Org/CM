@@ -248,6 +248,8 @@ def collect(api, entry, actor, batch=None):
             require(report["platform"] == plan["platform"], "计量目标不符")
             steps = [s for j in executed for s in j["steps"]]
             entry["performance"] = performance.document(report, "worker", steps)
+            # Linux 的原生冒烟另有作业，Rust 计量归属先执行的 verify。
+            entry["performance"].update(job=executed[0]["id"], artifact=entry["artifact_id"])
             attempt["usage"]["cache_download_bytes"] = measurements.downloads(read, plan, executed[0], report)
             entry["performance"]["transfers"] = {
                 k:attempt["usage"].get(k) for k in ("upload_bytes","download_bytes","cache_download_bytes")}
