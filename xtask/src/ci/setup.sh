@@ -36,6 +36,38 @@ elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   export CARGO_HOME=C:/cmc CARGO_NET_GIT_FETCH_WITH_CLI=true
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
 fi
+# M1-14 只读验证。保留 Cargo 路径，隔离本作业恢复的依赖和引导产物。
+if [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/ci-test &&
+      ${GITHUB_JOB:-} == verify && ${CM_PLAN:-} =~ '"purpose"'[[:space:]]*:[[:space:]]*'"manual"' &&
+      ${CM_PLAN:-} =~ '"reuse"'[[:space:]]*:[[:space:]]*'"rebuild"' ]]; then
+  trap 'echo "CM path probe stopped at line $LINENO" >&2' ERR
+  [[ ${GITHUB_REPOSITORY:-} == DS-Dev-Org/CM-build-* ]]
+  [[ $# == 8 && $1 == cargo && $2 == xtask && $3 == ci && $5 == --stage && $7 == --cache ]]
+  [[ ${GITHUB_RUN_ID:?} =~ ^[0-9]+$ && -d ${RUNNER_TEMP:?} ]]
+  [[ $(pwd -P) == "$(cd "${GITHUB_WORKSPACE:?}/cm" && pwd -P)" ]]
+  home="${HOME:?}/.cargo"
+  if [[ $RUNNER_OS == Windows ]]; then home=C:/cmc; fi
+  [[ -d "$home" && ! -L "$home" ]]
+  root=$(cd "$home" && pwd -P)
+  [[ $(cd "${CARGO_HOME:-$home}" && pwd -P) == "$root" ]]
+  held="$root/.cm-held-$GITHUB_RUN_ID"
+  if [[ $6 == report ]]; then
+    [[ -d "$held/registry" && -d "$held/git" && -d target/ci-held-bootstrap ]]
+  else
+    [[ $6 == setup || $6 == setup,compile ]]
+    [[ ! -L target && ! -L target-xtask && -d target-xtask ]]
+    [[ ! -L "$root/registry" && ! -L "$root/git" && -d "$root/git/db" ]]
+    [[ -d "$root/registry/cache" && -d "$root/registry/index" ]]
+    [[ ! -e target/ci-held-bootstrap && ! -L target/ci-held-bootstrap ]]
+    mkdir "$held"
+    mkdir -p target
+    mv "$root/registry" "$root/git" "$held/"
+    mv target-xtask target/ci-held-bootstrap
+    [[ ! -e "$root/registry" && ! -e "$root/git" && ! -e target-xtask ]]
+    echo "CM path probe: isolated cargo and bootstrap run=$GITHUB_RUN_ID cache=$8"
+  fi
+  trap - ERR
+fi
 if [[ ${AUDITWHEEL_POLICY:-} == manylinux_2_28 ]]; then
   # openssl-src 的 Configure 和 Unix Makefile 模板都需要 Perl 模块。
   if ! rpm -q alsa-lib-devel libcap-devel make zstd >/dev/null ||
