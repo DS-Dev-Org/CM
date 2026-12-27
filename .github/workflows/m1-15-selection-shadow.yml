@@ -1,0 +1,32 @@
+name: M1-15 原验收与旁路选择对照
+on:
+  push:
+    branches: [validation/m1-15-selection-shadow]
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  shadow:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 核对已验证的选择规则和分组
+        run: |
+          git diff --exit-code 90a5258ae5fe48173ec456e8c7977a2ace93be1f HEAD -- . \
+            ':(exclude).github/workflows/m1-15-selection-shadow.yml' ':(exclude)xtask/src/ci/selection_shadow.py' \
+            ':(exclude)docs/test-selection-shadow.md' ':(exclude)xtask/src/ci/fixtures/selection-shadow.json'
+          git diff --exit-code 271b476b9fd194f3cf88adf6024bb7ce9abd0c80 HEAD -- .config/nextest.toml
+      - name: 双路全量对照和漏选回放
+        run: python3 -I -B xtask/src/ci/selection_shadow.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: selection-shadow-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/shadow.json
+          if-no-files-found: error
+          retention-days: 14
