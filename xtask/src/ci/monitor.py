@@ -243,7 +243,8 @@ def collect(api, entry, actor, batch=None):
             import pair_metrics
             entry["pair_spans"] = pair_metrics.phases(executed[0]["steps"])
             entry["pair_cache"] = pair_metrics.cache_origin(read, plan, report, executed[0], actor)
-            entry["local_mbx"] = pair_metrics.local_mbx(read,plan,executed[0])
+            backend = "local_mbx" if plan["pipeline"] == "mbx" else "local_sccache"
+            entry[backend] = pair_metrics.cold_start(read, plan, executed[0])
         if report.get("measurements"):
             require(report["platform"] == plan["platform"], "计量目标不符")
             steps = [s for j in executed for s in j["steps"]]

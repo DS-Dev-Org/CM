@@ -1,6 +1,7 @@
 """同一次周期内逐平台配对。只把可核验的完整实跑送入最近五组统计。"""
 from statistics import median
 from math import isfinite
+import json
 import re
 
 import performance
@@ -61,33 +62,46 @@ def cache_origin(api, plan, report, job, actor):
                 runner=job["id"], repository=repo)
 
 
-def local_mbx(api, plan, job):
-    """冷测仍要启动 mbx。只凭步骤成功不能证明本地后端和零恢复。"""
-    if plan["pipeline"] != "mbx" or plan["reuse"] != "cold":
+def cold_start(api, plan, job):
+    """同一作业内可能再次请求已编译的单元，冷起点由恢复步骤和编译前的目录核验确定。"""
+    if plan["reuse"] != "cold" or job["name"] != "verify":
         return None
-    restore = [s["conclusion"] for s in job["steps"] if s["name"].startswith("Run actions/cache/restore@")]
-    tools = [s["conclusion"] for s in job["steps"] if s["name"].startswith("Run jdx/mr-boxington-action@")]
-    if job["name"] != "verify" or restore != ["skipped"] or tools != ["success"]:
+    def outcomes(prefix):
+        return [s["conclusion"] for s in job["steps"] if s["name"].startswith(prefix)]
+    mbx = plan["pipeline"] == "mbx"
+    if (outcomes("Run actions/cache/restore@") != ["skipped"]
+            or outcomes("恢复 sccache 快照") != ([] if mbx else ["skipped"])
+            or outcomes("Run jdx/mr-boxington-action@") != (["success"] if mbx else [])):
         return None
     repo = plan["worker"]["repository"]
     log = api(f"repos/{repo}/actions/jobs/{job['id']}/logs", binary=True)
+    empty = rb"(?m)^\S+ CM cold input verified empty: cargo, sccache, workspace, upstream\r?$"
+    if (len(re.findall(empty, log)) != 1
+            or re.search(rb"(?m)^\S+ (?:Cache restored successfully|Restored mbx cache from )", log)):
+        return None
     def values(field):
         return re.findall(rb"(?m)^\S+   " + field + rb": ([^\r\n]+)\r?$", log)
-    if (values(b"backend") != [b"local"] or values(b"save-on-workflow-dispatch") != [b"false"]
-            or re.search(rb"(?m)^\S+ (?:Cache restored successfully|Restored mbx cache from )", log)):
+    if mbx and (values(b"backend") != [b"local"] or values(b"save-on-workflow-dispatch") != [b"false"]):
         return None
     return dict(backend="local", repository=repo, job=job["id"], run=job["run_id"], attempt=job["run_attempt"])
 
 
 def cold_compiler(plan, report, entry, attempt):
     outcome = report["cache_policy"].get("compiler")
-    if plan["pipeline"] == "standard":
-        return outcome == "skipped"
-    local = entry.get("local_mbx")
+    standard = plan["pipeline"] == "standard"
+    local = entry.get("local_sccache" if standard else "local_mbx")
+    if (not local or local["backend"] != "local" or local["repository"] != plan["worker"]["repository"]
+            or local["run"] != attempt["id"] or local["attempt"] != attempt["attempt"]):
+        return False
+    if standard:
+        checkout = report["build_inputs"]["host"]["inputs"].get("checkout")
+        if not checkout or outcome != "skipped":
+            return False
+        separator = "\\" if plan["platform"].startswith("windows-") else "/"
+        path = checkout + separator + "target/ci-sccache"
+        return report["sccache"].get("cache_location") == "Local disk: " + json.dumps(path)
     tool = report["mbx"]
-    return (outcome == "success" and bool(local) and local["backend"] == "local"
-            and local["repository"] == plan["worker"]["repository"]
-            and local["run"] == attempt["id"] and local["attempt"] == attempt["attempt"]
+    return (outcome == "success"
             and tool.get("cache_key") == "" and tool.get("cache_hit",True) is None
             and tool.get("cache_save_eligible",True) is None and tool.get("cache_save_reason") == "")
 
@@ -135,7 +149,7 @@ def row(item, entry):
     cache = entry.get("pair_cache")
     if item["mode"] == "rebuild" and (not cache or cache["sha"] != item["parent"]):
         errors.append("unproven-parent")
-    if item["mode"] == "cold" and (cache or hits or report["cache_policy"]["reason"] != "cold start"
+    if item["mode"] == "cold" and (cache or report["cache_policy"]["reason"] != "cold start"
             or report["cache_policy"]["dependencies"] != "skipped" or not cold_compiler(plan,report,entry,attempt)
             or any(v.get("status") in ("exact","prefix") for v in report["restore"].values())
             or report.get("mbx",{}).get("cache_hit")):
@@ -175,6 +189,7 @@ def row(item, entry):
                 tests=len(cases), suites=sorted(suites), queue=timings["queue"], runner=timings["job"],
                 total=timings["total"], transfers=entry.get("performance",{}).get("transfers",{}),
                 staging=report.get("transfers",{}), local_mbx=entry.get("local_mbx"),
+                local_sccache=entry.get("local_sccache"),
                 test_seconds=sum(report["steps"][k]["seconds"] for k in ("test","smoke")),
                 package_seconds=report["steps"].get("package",{}).get("seconds"),
                 peak_bytes=report["measurements"]["compile"]["resources"].get("peak",{}).get("tree_rss_bytes"))

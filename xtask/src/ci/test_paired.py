@@ -191,12 +191,46 @@ class Metrics(unittest.TestCase):
         self.assertEqual(metrics.row(self.item,missed)["errors"],["no-runner"])
         del missed["attempts"][0]["resource_failure"]
         self.assertEqual(metrics.row(self.item,missed)["errors"],["cancelled"])
-        cold = dict(self.item,mode="cold")
-        dirty = dict(self.report,cache_policy=dict(reason="cold start",dependencies="skipped",compiler="skipped"),restore={})
-        entry = dict(self.entry,plan=dict(self.plan,reuse="cold"), report=dirty,pair_cache=None)
-        self.assertIn("warm-input",metrics.row(cold,entry)["errors"])
-        dirty["sccache"] = dict(stats=dict(compile_requests=10,cache_hits=dict(counts={})))
-        self.assertFalse(metrics.row(cold,entry)["errors"])
+
+    def test_cold_start_keeps_in_job_hits_only_with_empty_local_cache(self):
+        # 52108184131 在空目录中先编译，随后命中 69 次汇编和 17 次 Rust 请求。
+        cold = dict(self.item, mode="cold")
+        plan = dict(self.plan, reuse="cold")
+        job = dict(id=50, run_id=20, run_attempt=1, name="verify", steps=[
+            dict(name="Run actions/cache/restore@abc", conclusion="skipped"),
+            dict(name="恢复 sccache 快照", conclusion="skipped")])
+        log = b"2026-12-27T12:26:34.1177494Z CM cold input verified empty: cargo, sccache, workspace, upstream\n"
+        def proof(data):
+            return metrics.cold_start(lambda path, binary: data, plan, job)
+        local = proof(log)
+        self.assertIsNone(proof(b""))
+        self.assertIsNone(proof(log + log))
+        self.assertIsNone(proof(log + b"2026-12-27T12:26:35Z Cache restored successfully\n"))
+        for step in job["steps"]:
+            step["conclusion"] = "success"
+            self.assertIsNone(proof(log))
+            step["conclusion"] = "skipped"
+        report = dict(self.report, cache_policy=dict(reason="cold start", dependencies="skipped",
+                      compiler="skipped"), restore=dict(sccache=dict(status="miss")))
+        report["sccache"]["stats"]["cache_hits"]["counts"] = {"Assembler":69, "Rust":17}
+        report["sccache"]["stats"]["compile_requests"] = 3463
+        report["build_inputs"]["host"]["inputs"]["checkout"] = r"D:\a\cm"
+        report["sccache"]["cache_location"] = r'Local disk: "D:\\a\\cm\\target/ci-sccache"'
+        entry = dict(self.entry, plan=plan, report=report, pair_cache=None, local_sccache=local)
+        sample = metrics.row(cold, entry)
+        self.assertEqual((sample["errors"], sample["hits"]), ([], 86))
+        for invalid in (None, dict(local, run=21), dict(local, attempt=2), dict(local, repository="mbx")):
+            self.assertIn("warm-input", metrics.row(cold, dict(entry, local_sccache=invalid))["errors"])
+        report["sccache"]["stats"]["cache_hits"]["counts"] = {}
+        self.assertFalse(metrics.row(cold, entry)["errors"])
+        report["restore"]["sccache"]["status"] = "prefix"
+        self.assertIn("warm-input", metrics.row(cold, entry)["errors"])
+        report["restore"]["sccache"]["status"] = "miss"
+        report["build_inputs"]["host"]["inputs"]["checkout"] = "/__w/cm"
+        linux = dict(plan, platform="linux-x64")
+        self.assertFalse(metrics.cold_compiler(linux, report, entry, self.entry["attempts"][0]))
+        report["sccache"]["cache_location"] = 'Local disk: "/__w/cm/target/ci-sccache"'
+        self.assertTrue(metrics.cold_compiler(linux, report, entry, self.entry["attempts"][0]))
 
     def test_cold_mbx_uses_local_tool_without_cache_restore(self):
         # 50637714300 的原始步骤、作业和工具输出。保留零命中，禁止用成功状态推断缓存读取。
@@ -204,7 +238,8 @@ class Metrics(unittest.TestCase):
         job = dict(id=156250635726,run_id=50637714300,run_attempt=1,name="verify",steps=[
             dict(name="Run actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7",conclusion="skipped"),
             dict(name="Run jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6",conclusion="success")])
-        log = (b"2026-12-20T14:32:29.5682145Z   backend: local\r\n"
+        log = (b"2026-12-20T14:31:46.7225577Z CM cold input verified empty: cargo, sccache, workspace, upstream\r\n"
+               b"2026-12-20T14:32:29.5682145Z   backend: local\r\n"
                b"2026-12-20T14:32:29.5683393Z   save-on-workflow-dispatch: false\r\n")
         plan = dict(self.plan,reuse="cold",pipeline="mbx",worker=dict(repository=name),mbx=dict(version="2.1.0"))
         def read(data):
@@ -212,7 +247,7 @@ class Metrics(unittest.TestCase):
                 self.assertTrue(binary)
                 self.assertEqual(path,f"repos/{name}/actions/jobs/156250635726/logs")
                 return data
-            return metrics.local_mbx(get,plan,job)
+            return metrics.cold_start(get,plan,job)
         local = read(log)
         self.assertEqual(local["job"],job["id"])
         for bad in (log+log, log.replace(b"local",b"github"), log.replace(b"false",b"true"),
@@ -227,6 +262,8 @@ class Metrics(unittest.TestCase):
         attempt = dict(self.entry["attempts"][0],id=job["run_id"])
         entry = dict(self.entry,attempts=[attempt],plan=plan,report=report,pair_cache=None,local_mbx=local)
         cold = dict(self.item,mode="cold")
+        self.assertFalse(metrics.row(cold,entry)["errors"])
+        report["mbx"]["compilations"]["hits"] = 1
         self.assertFalse(metrics.row(cold,entry)["errors"])
         for invalid in (None,dict(local,run=1),dict(local,attempt=2),dict(local,repository="other")):
             self.assertIn("warm-input",metrics.row(cold,dict(entry,local_mbx=invalid))["errors"])
