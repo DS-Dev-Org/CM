@@ -39,7 +39,12 @@ def check_delayed_translation_start():
         if expected and expected in idle:
             buf.extend(idle.encode())
 
-    with patch.object(model_io.os, "write", write), contextlib.suppress(StopIteration):
+    # 模拟时序不写入真实 Host 日志，避免 Windows 的重定向输出编码影响用例。
+    with (
+        patch.object(model_io.os, "write", write),
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.suppress(StopIteration),
+    ):
         model_io.translation(1, pump, lambda: "", buf)
     assert keys == [(b"draft", True), (b"\x1bu", True)], keys
 
