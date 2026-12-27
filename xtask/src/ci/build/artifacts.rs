@@ -64,13 +64,17 @@ impl Index {
         let file = program.verify(root)?;
         // Windows 的 Host 身份校验拒绝多链接程序。上传的快照也不能随源文件变化。
         let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
-        let size = std::io::copy(&mut fs::File::open(&file)?, &mut staged)?;
+        let mut source = fs::File::open(&file)?;
+        let start = std::time::Instant::now();
+        let size = std::io::copy(&mut source, &mut staged)?;
+        let copy_us = start.elapsed().as_micros();
         if size != program.size
             || crate::ci::fingerprint::hash_file(staged.path())? != program.sha256
         {
             return Err(format!("暂存的程序与编译清单不一致 {key}").into());
         }
         staged.persist(dir.join(format!("{key}.bin")))?;
+        println!("CM staged unit={key} bytes={size} copy_us={copy_us}");
         self.programs.insert(key, program.clone());
         let mut index = tempfile::NamedTempFile::new_in(&dir)?;
         serde_json::to_writer(&mut index, self)?;

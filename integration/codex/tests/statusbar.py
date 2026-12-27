@@ -1,4 +1,5 @@
 """在同一终端帧上核对慢槽位、仍可编辑的输入框和恢复。"""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,11 @@ def delayed_frame(master, pump, buf, resize):
 def check_statusbar(binary, fixtures):
     with tempfile.TemporaryDirectory(prefix="cm-statusbar-") as tmp:
         root = Path(tmp).resolve()
+        if os.name == "nt":
+            scratch = root.parent
+            assert scratch.samefile(os.environ["TEMP"]) and scratch.samefile(os.environ["TMP"])
+            assert scratch.parent.samefile(os.environ["RUNNER_TEMP"])
+            print("CM smoke scratch sha256=" + hashlib.sha256(os.fsencode(scratch)).hexdigest(), flush=True)
         _, cm, env, run = setup(binary, fixtures, root, "http://127.0.0.1:1/v1")
         archive, = cm.glob("meter-*.cmod")
         archive.chmod(0o600)
