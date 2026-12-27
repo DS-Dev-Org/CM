@@ -32,6 +32,34 @@ if [[ ${CM_TEST_COLD:-} == true ]]; then
     printf 'CM_COLD_PREPARED=%s\n' "$cold_job/$4/$8" >> "$GITHUB_ENV"
   fi
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+elif [[ ${GITHUB_REF:-} == refs/heads/ci-test && ${GITHUB_JOB:-} == verify &&
+        ${CM_PLAN:-} =~ '"purpose"'[[:space:]]*:[[:space:]]*'"manual"' &&
+        ${CM_PLAN:-} =~ '"reuse"'[[:space:]]*:[[:space:]]*'"rebuild"' ]]; then
+  # M1-14 独立验证分支。依赖归档已下载，隔离解包结果，不改变编译器后端。
+  [[ $# == 8 && $1 == cargo && $2 == xtask && $3 == ci && $5 == --stage && $7 == --cache ]]
+  home="${RUNNER_TEMP:?}/cm-cold-cargo"
+  if [[ ${RUNNER_OS:-} == Windows ]]; then
+    home=C:/cmc-cold
+    export CARGO_NET_GIT_FETCH_WITH_CLI=true
+    printf 'CARGO_NET_GIT_FETCH_WITH_CLI=true\n' >> "$GITHUB_ENV"
+  fi
+  if [[ $6 == report ]]; then
+    [[ ${CARGO_HOME:-} == "$home" && ${CM_PROBE_RUN:-} == "${GITHUB_RUN_ID:?}" ]]
+  else
+    [[ $6 == setup || $6 == setup,compile ]]
+    [[ $(pwd -P) == "$(cd "${GITHUB_WORKSPACE:?}/cm" && pwd -P)" ]]
+    [[ ! -e "$home" && ! -L "$home" && ! -L target-xtask && ! -L target ]]
+    mkdir "$home"
+    if [[ -e target-xtask ]]; then
+      mkdir -p target
+      [[ -d target-xtask && ! -e target/ci-held-bootstrap && ! -L target/ci-held-bootstrap ]]
+      mv target-xtask target/ci-held-bootstrap
+    fi
+    [[ ! -e target-xtask && ! -e "$home/registry" && ! -e "$home/git" ]]
+    export CARGO_HOME="$home"
+    printf 'CARGO_HOME=%s\nCM_PROBE_RUN=%s\n' "$home" "${GITHUB_RUN_ID:?}" >> "$GITHUB_ENV"
+    echo "CM compiler-only probe: isolated cargo and bootstrap run=$GITHUB_RUN_ID cache=$8"
+  fi
 elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Windows ]]; then
   export CARGO_HOME=C:/cmc CARGO_NET_GIT_FETCH_WITH_CLI=true
   printf '%s\n' "CARGO_HOME=$CARGO_HOME" "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
