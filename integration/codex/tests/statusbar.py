@@ -40,6 +40,6 @@ def check_statusbar(binary, fixtures):
             encoding="utf-8")
         listing = json.loads(run("mod", "list", "--json").stdout)
         slot, = [s for s in listing["mods"]["meter"]["extensions"] if s["point"] == "ui.slot.statusbar.right"]
-        assert slot["owner"] == "meter" and slot["active"] and slot["module"] == "statusbar", slot
+        assert slot["owner"] == "meter" and slot["active"] is True and slot["module"] == "statusbar", slot
         if os.name == "posix":
             check_tui(binary, root, env, resize_scenario=delayed_frame)

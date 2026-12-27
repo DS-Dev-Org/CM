@@ -22,9 +22,10 @@ struct State {
 }
 
 fn view(bytes: &[u8]) -> Bytes {
+    let len = bytes.len();
     Bytes {
         data: bytes.as_ptr(),
-        len: bytes.len(),
+        len,
     }
 }
 
