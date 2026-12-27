@@ -34,17 +34,25 @@ def compare(ledger, reserved, samples, *, compiler, inputs_digest, now):
     for name in PARTS:
         parts = [name] if name != "both" else ["deps", "compiler"]
         record = samples.get(name)
-        row = dict(parts=parts, net_ms=None, reason="insufficient")
+        blocked = compiler == "mbx" and "compiler" in parts
+        row = dict(parts=parts, net_ms=None, reason="unbounded-post-save" if blocked else "insufficient")
         variants.append(row)
-        if "compiler" in parts and compiler == "mbx":
-            row.update(reason="unbounded-post-save")
-            continue
         if not record or record["repo"] != ledger["repo"]["id"] or record["inputs"] != inputs_digest:
             continue
         if not record["evidence"] or not utc(record["created"]) <= now < utc(record["expires"]):
             continue
-        costs = sum(number(record[field]) for field in ("transfer", "unpack", "verify", "save"))
-        row.update(net_ms=number(record["avoided"]) - costs, evidence=record["evidence"])
+        if name == "both" and any(record["evidence"] == (samples.get(k) or {}).get("evidence")
+                                  for k in ("deps", "compiler")):
+            continue
+        fields = ("avoided", "transfer", "unpack", "verify", "save")
+        if any(record.get(field) is None for field in fields):
+            continue
+        times = {field: number(record[field]) for field in fields}
+        costs = times["transfer"] + times["unpack"] + times["verify"] + times["save"]
+        row.update(net_ms=times["avoided"] - costs, evidence=record["evidence"], times_ms=times)
+        # 后置写入无可核验上界时仍保留观测，不能凭收益授予保存资格。
+        if blocked:
+            continue
         if record.get("upper") is None:
             row.update(reason="unbounded")
             continue
@@ -119,6 +127,20 @@ def inventory_replay():
     return results
 
 
+def summary(decisions, lane, out):
+    print("## 保活检查 · " + lane, file=out)
+    print("\n各方案列出净收益（毫秒）和判定。缺测不按零成本计算。\n", file=out)
+    print("| 平台 | 不写入 | 仅依赖 | 仅编译 | 组合 | 动作 | 新增上界（B） |", file=out)
+    print("|---|---|---|---|---|---|---:|", file=out)
+    for name, row in decisions.items():
+        costs = []
+        for variant in row["costs"]:
+            value = variant["net_ms"]
+            costs.append(f"{value if value is not None else '缺测'} · {variant['reason']}")
+        action = f"{row['action']} · {row['reason']}"
+        print("| " + " | ".join([name, *costs, action, str(row["upper"])]) + " |", file=out)
+
+
 def main(env):
     from storage_control import cache_inventory, control
     policy, observations = load(POLICY), load(SAMPLES)
@@ -139,9 +161,7 @@ def main(env):
     OUTPUT.parent.mkdir(exist_ok=True)
     OUTPUT.write_text(json.dumps(dict(caller=caller, decisions=decisions), indent=2), encoding="utf-8")
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-        print("## 保活检查", file=out)
-        for name, row in decisions.items():
-            print(f"* {name} · {env['KIND']} · {row['action']} · {row['reason']} · 上界 {row['upper']} B", file=out)
+        summary(decisions, env["KIND"], out)
 
 
 if __name__ == "__main__":

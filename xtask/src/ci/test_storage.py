@@ -1,6 +1,7 @@
 """从记录样本回放存储边界。所有写操作测试只使用内存替身。"""
 
 from copy import deepcopy
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -654,8 +655,9 @@ class Warmup(unittest.TestCase):
         self.assertEqual(self.assess()["statuses"]["compiler"]["state"], "unverified")
 
     def test_net_payoff_does_not_spend_protected_or_concurrent_bytes(self):
-        self.samples = dict(deps=self.sample(2_840_000_000), compiler=self.sample(7_050_000_000, 200),
-                            both=self.sample(9_890_000_000, 500))
+        self.samples = dict(deps=self.sample(2_840_000_000),
+                            compiler=dict(self.sample(7_050_000_000, 200), evidence=[51,53]),
+                            both=dict(self.sample(9_890_000_000, 500), evidence=[51,54]))
         review = self.assess()
         self.assertEqual(review["parts"], ["compiler"])
         self.assertEqual(review["costs"][2]["net_ms"], 170)
@@ -675,6 +677,49 @@ class Warmup(unittest.TestCase):
         result = warmup.compare(self.ledger, 0, self.samples, compiler="mbx",
                                 inputs_digest=warmup.inputs(self.plan), now=self.now)
         self.assertEqual([r["reason"] for r in result[2:]], ["unbounded-post-save"]*2)
+        self.assertEqual([r["net_ms"] for r in result], [0, 0, 170, 470])
+        self.assertEqual(result[3]["times_ms"]["save"], 1)
+        self.assertNotIn("admitted", result[3])
+
+    def test_missing_cost_and_reused_single_trial_never_fund_another_combination(self):
+        self.samples = dict(deps=self.sample(100), both=self.sample(110, 500))
+        self.assertEqual(self.assess()["parts"], ["deps"])
+        self.assertIsNone(self.assess()["costs"][3]["net_ms"])
+        self.samples = dict(compiler=dict(self.sample(100), save=None))
+        result = self.assess()
+        self.assertIsNone(result["costs"][2]["net_ms"])
+        self.assertEqual(result["action"], "skip")
+        self.samples["compiler"].update(save=0, avoided=28)
+        self.assertEqual(self.assess()["costs"][2]["net_ms"], -1)
+
+    def test_net_costs_are_separate_from_admission_in_every_physical_repo(self):
+        # 真实库存和固定回放成本。不得把这些毫秒写入生产观察表。
+        for inventory in warmup.inventory_replay():
+            repo = inventory["repo"]
+            with self.subTest(repo=repo["name"]):
+                lane = repo["backend"]
+                plan = dict(self.plan, platform=repo["platform"],
+                            pipeline="mbx" if lane == "mbx" else "sccache")
+                samples = {key: dict(self.sample(size, saved), repo=repo["id"], inputs=warmup.inputs(plan),
+                                     evidence=[51, run])
+                           for key, size, saved, run in (("deps", 2_840_000_000, 100, 52),
+                                                         ("compiler", 7_050_000_000, 200, 53),
+                                                         ("both", 9_890_000_000, 500, 54))}
+                before = inventory["costs"][0]["before"]
+                row = dict(ledger="cache", repo=repo, bytes=before, errors=[],
+                           objects=[dict(id=i, ref="refs/heads/main", kind="unknown")
+                                    for i in inventory["protected"]])
+                decision = warmup.assess(POLICY, row, plan, self.now, samples, reserved=600_000_000)
+                self.assertEqual(decision["protected"], inventory["protected"])
+                self.assertEqual((decision["action"], decision["upper"]), ("skip", 0))
+                costs = decision["costs"]
+                self.assertEqual([c["net_ms"] for c in costs], [0, 70, 170, 470])
+                self.assertEqual(costs[1]["peak"], before + 3_440_000_000)
+                self.assertEqual(costs[3]["reason"], "unbounded-post-save" if lane == "mbx" else "budget")
+                table = StringIO()
+                warmup.summary({plan["platform"]: decision}, lane, table)
+                self.assertIn("470 · " + costs[3]["reason"], table.getvalue())
+                self.assertNotIn("缺测 ·", table.getvalue())
 
     def test_readonly_inventory_does_not_create_any_writes(self):
         rows = warmup.inventory_replay()
