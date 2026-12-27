@@ -112,20 +112,30 @@ def transfer(log, expected):
     return None
 
 
-def mbx_archives(log, primary):
+def mbx_archives(log, mbx):
     # mbx 的前缀恢复也会传输多个对象。只计字节，不据此认定命中或父代。
+    primary = mbx.get("cache_key")
     parts = re.split(rb"(?m)^\S+   backend: (\w+)\r?$", log)
     if not isinstance(primary, str) or len(parts) != 3 or parts[1] != b"github":
         return None
-    result = re.split(rb"(?m)^\S+ Restored mbx cache from ([\w.-]+)\r?$", parts[2])
+    result = re.split(rb"(?m)^\S+ (?:Restored mbx cache from ([\w.-]+)|No mbx cache found)\r?$", parts[2])
     if len(result) != 3:
         return None
     body, matched, _ = result
     keys = re.findall(rb"(?m)^\S+ Cache hit for (?:restore-)?key: ([\w.-]+)\r?$", body)
     prefix, sep, _ = primary.encode().rpartition(b"-deps-")
-    if not sep or not prefix or not matched.startswith(prefix + sep):
+    if not sep or not prefix or len(set(keys)) != len(keys):
         return None
-    if matched not in keys or len(set(keys)) != len(keys):
+    if matched is None:
+        # 主归档未命中时，时间戳与编译器索引可能已下载。
+        identity = re.fullmatch(rb"([\w.-]+)-mbx-g\d+-target-(rust-[a-f0-9]+)", prefix)
+        if not identity or mbx.get("cache_hit") is not False or not keys:
+            return None
+        pages = b"mbx-compiler-pages-v1-%s-%s-" % identity.groups()
+        if not all(k.startswith(pages) or (k.startswith(prefix + sep) and k.endswith(b"-source-times"))
+                   for k in keys):
+            return None
+    elif matched not in keys or not matched.startswith(prefix + sep):
         return None
     return len(keys)
 
@@ -140,7 +150,7 @@ def downloads(api, plan, job, report):
     with suppress(subprocess.SubprocessError, OSError):
         log = api(path, binary=True)
         if primary:
-            extra = mbx_archives(log, primary)
+            extra = mbx_archives(log, report["mbx"])
             if extra is None:
                 return None
             expected += extra

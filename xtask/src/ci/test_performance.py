@@ -166,6 +166,15 @@ class Performance(unittest.TestCase):
                   + receipt(362526655) + f"t Restored mbx cache from {target}\n")
         log = receipt(2863577550) + action
         self.assertEqual(read(log), 7615787570)
+        # 52159312844/1 只恢复了两个元数据对象，未恢复 target。
+        partial = log.split(f"t Cache hit for restore-key: {target}\n")[0] + "t No mbx cache found\n"
+        self.assertEqual(read(partial), 2864161080)
+        for bad in (partial.replace("linux-x64", "linux-arm64"), partial.replace(receipt(3185), ""),
+                    partial.replace("-source-times", ""), log + "t No mbx cache found\n"):
+            self.assertIsNone(read(bad))
+        report["mbx"]["cache_hit"] = True
+        self.assertIsNone(read(partial))
+        report["mbx"]["cache_hit"] = False
         for bad in (log.replace("backend: github", "backend: local"), log + action,
                     log.replace("linux-x64", "linux-arm64"), log.replace(receipt(3185), ""),
                     log.replace("3185 B", "3186 B"), log.replace("Restored mbx cache", "incomplete")):
