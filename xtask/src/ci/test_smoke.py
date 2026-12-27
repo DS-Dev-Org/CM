@@ -149,6 +149,10 @@ def exercise(tests):
     edit("extensions.py", "    master, slave = pty.openpty()",
          "    assert cwd\n    master, slave = pty.openpty()")
     assert changed(before) == {"extensions", "translation", "budget"}
+    before = hashes()
+    edit("extensions.py", "def check_banners(binary, root, cm, env):",
+         "def check_banners(binary, root, cm, env):\n    assert root")
+    assert changed(before) == {"extensions"}
     for section, name in (("binaries", "mod-a"), ("data", "mods/greet.cmod"),
                           ("environment", "arch"), ("binaries", "host")):
         before = hashes()

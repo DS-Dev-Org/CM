@@ -100,7 +100,8 @@ def scripts(case, tests, posix, consumed=None):
         return {"cli": file_hash(tests / "host_smoke.py")}
     omit = set()
     if case != "extensions":
-        omit.update(("verify_extensions", "advertised", "check_turn"))
+        omit.update(("verify_extensions", "advertised", "check_turn", "check_cli",
+                     "check_combination", "check_search", "check_banners"))
     if case not in PTY and case != "extensions":
         omit.add("check_tui")
     scripts = {"extensions": code_hash(tests / "extensions.py", omit, consumed)}
