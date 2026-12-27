@@ -8,6 +8,20 @@
 
 [扩展点和模块表](extensions.md) · [ABI 参考](abi.md) · [清单参考](manifest.md) · [测试 mod](../tests/mods/example-tool/src/lib.rs)
 
+## 作者测试分层对照
+
+[旁路工作流](../.github/workflows/m1-15-author-tiers.yml)保留现行快检和调度。Linux x64 和 Windows x64 均要核对 SDK 的 `testing` 特性、MockHost、两条生成项目流程、文档测试及全部示例的测试和打包记录。Windows 另核 C 布局与重命名前写入失败的故障注入。两端分别核对 nextest 原始 JUnit，`invoke_native` 只在[父测中计入](test-author-receipts.md)。
+
+| 旁路范围 | 必需行为 |
+| --- | --- |
+| 六端各自执行 | 模板用 Cargo 路径实编打包。另一路经 nextest 打包、安装、更新和拒绝，核对真实原生调用及缺回执负例。 |
+| Linux x64 | 全新容器安装工具、生成、正反测试、打包，最后引入真实 Host。 |
+| Windows x64 和 ARM64 | 两端保留路径限制、工具退出码、动态库占用、进程树及释放检查。 |
+| macOS ARM64 和 x64 | 各自保留签名、切片、加载和翻译。x64 记录 ARM64 宿主和 Rosetta 执行。 |
+| 系统通用 | 可移植资源包与工具报错由 Linux x64、Windows x64、macOS ARM64 作代表。Windows ARM64 保留平台差异检查。其他两端暂不缩减实跑。 |
+
+在 `author-tiers.json` 按 `replays[].input` 对照 SDK、模板和依赖缓存规则。模板原路由只派 Linux x64 CLI，旁路列出还需原生验证的五端。改缓存规则同时要求 auto 和独立 cold。冷验收和发版保留全部作者入口，禁用预编译依赖副本，发版另需本次发行来源的冷验收。十二个目标各自记录计划，计划行不计作平台执行。发现遗漏时继续使用原始全量检查。
+
 ## 从零写一个工具
 
 正式发布后用 `cargo install cargo-cm` 安装。预发布阶段请在本次 CM 源码根目录运行下面两条命令，让模板指向相同版本的本地 SDK。无需构建 Codex。

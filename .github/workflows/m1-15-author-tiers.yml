@@ -1,0 +1,52 @@
+name: M1-15 作者流程分层对照
+on:
+  push:
+    branches: [validation/m1-15-author-tiers]
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  quick:
+    uses: ./.github/workflows/cm-quick.yml
+    with:
+      base: 'd9f180f2c1aaa0bd03e716ed908cdbcf5a2f56e9'
+  audit:
+    needs: quick
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: 核对分流、回执和快检输入
+        run: |
+          git diff --exit-code 'd9f180f2c1aaa0bd03e716ed908cdbcf5a2f56e9' HEAD -- . \
+            ':(exclude).github/workflows/m1-15-author-tiers.yml' ':(exclude)xtask/src/ci/author_tiers.py' ':(exclude)docs/author-guide.md'
+          cargo build --locked -p xtask
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: rust-tests-*-x64
+          path: target
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: cm-lane-plans-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target
+      - name: 核对原始 JUnit 并回放作者输入
+        env:
+          BASE: 'd9f180f2c1aaa0bd03e716ed908cdbcf5a2f56e9'
+          GIT_AUTHOR_NAME: CM
+          GIT_COMMITTER_NAME: CM
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+          GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z'
+          GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z'
+        run: python3 -I -B xtask/src/ci/author_tiers.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: author-tiers-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/author-tiers.json
+          if-no-files-found: error
+          retention-days: 14
