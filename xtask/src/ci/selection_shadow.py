@@ -65,7 +65,7 @@ def proposed(reference, workers):
             tests.pop(("xtask::bin/xtask", name), None)
         info = dict(backend=worker["lane"], platform=worker["platform"],
                     environment=dict(host=worker["host"], target=worker["target"],
-                                     runner=worker["runner"], container=worker["container"]))
+                                     runner=worker["runner"], container=worker.get("container")))
         tier = author.tier(info, {"author_inputs": ["sdk"]})
         for name in tier["excluded"]:
             tests.pop((author.AUTHOR, name), None)
