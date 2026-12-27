@@ -244,6 +244,12 @@ def run_case(case, cm, target, fixtures):
     if case == "extensions":
         from extensions import verify_extensions
         verify_extensions(cm, fixtures)
+        # 仅挂接独立验证分支的手动任务，保留完整旧套件。
+        plan = json.loads(os.getenv("CM_PLAN", "{}"))
+        if (plan.get("purpose") == "manual" and plan.get("platform") == "linux-x64"
+                and plan.get("suites") == ["extensions"] and plan["cache"]["write"] is False):
+            from test_extension_tiers import check
+            check(cm, fixtures, target)
         return
     import model_io
     if case == "translation" or (case == "resume" and os.name != "posix"):
