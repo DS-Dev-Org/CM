@@ -19,6 +19,32 @@ invalid = subprocess.run([sys.executable, "-X", "utf8=0", "-I", "-B", str(entry)
                          capture_output=True)
 assert invalid.returncode != 0 and "未登记的 smoke 套件" in invalid.stderr.decode("utf-8")
 driver = runpy.run_path(str(entry))
+
+
+def check_delayed_translation_start():
+    with patch.object(sys, "path", [str(driver["TESTS"]), *sys.path]):
+        import model_io
+
+    # 首屏已经出现，终端还在加载。早到的 draft 可以回显，但不能保证快捷键生效。
+    idle = "\x1b]7501;state=idle:app=codex\x1b\\"
+    buf = bytearray(b"OpenAI Codex loading")
+    keys = []
+
+    def write(fd, data):
+        keys.append((data, idle.encode() in buf))
+
+    def pump(seconds, expected=None, frame=None):
+        if expected == "Revised":
+            raise StopIteration
+        if expected and expected in idle:
+            buf.extend(idle.encode())
+
+    with patch.object(model_io.os, "write", write), contextlib.suppress(StopIteration):
+        model_io.translation(1, pump, lambda: "", buf)
+    assert keys == [(b"draft", True), (b"\x1bu", True)], keys
+
+
+check_delayed_translation_start()
 assert driver["reads"](driver["ast"].parse('os.getenv("ImageVersion")')) == {"ImageVersion"}
 assert driver["reads"](driver["ast"].parse('os.environ.get(key)')) == {"unknown"}
 assert not driver["reads"](driver["ast"].parse('print("ImageVersion")'))
