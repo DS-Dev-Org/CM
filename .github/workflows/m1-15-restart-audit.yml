@@ -1,0 +1,46 @@
+name: M1-15 真实重启与回执对照
+
+on:
+  push:
+    branches: [validation/m1-15-restart-audit]
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 固定运行时源码与断言位置
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=85aebeafc2d6e7da4d7887d5755f75063107da3d
+          git diff --exit-code --stat "$base" "$GITHUB_SHA" -- . \
+            ':(exclude).github/workflows/m1-15-restart-audit.yml' ':(exclude)xtask/src/ci/restart_audit.py'
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+      - name: 对照示例库构建目录与跳过重启的子进程
+        shell: bash
+        env:
+          CONTROL_SHA: ${{ github.workflow_sha }}
+        run: |
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -I -B -X utf8 xtask/src/ci/restart_audit.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: restart-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/restart.json
+          if-no-files-found: error
+          retention-days: 14
