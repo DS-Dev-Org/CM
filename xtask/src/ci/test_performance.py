@@ -136,6 +136,17 @@ class Performance(unittest.TestCase):
         self.assertEqual(list(resources.parse_table(damaged+b"32 10 12 1:02.50 /usr/bin/ld\n",False)),
                          [(32,10,"/usr/bin/ld",12288,62.5)])
 
+    def test_windows_sampler_shell(self):
+        from unittest.mock import patch
+        for arch, available, expected in (("ARM64", "pwsh.exe", "pwsh.exe"),
+                                          ("ARM64", None, "powershell.exe"),
+                                          ("X64", "pwsh.exe", "powershell.exe")):
+            with (self.subTest(arch=arch, shell=available), patch.object(sys, "platform", "win32"),
+                  patch.dict(os.environ, RUNNER_ARCH=arch), patch.object(resources.shutil, "which", return_value=available),
+                  patch.object(subprocess, "check_output", return_value=b"28 44 4000 10000000 ld.exe\n") as call):
+                self.assertEqual(list(resources.process_table()), [(28,44,"ld.exe",4000,1)])
+                self.assertEqual(call.call_args.args[0][0], expected)
+
     def test_archive_transfer_needs_both_receipts(self):
         sample = (b"time Received 123 of 123 (100.0%), 91.7 MBs/sec\n"
                   b"time Cache Size: ~1 MB (123 B)\ntime Cache restored successfully\n")

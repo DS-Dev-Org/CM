@@ -42,7 +42,9 @@ def process_table():
                "ProcessId,ParentProcessId,Name,WorkingSetSize,UserModeTime,KernelModeTime | "
                "ForEach-Object { '{0} {1} {2} {3} {4}' -f $_.ProcessId,$_.ParentProcessId,"
                "$_.WorkingSetSize,($_.UserModeTime+$_.KernelModeTime),$_.Name }")
-        raw = subprocess.check_output(["powershell.exe","-NoProfile","-NonInteractive","-Command",cmd],
+        # windows-11-arm 的 Windows PowerShell 查询会超时，沿用引导阶段的 pwsh。
+        shell = shutil.which("pwsh.exe") if os.getenv("RUNNER_ARCH") == "ARM64" else None
+        raw = subprocess.check_output([shell or "powershell.exe","-NoProfile","-NonInteractive","-Command",cmd],
                                       stderr=subprocess.DEVNULL, timeout=10)
         yield from parse_table(raw, True)
     elif sys.platform == "darwin":
