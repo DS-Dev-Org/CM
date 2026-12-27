@@ -123,6 +123,16 @@ class Events(unittest.TestCase):
 
 
 class Metrics(unittest.TestCase):
+    def test_capture_ansi_only_for_binary_job_logs(self):
+        path = "repos/DS-Dev-Org/CM-build-linux-arm64-mbx/actions/jobs/161206838531/logs"
+        with patch("monitor.subprocess.run") as run:
+            run.return_value.stdout = b"\x1b[32mPASS\x1b[0m"
+            self.assertEqual(paired.monitor.api(path, binary=True), run.return_value.stdout)
+            self.assertTrue(run.call_args.kwargs["capture_output"])
+            self.assertEqual(run.call_args.args[0], ["gh", "api", path, "--allow-escape-sequences"])
+            paired.monitor.api("repos/DS-Dev-Org/CM/actions/artifacts/123/zip", binary=True)
+            self.assertNotIn("--allow-escape-sequences", run.call_args.args[0])
+
     def setUp(self):
         self.item = dict(sha="a"*40, parent="b"*40, kind="push", mode="rebuild", created=100)
         facts = {k:"fixed" for k in ("profile","triple","features","recipe","rustc","upstream/Cargo.lock")}
@@ -191,6 +201,10 @@ class Metrics(unittest.TestCase):
         self.assertEqual(metrics.row(self.item,missed)["errors"],["no-runner"])
         del missed["attempts"][0]["resource_failure"]
         self.assertEqual(metrics.row(self.item,missed)["errors"],["cancelled"])
+        missed["attempts"][0]["conclusion"] = "success"
+        self.assertEqual(metrics.row(self.item,missed)["errors"],["unconfirmed"])
+        missed["attempts"][0]["log_unavailable"] = True
+        self.assertEqual(metrics.row(self.item,missed)["errors"],["missing-log"])
 
     def test_cold_start_keeps_in_job_hits_only_with_empty_local_cache(self):
         # 52108184131 在空目录中先编译，随后命中 69 次汇编和 17 次 Rust 请求。

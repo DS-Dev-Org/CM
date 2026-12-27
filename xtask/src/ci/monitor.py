@@ -27,6 +27,9 @@ LEDGER = Path("target/ci-test-runs.json")
 
 def api(path, body=None, *, binary=False, status=False):
     command = ["gh", "api", path]
+    if binary and body is None and path.endswith("/logs"):
+        # 编译日志可能带 ANSI 序列，只在捕获的字节流中解析，不能回显到终端。
+        command.append("--allow-escape-sequences")
     if body is not None:
         command += ["--method", "POST", "--input", "-"]
     env = os.environ.copy()
@@ -233,7 +236,13 @@ def collect(api, entry, actor, batch=None):
         def read(path, *args, **kwargs):
             if path.endswith("/logs") and kwargs.get("binary"):
                 if path not in logs:
-                    logs[path] = api(path, *args, **kwargs)
+                    try:
+                        logs[path] = api(path, *args, **kwargs)
+                    except (subprocess.SubprocessError, TimeoutError) as error:
+                        if plan["purpose"] != "compare":
+                            raise
+                        attempt["log_unavailable"] = True
+                        raise ValueError("独立对照缺少作业日志") from error
                 return logs[path]
             return api(path, *args, **kwargs)
         entry.update(verify_results(read, plan, run, actor, executed, batch))

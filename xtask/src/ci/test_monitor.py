@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
@@ -287,6 +288,23 @@ def native_jobs():
         collect(api, entry, actor)
     assert entry["verified"] and entry["attempts"][0]["job"] == "smoke"
     assert (entry["performance"]["job"], entry["performance"]["artifact"]) == (81, 83)
+
+    # 成功的构建仍可能读不到冷测证据，不能中断其余目标或自动重派。
+    result = run(80, 103, "", status="completed", conclusion="success")
+    cold = dict(plan, purpose="compare", reuse="cold", source=dict(source, pr=None))
+    entry = dict(plan=cold, attempts=[dict(id=80, attempt=1)])
+    def unavailable(path, *, binary=False):
+        if path.endswith("/logs"):
+            assert binary
+            raise subprocess.CalledProcessError(1, ["gh", "api", path], stderr=b"private")
+        return api(path)
+    def verify(read, *args):
+        read(f"repos/{repo}/actions/jobs/81/logs", binary=True)
+    with patch("monitor.verify_results", side_effect=verify):
+        collect(unavailable, entry, actor)
+    attempt, = entry["attempts"]
+    assert attempt["log_unavailable"] and not entry["verified"]
+    assert entry["error"] == "独立对照缺少作业日志"
 
 
 def evidence():

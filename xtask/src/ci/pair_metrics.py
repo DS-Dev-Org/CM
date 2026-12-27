@@ -118,7 +118,10 @@ def row(item, entry):
                 digest=entry.get("digest"))
     errors = data["errors"]
     if not entry.get("verified"):
-        errors.append(attempt.get("resource_failure") or attempt.get("conclusion") or "unconfirmed")
+        reason = attempt.get("resource_failure") or attempt.get("conclusion")
+        if attempt.get("log_unavailable"):
+            reason = "missing-log"
+        errors.append(reason if reason and reason != "success" else "unconfirmed")
         return data
     if (plan["purpose"] != "compare" or plan["reuse"] != item["mode"] or item["sha"] != data["sha"]
             or entry.get("inherited") or origin[2] != 1 or not data["digest"]):
