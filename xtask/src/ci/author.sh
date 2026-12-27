@@ -50,5 +50,9 @@ cm mod install "$updated" --json
 cm mod list --json > updated.json
 grep -Fq '"version":"0.1.1"' updated.json
 grep -Fq '"greet"' updated.json
-cm mod list | grep -F 'hello 0.1.1  enabled'
+grep -Fq '"enabled":true' updated.json
+grep -Fq '"tier":"unlisted"' updated.json
+cm mod list > updated.txt
+cat updated.txt
+grep -Fx 'hello 0.1.1  unlisted  enabled' updated.txt
 echo 'CM author acceptance passed'
