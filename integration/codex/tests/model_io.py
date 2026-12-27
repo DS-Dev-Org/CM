@@ -193,12 +193,21 @@ def check_transcript_redraw():
 
 
 def translation(master, pump, display, buf):
+    import time
+
+    # 首屏和 PTY 回显都可能早于 Codex 的空闲通知。
+    start = time.monotonic()
+    pump(6, "\x1b]7501;state=idle:app=codex\x1b\\")
+    ready = time.monotonic()
     os.write(master, b"draft")
     # 启动时 PTY 可能先回显按键，等输入框实际绘出草稿再发快捷键。
     pump(3, "› draft", lambda raw: [line.strip() for line in transcript_frame(raw).splitlines()])
     pump(0.4)
+    shortcut = time.monotonic()
     os.write(master, b"\x1bu")
+    print(f"CM PTY idle 后发送 draft，等待就绪 {ready - start:.3f}s，草稿到 Alt+U {shortcut - ready:.3f}s", flush=True)
     pump(6, "Revised")
+    print(f"CM PTY Alt+U 到 Revised {time.monotonic() - shortcut:.3f}s", flush=True)
     os.write(master, b"!")
     pump(0.5)
     os.write(master, b"\x15")
