@@ -1,0 +1,68 @@
+name: CM M1-15 共同 CI 对照
+
+on:
+  push:
+    branches: [validation/m1-15-common-ci]
+
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  common-ci:
+    if: github.repository == 'DS-Dev-Org/CM' && github.ref == 'refs/heads/validation/m1-15-common-ci'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 1f1f0380daebc8901b8837dc86149bad4a9f9072
+          path: controller
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 6d9a562e806733c677ac63613cbf14857d626e67
+          path: history
+          sparse-checkout: /xtask/src/ci/fixtures/execution-baseline.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: audit
+          sparse-checkout: |
+            /xtask/src/ci/common_ci.py
+            /xtask/src/ci/common_ci/review.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: 固定审阅输入，只构建基线 xtask 并校验 nextest
+        working-directory: controller
+        run: |
+          test "$(git rev-parse HEAD)" = 1f1f0380daebc8901b8837dc86149bad4a9f9072
+          test "$(git -C ../audit rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C ../audit hash-object --no-filters xtask/src/ci/common_ci.py)" = 199cbaceb554062b3428040e82ad3e7cc3f4f7ae
+          test "$(git -C ../audit hash-object --no-filters xtask/src/ci/common_ci/review.json)" = 6b590f1c9a94123baaa86b8926fe4b20f53d81e9
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cargo build --locked -p xtask --bin xtask
+          target/debug/xtask ci nextest linux-x64
+      - name: 核对原 59 项实跑和十二库入口，隔离单模板故障
+        working-directory: controller
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 \
+            CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+            RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=file \
+            RUNNER_ARCH="$RUNNER_ARCH" RUNNER_OS="$RUNNER_OS" ImageOS="$ImageOS" ImageVersion="$ImageVersion" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_SHA="$GITHUB_SHA" GITHUB_JOB="$GITHUB_JOB" \
+            GITHUB_WORKFLOW_SHA="${{ github.workflow_sha }}" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            python3 -I -B ../audit/xtask/src/ci/common_ci.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: m1-15-common-ci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            controller/target/common-ci/report.json
+            controller/target/common-ci/result.json
+            controller/target/common-ci/junit.xml
+          if-no-files-found: error
+          retention-days: 14
