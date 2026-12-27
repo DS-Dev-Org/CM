@@ -115,6 +115,8 @@ def verify_cli(cm, official, cm_version, upstream_version, *, version_timeout=30
         listing = json.loads(invoke(cm, codex_directory, "mod", "list", "--json"))
         if listing.get("command") != "list" or listing.get("mods") != {}:
             raise AssertionError("empty CODEX_HOME has unexpected mods")
+        if os.name == "posix" and os.uname().machine == "aarch64":
+            assert listing["command"] == "show", "M1-14 controlled CLI failure on Linux ARM64"
         verify_diagnostics(cm, codex_directory)
 
         upstream_writes = set(files_under(reference_root)) - set(initial_reference)
