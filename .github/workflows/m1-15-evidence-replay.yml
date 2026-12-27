@@ -1,0 +1,38 @@
+name: M1-15 测试证据复用回放
+on:
+  push:
+    branches: [validation/m1-15-evidence-replay]
+
+permissions:
+  contents: read
+  actions: read
+cache-mode: none
+
+jobs:
+  replay:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: 锁定 3.3 确认的调度程序
+        run: |
+          git diff --exit-code c8c34de18ee071b2ad79f09c748983f7fa79c927 HEAD -- . \
+            ':(exclude).github/workflows/m1-15-evidence-replay.yml' ':(exclude)xtask/src/ci/evidence_replay.py' ':(exclude)docs/test-evidence-replay.md'
+      - name: 读取 3.2 的主仓执行原件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/DS-Dev-Org/CM/actions/artifacts/17837460439/zip > "$RUNNER_TEMP/common.zip"
+          gh api repos/DS-Dev-Org/CM/actions/artifacts/17837460439 > "$RUNNER_TEMP/common.json"
+          gh api repos/DS-Dev-Org/CM/actions/artifacts/18002903869/zip > "$RUNNER_TEMP/lanes.zip"
+      - name: 逐目标回放与拒绝负例
+        run: python3 -I -B xtask/src/ci/evidence_replay.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: evidence-replay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/evidence.json
+          retention-days: 14
+          if-no-files-found: error
