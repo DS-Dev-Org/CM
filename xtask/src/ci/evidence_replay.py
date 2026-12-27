@@ -1,9 +1,11 @@
 """在固定调度代码上回放，不写生产索引。"""
 from contextlib import chdir
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import sys
 import tempfile
@@ -16,7 +18,6 @@ import author_deps
 import catalog
 import execution
 import nextest
-import restore
 from review import digest, require
 from storage_inventory import PLATFORMS
 from test_flow import batch
@@ -28,13 +29,18 @@ BACKENDS = ("standard", "mbx")
 MODES = ("auto", "retest", "rebuild", "clean", "cold")
 
 
+def checksum(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def original(tmp, now):
     item = json.loads((tmp / "common.json").read_bytes())
     path = tmp / "common.zip"
     require(item["id"] == 17837460439 and item["workflow_run"]["id"] == 51755971077
             and item["workflow_run"]["head_sha"] == WORKFLOW and not item["expired"]
             and catalog.timepoint(item["expires_at"]) > now and item["size_in_bytes"] == path.stat().st_size
-            and item["digest"] == "sha256:" + HASH and restore.digest_file(path) == HASH, "共同 CI 工件来源")
+            and item["digest"] == "sha256:" + HASH and checksum(path) == HASH, "共同 CI 工件来源")
     with zipfile.ZipFile(path) as archive:
         report = json.loads(archive.read("report.json"))
         result = json.loads(archive.read("result.json"))
@@ -105,7 +111,7 @@ def replay_modes():
     sample = batch(2)
     initial = sample["plans"][0]
     path = Path(os.environ["RUNNER_TEMP"]) / "lanes.zip"
-    require(restore.digest_file(path) == "cd11b8dd8f272c3bde571de9fb99ed87a9a21288a7a46ce2181f07113b23d3ab",
+    require(checksum(path) == "cd11b8dd8f272c3bde571de9fb99ed87a9a21288a7a46ce2181f07113b23d3ab",
             "十二库原件摘要")
     with zipfile.ZipFile(path) as archive:
         lanes = json.loads(archive.read("ci-lanes.json"))
@@ -114,7 +120,11 @@ def replay_modes():
     records, scopes = [], set()
     programs = {key: dict(sha256=digest(key)) for key in sample["manifest"]["units"]}
     # 使用工作库实际装入的脚本，冷测时不允许查询恢复源。
-    driver = runpy.run_path(str(HERE / "restore.py"), init_globals=dict(json=json, Path=Path, os=os))
+    actor, = re.findall(r"const DISPATCH_ACTOR: u64 = (\d+);", (HERE / "workers.rs").read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        rendered = Path(tmp) / "restore.py"
+        rendered.write_text((HERE / "restore.py").read_text().replace("@APP_ID@", actor))
+        driver = runpy.run_path(str(rendered), init_globals=dict(json=json, Path=Path, os=os))
     for platform in sorted(PLATFORMS):
         for lane in BACKENDS:
             repo = catalog.CM + "-build-" + platform + ("-mbx" if lane == "mbx" else "")
@@ -135,7 +145,7 @@ def replay_modes():
                 policy = catalog.access(subject, sample["candidate"], [worker])
                 choice = execution.decision(dict(task, plan=subject, policy=policy), programs, history, now)
                 probes = []
-                caches = restore.cache_policy(subject, probes.append)
+                caches = driver["cache_policy"](subject, probes.append)
                 require(not policy["cache_write"] and policy["read"] == (mode in ("auto", "retest"))
                         and set(choice["hits"]) == ({"rust", "cli"} if mode == "auto" else set())
                         and set(choice["missing"]) == (set() if mode == "auto" else {"rust", "cli"})

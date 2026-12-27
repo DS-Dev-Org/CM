@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: 锁定 3.3 确认的调度程序
         run: |
           git diff --exit-code c8c34de18ee071b2ad79f09c748983f7fa79c927 HEAD -- . \
