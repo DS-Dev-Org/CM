@@ -23,3 +23,7 @@ tempfile = "=3.27.0"
 # 生命周期测试反复核对整个宿主与包。只优化测试时的摘要计算，保留调试断言。
 [profile.test.package.sha2]
 opt-level = 3
+
+# 夹具每次都用真实归档，仅优化测试时的压缩依赖。
+[profile.test.package.zlib-rs]
+opt-level = 2
