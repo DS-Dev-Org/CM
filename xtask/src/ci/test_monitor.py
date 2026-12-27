@@ -271,6 +271,23 @@ def native_jobs():
     assert execution_jobs(windows, result, [build]) == [build]
     reject(lambda: execution_jobs(windows, result, [build, native]))
 
+    # API 返回顺序和最后一个冒烟作业都不能改变 Rust 计量的作业归属。
+    def api(path):
+        if path.endswith("/jobs"):
+            return dict(jobs=[dict(native, id=82, html_url="smoke", steps=[]),
+                              dict(build, id=81, html_url="build", steps=[])])
+        if path.endswith("/ci-test"):
+            return dict(object=dict(sha=worker["sha"]))
+        return result
+
+    report = dict(platform=plan["platform"], pipeline="sccache", run_id=80, attempt=1, sha=source["sha"],
+                  measurements=dict(test=dict(started_ms=0, seconds=1)), job=1, artifact=2)
+    entry = dict(plan=plan, attempts=[dict(id=80, attempt=1)])
+    with patch("monitor.verify_results", return_value=dict(report=report, artifact_id=83, usage={})):
+        collect(api, entry, actor)
+    assert entry["verified"] and entry["attempts"][0]["job"] == "smoke"
+    assert (entry["performance"]["job"], entry["performance"]["artifact"]) == (81, 83)
+
 
 def evidence():
     record = dict(case="cli", binaries=dict(host="5"*64))
