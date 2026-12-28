@@ -17,8 +17,11 @@ def compile_fixture(root, target, label):
     source = folder / "cm.rs"
     source.write_text('fn main() { println!("' + label + '"); }\n')
     binary = folder / ("cm.exe" if "windows" in target else "cm")
-    args = ["rustc", "--target", target, "-Cdebuginfo=line-tables-only", "-Cstrip=none",
-            "-Csplit-debuginfo=" + ("packed" if "darwin" in target else "off"), "-O"]
+    args = ["rustc", "--target", target, "-Cdebuginfo=line-tables-only", "-Cstrip=none", "-O"]
+    if "darwin" in target:
+        args.append("-Csplit-debuginfo=packed")
+    elif "linux" in target:
+        args.append("-Csplit-debuginfo=off")
     if "windows" in target:
         args.extend(["-Ctarget-feature=+crt-static", "-Clink-arg=/STACK:8388608"])
     subprocess.run([*args, source, "-o", binary], check=True)
