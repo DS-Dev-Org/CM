@@ -361,6 +361,17 @@ fn check(upstream: &Path, pin: &Pin, integration: &Path) -> Result<()> {
     fetch_pin(repo, pin)?;
     git(repo, ["switch", "-c", &pin.branch, &pin.commit])?;
     apply_patches(repo, integration, &series)?;
+    verify_patches(repo, pin, &series, &patches)?;
+    rules::check(
+        repo,
+        &pin.commit,
+        &series,
+        &integration.join("EXCEPTIONS.md"),
+    )?;
+    release::check(repo, pin)
+}
+
+fn verify_patches(repo: &Path, pin: &Pin, series: &[String], patches: &Path) -> Result<()> {
     let exported = render(repo, &pin.commit, "HEAD")?;
     for (index, name) in series.iter().enumerate() {
         let expected = fs::read(patches.join(name))?;
@@ -371,13 +382,30 @@ fn check(upstream: &Path, pin: &Pin, integration: &Path) -> Result<()> {
     if exported.len() != series.len() {
         return Err("重新导出的补丁数量与 series 不同".into());
     }
-    rules::check(
-        repo,
-        &pin.commit,
-        &series,
-        &integration.join("EXCEPTIONS.md"),
+    Ok(())
+}
+
+pub(crate) fn host_release(root: &Path) -> Result<serde_json::Value> {
+    let repo = root.join("target/upstream/codex");
+    let pin = Pin::load(root)?;
+    require_clean_checkout(&repo)?;
+    let head = revision(&repo, "HEAD")?.ok_or("缺少补丁后提交")?;
+    if revision(&repo, MATERIALIZED)?.as_ref() != Some(&head) {
+        return Err("Codex 工作树与同步提交不符".into());
+    }
+    let integration = root.join("integration/codex");
+    verify_patches(
+        &repo,
+        &pin,
+        &read_series(&integration)?,
+        &integration.join("patches"),
     )?;
-    release::check(repo, pin)
+    let mut data = release::report(&repo, &pin)?;
+    if data["profile_diff"] != serde_json::json!([]) || data["patched_commit"] != head {
+        return Err("补丁改变了上游发行配置或提交已变动".into());
+    }
+    data["tree"] = revision(&repo, "HEAD^{tree}")?.ok_or("缺少补丁树")?.into();
+    Ok(data)
 }
 
 pub(crate) fn run(root: &Path, action: &str) -> Result<()> {

@@ -1,0 +1,158 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+//! 记录配方实际消费的字段。调度、采样和报告信息不参与复用判断。
+use super::{Cache, Platform, Result, meter::host_command, recipe::host};
+use crate::ci::fingerprint::hash_file;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+
+fn settings(cmd: &Command, source: &Value, platform: &Platform) -> Result<Value> {
+    let mut recorded = host_command::capture(cmd).ok_or("无法核对 Host 命令")?;
+    let reference = &source["targets"][platform.reference];
+    let mut profile = source["release"].clone();
+    for (key, value) in recorded["release_overrides"].as_object().unwrap() {
+        profile[key] = value.clone();
+    }
+    if profile != reference["profile"]
+        || recorded["rustup_channel"] != source["toolchain"]["channel"]
+        || recorded["explicit_target"] != platform.target().unwrap_or(platform.host)
+        || reference["STABLE_GIT_COMMIT"] != "$(git rev-parse HEAD)"
+    {
+        return Err(format!("{} 的命令与锁定发行设置不符", platform.name).into());
+    }
+    let mut native = json!({});
+    for (key, value) in cmd.get_envs() {
+        let Some(key @ ("CFLAGS" | "LIBSQLITE3_FLAGS" | "_LINK_" | "SOURCE_DATE_EPOCH")) =
+            key.to_str()
+        else {
+            continue;
+        };
+        let value = value.and_then(|v| v.to_str()).ok_or("原生编译环境")?;
+        let known = match key {
+            "_LINK_" => value == "/Brepro",
+            "SOURCE_DATE_EPOCH" => value.parse::<u64>().is_ok(),
+            _ => reference["platform"][key] == value,
+        };
+        if !known {
+            return Err(format!("未识别的 Host 环境 {key}").into());
+        }
+        native[key] = json!(value);
+    }
+    for key in ["CFLAGS", "LIBSQLITE3_FLAGS"] {
+        if platform.host.ends_with("-windows-msvc") && reference["platform"][key] != native[key] {
+            return Err(format!("Windows 平台缺少 {key}").into());
+        }
+    }
+    recorded["effective_profile"] = profile;
+    recorded["native"] = native;
+    Ok(recorded)
+}
+
+pub(super) fn host_inputs(
+    root: &Path,
+    upstream: &Path,
+    platform: &Platform,
+    mode: Cache,
+    report: &mut Value,
+) -> Result<BTreeMap<String, String>> {
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_string_lossy().to_ascii_uppercase();
+        if key.starts_with("CARGO_PROFILE_RELEASE_")
+            || matches!(key.as_str(), "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "LINK" | "_LINK_")
+            || (key.starts_with("CARGO_TARGET_")
+                && (key.ends_with("_RUSTFLAGS") || key.ends_with("_LINKER")))
+        {
+            return Err("检测到继承的发行或链接覆盖，请清除后重新核对".into());
+        }
+    }
+    let source = crate::upstream::host_release(root)?;
+    let cmd = host(root, upstream, platform, mode)?;
+    let command = settings(&cmd, &source, platform)?;
+    let config = hash_file(&upstream.join(".cargo/config.toml"))?;
+    let tools = &report["environments"]["worker"]["tools"];
+    let keys: &[&str] = if platform.host.ends_with("-windows-msvc") {
+        &["msvc", "msvc_target", "linker", "windows_sdk"]
+    } else if platform.host.ends_with("-apple-darwin") {
+        &["clang", "linker", "apple_sdk", "xcode", "deployment"]
+    } else {
+        &["cc", "linker", "glibc"]
+    };
+    let mut link = json!({});
+    for key in keys {
+        let value = tools[*key]["value"].as_str().ok_or_else(|| format!("缺少 {key}"))?;
+        link[*key] = json!(value);
+    }
+    if platform.host.ends_with("-linux-gnu") {
+        // GNU x64 的 cc 可通过 Rust 工具链调用自带的 LLD。
+        let lib = crate::ci::capture(
+            crate::ci::command(upstream, "rustc").args(["--print", "target-libdir"]),
+        )?;
+        let lib = String::from_utf8(lib.stdout)?;
+        let lld = Path::new(lib.trim()).join("../bin/rust-lld");
+        if lld.try_exists()? {
+            link["rust-lld"] = hash_file(&lld)?.into();
+        }
+    }
+    report["host_release"] = json!({
+        "cm":report["sha"], "upstream":source["commit"], "tree":source["tree"],
+        "STABLE_GIT_COMMIT":source["patched_commit"], "config":config,
+        "reference":platform.reference, "workflow":source["targets"][platform.reference]["workflow"],
+        "command":command, "tools":link,
+    });
+    Ok(BTreeMap::from([
+        ("upstream/command".into(), command.to_string()),
+        ("upstream/link".into(), link.to_string()),
+        ("upstream/.cargo/config.toml".into(), config),
+        ("upstream/STABLE_GIT_COMMIT".into(), source["patched_commit"].as_str().ok_or("缺少标记")?.into()),
+        ("upstream/tree".into(), source["tree"].as_str().ok_or("缺少补丁树")?.into()),
+    ]))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_profile_and_commands_agree_across_pipelines() -> Result {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel='1.99.1'\n",
+        )?;
+        let profile = json!({"lto":"thin", "debug":"line-tables-only", "strip":false,
+            "codegen-units":4, "split-debuginfo":"off"});
+        for p in crate::ci::PLATFORMS {
+            let mut expected = profile.clone();
+            if p.name.starts_with("macos") {
+                expected["split-debuginfo"] = json!("packed");
+            }
+            let mut reference = json!({"toolchain":{"channel":"1.99.1"}, "release":profile});
+            let mut native = json!({});
+            if p.name.starts_with("windows") {
+                native["CFLAGS"] = json!("-DCURL_ENABLE_NTLM");
+                if p.name == "windows-x64" {
+                    native["LIBSQLITE3_FLAGS"] = json!("SQLITE_DISABLE_INTRINSIC");
+                }
+            }
+            reference["targets"][p.reference] = json!({"STABLE_GIT_COMMIT":"$(git rev-parse HEAD)",
+                "profile":expected, "platform":native});
+            let mut standard = settings(&host(root, root, p, Cache::Sccache)?, &reference, p)?;
+            let mut mbx = settings(&host(root, root, p, Cache::Mbx)?, &reference, p)?;
+            assert_eq!(standard["program"].take(), "cargo");
+            assert_eq!(mbx["program"].take(), "mbx");
+            assert_eq!(standard, mbx);
+            assert_eq!(standard["effective_profile"], expected);
+            let mut bad = host(root, root, p, Cache::Sccache)?;
+            bad.env("CARGO_PROFILE_RELEASE_LTO", "false");
+            assert!(settings(&bad, &reference, p).is_err());
+        }
+        Ok(())
+    }
+}

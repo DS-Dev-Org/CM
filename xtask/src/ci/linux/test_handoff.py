@@ -20,7 +20,7 @@ def fixture(work, binding):
     (target / "host-fixtures/example.cmod").write_bytes(b"fixture")
     programs = {}
     for name in ("host", "bwrap"):
-        path = target / "upstream/codex/codex-rs/target/release" / ("cm" if name == "host" else name)
+        path = target / "upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release" / ("cm" if name == "host" else name)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(name.encode())
         programs[name] = dict(sha256=digest(path), file=path.relative_to(work).as_posix(),
@@ -60,7 +60,7 @@ def check():
         other = deepcopy(binding)
         other["plan"]["source"]["sha"] = "b"*40
         rejected(other)
-        binary = copy / "target/upstream/codex/codex-rs/target/release/cm"
+        binary = copy / "target/upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release/cm"
         binary.write_bytes(b"bad!")
         rejected(binding)
         binary.write_bytes(b"host")
@@ -104,7 +104,7 @@ def probe(work, binding):
     machine = {"linux-x64": "x86_64", "linux-arm64": "aarch64"}[binding["plan"]["platform"]]
     assert platform.machine() == machine and not Path("/.dockerenv").exists()
     assert (work / "target/host-fixtures/example.cmod").read_bytes() == b"fixture"
-    assert os.access(work / "target/upstream/codex/codex-rs/target/release/cm", os.X_OK)
+    assert os.access(work / "target/upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release/cm", os.X_OK)
     with tempfile.TemporaryDirectory(dir=work / "target") as folder:
         root = Path(folder)
         private = root / "runtime"

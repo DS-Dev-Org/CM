@@ -4,7 +4,7 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 启动、成功和复用分开计数。一个 Cargo 进程可以生成多个程序。
-mod host_command;
+pub(super) mod host_command;
 
 use super::{Result, save_report};
 use serde_json::{Value, json};

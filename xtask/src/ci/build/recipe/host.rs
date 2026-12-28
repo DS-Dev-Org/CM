@@ -16,21 +16,24 @@ pub(in crate::ci::build) fn host(
     let toolchain = upstream_toolchain(upstream)?;
     let mut build = mode.cargo(root, platform, upstream);
     build.env("RUSTUP_TOOLCHAIN", toolchain);
+    build.env_remove("CARGO_PROFILE_DEV_DEBUG");
+    build.env_remove("CARGO_PROFILE_TEST_DEBUG");
+    let target = platform.target().unwrap_or(platform.host);
     // macOS 上 libgit2 的 SecureTransport 在拉取 V8 的 Chromium 子模块时会中断。
     // 与 Windows 一样走系统 Git，保留 Cargo.lock 固定的修订和 HTTPS 校验。
     if platform.host.ends_with("-apple-darwin") {
         build.env("CARGO_NET_GIT_FETCH_WITH_CLI", "true");
+        build.env("CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO", "packed");
     } else if platform.host.ends_with("-linux-gnu") {
         if let Some(epoch) = crate::upstream::pinned_epoch(root)? {
             build.env("SOURCE_DATE_EPOCH", epoch.to_string());
         }
     } else if platform.host.ends_with("-windows-msvc") {
-        let mut flags = std::env::var_os("_LINK_").unwrap_or_default();
-        if !flags.is_empty() {
-            flags.push(" ");
+        build.env("_LINK_", "/Brepro");
+        build.env("CFLAGS", "-DCURL_ENABLE_NTLM");
+        if target.starts_with("x86_64") {
+            build.env("LIBSQLITE3_FLAGS", "SQLITE_DISABLE_INTRINSIC");
         }
-        flags.push("/Brepro");
-        build.env("_LINK_", flags);
     }
     build.args([
         "build",
@@ -40,14 +43,11 @@ pub(in crate::ci::build) fn host(
         "codex-cli",
         "--bin",
         "cm",
+        "--target",
+        target,
+        "--timings",
     ]);
     build.env("CARGO_TARGET_DIR", upstream.join("target"));
-    build.env("CARGO_PROFILE_RELEASE_DEBUG", "0");
-    build.env("CARGO_PROFILE_RELEASE_LTO", "false");
-    build.env("CARGO_PROFILE_RELEASE_STRIP", "symbols");
-    if let Some(target) = platform.target() {
-        build.args(["--target", target]);
-    }
     Ok(build)
 }
 

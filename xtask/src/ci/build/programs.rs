@@ -140,7 +140,9 @@ pub(super) fn prepare(
     mode: Cache,
     report: &mut Value,
 ) -> Result {
-    let mut units = fingerprint::inventory(root, platform, mode.name(), Some(upstream))?;
+    let inputs = super::host_release::host_inputs(root, upstream, platform, mode, report)?;
+    let mut units =
+        fingerprint::inventory_with_host(root, platform, mode.name(), Some(upstream), inputs)?;
     let plan = env::var("CM_PLAN")
         .ok()
         .map(|s| serde_json::from_str::<Value>(&s))
@@ -256,6 +258,14 @@ pub(super) fn assemble(
         let path = match &fp.unit {
             Unit::Host => {
                 let mut cmd = recipe::host(root, upstream, platform, mode)?;
+                if let Some(commit) = fp.inputs.get("upstream/STABLE_GIT_COMMIT") {
+                    if report["host_release"]["STABLE_GIT_COMMIT"] != *commit {
+                        return Err("Host 提交标记与指纹不符".into());
+                    }
+                    cmd.env("STABLE_GIT_COMMIT", commit);
+                } else if root.join("upstream.toml").try_exists()? {
+                    return Err("未核实补丁后提交".into());
+                }
                 let cold = env::var("CM_TEST_COLD").as_deref() == Ok("true");
                 host_fetch(&mut cmd, platform, cold);
                 meter::launch(root, report, vec![key.clone()], &mut cmd)?;

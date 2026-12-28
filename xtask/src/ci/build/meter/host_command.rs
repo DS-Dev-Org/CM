@@ -4,7 +4,7 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 只记录已启动的 Host 命令。无法识别时不回显参数，也不影响编译。
-use crate::ci::{PLATFORMS, Platform};
+use crate::ci::PLATFORMS;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::process::Command;
@@ -19,7 +19,7 @@ fn version_component(s: &str) -> bool {
     !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn capture(cmd: &Command) -> Option<Value> {
+pub(in crate::ci::build) fn capture(cmd: &Command) -> Option<Value> {
     let program = cmd.get_program().to_str()?;
     if !matches!(program, "cargo" | "mbx") {
         return None;
@@ -30,13 +30,12 @@ fn capture(cmd: &Command) -> Option<Value> {
         .collect::<Option<Vec<_>>>()?;
     let args = args.strip_prefix(&["build", "--locked", "--release"])?;
     let args = args.strip_prefix(&["-p", "codex-cli", "--bin", "cm"])?;
-    let timings = args.strip_suffix(&["--timings"]);
-    let mut targets = PLATFORMS.iter().filter_map(Platform::target);
-    let target = match timings.unwrap_or(args) {
-        [] => None,
-        ["--target", target] => Some(targets.find(|name| name == target)?),
-        _ => return None,
+    let ["--target", target, "--timings"] = args else {
+        return None;
     };
+    PLATFORMS
+        .iter()
+        .find(|p| p.target().unwrap_or(p.host) == *target)?;
 
     // 只读配方在 Command 上明确设置的值。路径、包装器和继承环境不进入此记录。
     let mut overrides = json!({});
@@ -46,9 +45,9 @@ fn capture(cmd: &Command) -> Option<Value> {
         if let Some(field) = name.strip_prefix("CARGO_PROFILE_RELEASE_") {
             let value = value?.to_str()?;
             let key = match (field, value) {
-                ("DEBUG", "0") => "debug",
-                ("LTO", "false") => "lto",
-                ("STRIP", "symbols") => "strip",
+                ("SPLIT_DEBUGINFO", "packed") if target.ends_with("-apple-darwin") => {
+                    "split-debuginfo"
+                }
                 _ => return None,
             };
             overrides[key] = json!(value);
@@ -70,7 +69,7 @@ fn capture(cmd: &Command) -> Option<Value> {
         "package": "codex-cli",
         "bin": "cm",
         "explicit_target": target,
-        "timings": timings.is_some(),
+        "timings": true,
         "rustup_channel": channel,
         "release_overrides": overrides,
     }))
@@ -79,6 +78,7 @@ fn capture(cmd: &Command) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ci::Platform;
     use crate::ci::build::{Cache, recipe};
 
     fn upstream() -> tempfile::TempDir {
@@ -98,24 +98,28 @@ mod tests {
     }
 
     #[test]
-    fn records_host_recipes_with_and_without_timings() {
+    fn records_explicit_host_targets_and_release_overrides() {
         let dir = upstream();
         let root = dir.path();
         for platform in PLATFORMS {
-            let target = (platform.name == "macos-x64").then_some("x86_64-apple-darwin");
+            let target = platform.target().unwrap_or(platform.host);
+            let overrides = if target.ends_with("-apple-darwin") {
+                json!({"split-debuginfo":"packed"})
+            } else {
+                json!({})
+            };
             for (mode, program) in [(Cache::Sccache, "cargo"), (Cache::Mbx, "mbx")] {
                 let mut cmd = recipe::host(root, root, platform, mode).unwrap();
                 cmd.env("CARGO_REGISTRY_TOKEN", "private-token")
                     .env("CARGO_TARGET_DIR", "private/path");
-                let mut expected = json!({
+                let expected = json!({
                     "status": "recorded", "program": program, "action": "build",
                     "locked": true, "profile": "release", "package": "codex-cli", "bin": "cm",
-                    "explicit_target": target, "timings": false, "rustup_channel": "1.99.1",
-                    "release_overrides": {"debug": "0", "lto": "false", "strip": "symbols"},
+                    "explicit_target": target, "timings": true, "rustup_channel": "1.99.1",
+                    "release_overrides": overrides,
                 });
                 assert_eq!(evidence(&cmd), expected);
-                expected["timings"] = json!(true);
-                assert_eq!(evidence(cmd.arg("--timings")), expected);
+                assert_eq!(evidence(cmd.arg("--timings")), json!({"status":"unrecognized"}));
             }
         }
     }
