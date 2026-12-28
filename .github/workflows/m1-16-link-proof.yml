@@ -1,0 +1,102 @@
+name: M1-16 发行链接观测快检
+on:
+  push:
+    branches: [validation/m1-16-host-link-proof]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  sample:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+            archive: sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz
+            sha: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80
+          - runner: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: sccache-v0.21.0-aarch64-unknown-linux-musl.tar.gz
+            sha: 3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            archive: sccache-v0.21.0-x86_64-pc-windows-msvc.zip
+            sha: 1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            archive: sccache-v0.21.0-aarch64-pc-windows-msvc.zip
+            sha: 988c9033f0f3eef86bc999729eed1f24ab5ccac0e6f749605549e609f8f70c72
+          - runner: macos-26
+            target: aarch64-apple-darwin
+            archive: sccache-v0.21.0-aarch64-apple-darwin.tar.gz
+            sha: 64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1
+          - runner: macos-26
+            target: x86_64-apple-darwin
+            archive: sccache-v0.21.0-aarch64-apple-darwin.tar.gz
+            sha: 64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: openai/codex
+          ref: e238de1bcd1053af0d24da373a37391f5dd4df63
+          path: reference
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /codex-rs/Cargo.toml
+            /codex-rs/.cargo/config.toml
+            /codex-rs/rust-toolchain.toml
+      - name: 实编最小样本并过滤命令
+        shell: bash
+        env:
+          TRIPLE: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
+          EXPECTED: ${{ matrix.sha }}
+          RUSTUP_TOOLCHAIN: 1.99.1
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target "$TRIPLE"
+          curl -fLsS --retry 3 "https://github.com/mozilla/sccache/releases/download/v0.21.0/$ARCHIVE" -o "$ARCHIVE"
+          py=python3
+          if [[ $ARCHIVE == *.zip ]]; then py=python; fi
+          "$py" -I -c 'import hashlib, os; assert hashlib.sha256(open(os.environ["ARCHIVE"],"rb").read()).hexdigest() == os.environ["EXPECTED"]'
+          if [[ $ARCHIVE == *.zip ]]; then unzip -q "$ARCHIVE"; else tar -xzf "$ARCHIVE"; fi
+          "$py" -I -B - <<'PY'
+          import json, os, re, runpy, shutil, subprocess, tempfile
+          from pathlib import Path
+          target = os.environ["TRIPLE"]
+          helpers = runpy.run_path("xtask/src/ci/target_command.py")
+          ref = Path("reference/codex-rs")
+          wrapper, = list(Path.cwd().glob("sccache-v*/sccache" + (".exe" if os.name == "nt" else "")))
+          with tempfile.TemporaryDirectory() as t:
+              root = Path(t)
+              (root / ".cargo").mkdir()
+              shutil.copyfile(ref / ".cargo/config.toml", root / ".cargo/config.toml")
+              manifest = (ref / "Cargo.toml").read_text(encoding="utf-8")
+              profile = manifest.split("[profile.release]", 1)[1].split("[", 1)[0]
+              (root / "src").mkdir()
+              (root / "src/main.rs").write_text("fn main() {}")
+              (root / "Cargo.toml").write_text('[package]\nname="cm"\nversion="0.0.0"\nedition="2024"\n[profile.release]' + profile)
+              env = dict(os.environ, RUSTC_WRAPPER=str(wrapper), RUSTC_LOG="rustc_codegen_ssa::back::link=info",
+                         CARGO_TERM_VERBOSE="true", CARGO_TERM_COLOR="never")
+              if "darwin" in target:
+                  env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "packed"
+              helpers["run"](["cargo", "generate-lockfile", "--offline"], cwd=root, env=env)
+              args = ["cargo", "build", "--locked", "--release", "--bin", "cm", "--target", target, "--timings"]
+              result = subprocess.run(args, cwd=root, env=env, capture_output=True, encoding="utf-8", errors="replace")
+              for stream in (result.stdout, result.stderr):
+                  lines = stream.splitlines()
+                  print("counts", len(lines), sum("--crate-name cm " in l for l in lines),
+                        sum("back::link" in l for l in lines))
+                  for line in lines:
+                      if "back::link" in line or "/OUT:" in line.upper():
+                          print("flags", len(line), [k for k in ('"cc"', '"clang"', 'link.exe', '/OUT:', '"-o"', '-fuse-ld=lld',
+                              'cm.exe', '/STACK:', 'arm64hazardfree','/cm-','cm-', 'gcc-ld') if k in line])
+              assert result.returncode == 0, result.returncode
+              print(helpers["settings"](result.stderr, target, "cm"))
+          PY
