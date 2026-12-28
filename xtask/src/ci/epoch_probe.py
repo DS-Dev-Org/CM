@@ -63,10 +63,14 @@ pub fn stamp() -> (u64, u64) {
     assert {d["name"]:d["checksum"] for d in deps if d["name"] in VERSIONS} == VERSIONS
     rows = []
     for mode, server, epoch in [("plain", None, PIN), ("wrapped", None, PIN),
-                                ("primed", PIN, PIN), ("changed", PIN, "1700000011")]:
+                                ("primed", PIN, PIN), ("changed", PIN, "1700000011"),
+                                ("fixed", None, PIN), ("fixed_again", None, "1700000011")]:
         env = dict(base, SOURCE_DATE_EPOCH=epoch, CARGO_TARGET_DIR=str(root / mode))
         if mode != "plain":
             env["RUSTC_WRAPPER"] = wrapper
+            if mode.startswith("fixed"):
+                env["CM_HOST_SCCACHE"] = wrapper
+                env["RUSTC_WRAPPER"] = str(Path(__file__).resolve().parent / "build/recipe/host-sccache.sh")
             host = dict(base, SOURCE_DATE_EPOCH=server) if server else base
             run(root, host, wrapper, "--start-server")
         try:
@@ -78,6 +82,7 @@ pub fn stamp() -> (u64, u64) {
             if mode != "plain":
                 run(root, base, wrapper, "--stop-server")
     assert rows[0]["observed"] == [int(PIN)] * 2
+    assert all(row["observed"] == [int(row["asked"])] * 2 for row in rows[-2:])
     return rows
 
 
