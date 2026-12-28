@@ -5,7 +5,7 @@
 
 //! 记录配方实际消费的字段。调度、采样和报告信息不参与复用判断。
 use super::{Cache, Platform, Result, meter::host_command, recipe::host};
-use crate::ci::fingerprint::hash_file;
+use crate::ci::fingerprint::{hash_file, sha};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -111,14 +111,22 @@ pub(super) fn plan(
             link["rust-lld"] = hash_file(&lld)?.into();
         }
     }
+    // rustc 会把依赖源码路径写入程序，冷构建与常规构建的 Cargo 目录不同。
+    let home = std::env::var_os("CARGO_HOME")
+        .filter(|path| !path.is_empty())
+        .map(|path| upstream.join(path))
+        .or_else(|| std::env::home_dir().map(|path| path.join(".cargo")))
+        .ok_or("无法确定 Host 的 Cargo 目录")?;
+    let cargo_home = sha(home.as_os_str().as_encoded_bytes());
     report["host_release"] = json!({
         "cm":report["sha"], "upstream":source["commit"], "tree":source["tree"],
         "STABLE_GIT_COMMIT":source["patched_commit"], "config":config,
         "reference":platform.reference, "workflow":source["targets"][platform.reference]["workflow"],
-        "command":command, "tools":link,
+        "command":command, "tools":link, "cargo_home_sha256":cargo_home,
     });
     let mut inputs = BTreeMap::from([
         ("upstream/runtime".into(), "paired-symbols-v1".into()),
+        ("upstream/cargo_home".into(), cargo_home),
         ("upstream/command".into(), command.to_string()),
         ("upstream/link".into(), link.to_string()),
         ("upstream/.cargo/config.toml".into(), config),

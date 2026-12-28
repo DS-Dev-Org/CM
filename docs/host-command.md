@@ -22,6 +22,10 @@
 | Linux | 官方目标为 musl，只有 x64 使用附加 LLD 选项 | 现役 GNU 入口保留主进程加载和固定的上游时间戳。musl 样本单独核对，M1-18 复验切换后的实包 |
 | 包装器 | Cargo | 标准库通过 sccache 包装 rustc，mbx 使用独立命令和存储。Linux 标准库的资源宏使用方按下述规则保留时间输入。逐项比较相同的发行输入，保留各自的流水线、工具和产物来源 |
 
+## 依赖路径
+
+Host 可能将依赖源码路径编入运行文件。对照 `host_release.cargo_home_sha256` 和 `build_inputs.host.inputs["upstream/cargo_home"]`。两者记录 Cargo 目录名的 SHA-256，不写入原始路径。相同目录的同一输入仍可匹配。冷构建使用独立目录，不能从常规目录的指纹继承程序或验收结果。目录变化只影响 Host 的这一项输入。
+
 ## 资源时间
 
 [sccache 0.21.0](https://github.com/mozilla/sccache/blob/v0.21.0/src/cmdline.rs#L301-L318) 会从编译请求移除 `SOURCE_DATE_EPOCH`。通过 [Linux Host 包装脚本](../xtask/src/ci/build/recipe/host-sccache.sh)，收到 `--extern rust_embed=…` 的使用方直接调用同一 rustc，保留固定上游提交的时间。其余请求仍交给原 sccache。脚本摘要同时进入 `host_release.epoch_wrapper` 与 `build_inputs.host.inputs["upstream/epoch_wrapper"]`。脚本变化只影响对应 Host。

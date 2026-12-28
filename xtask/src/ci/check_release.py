@@ -1,8 +1,10 @@
 """在临时检出中复核真实上游标记与 Host 输入，不执行 Host 编译。"""
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import tomllib
 
 
@@ -43,6 +45,15 @@ def check():
                          link=json.loads(inputs["upstream/link"]), config=inputs["upstream/.cargo/config.toml"]))
     assert rows[0] == rows[1]
     assert current == preview(CARGO_PROFILE_TEST_DEBUG="0", CM_CI_METRICS="off")
+    home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    with tempfile.TemporaryDirectory() as temp:
+        alias = Path(temp) / "cm-cold-cargo"
+        alias.symlink_to(home.absolute(), target_is_directory=True)
+        cold = preview(CARGO_HOME=str(alias))
+        assert cold["digest"] != current["digest"]
+        key = "upstream/cargo_home"
+        assert inputs[key] == hashlib.sha256(os.fsencode(home)).hexdigest()
+        assert cold["inputs"] == {**inputs, key: hashlib.sha256(os.fsencode(alias)).hexdigest()}
     rust("ci", "fingerprints", "linux-x64", reject="继承的发行", CARGO_PROFILE_RELEASE_LTO="false")
     subprocess.run(["git", "-C", "target/upstream/codex", "update-ref", "refs/cm/materialized", pin], check=True)
     try:
@@ -50,7 +61,8 @@ def check():
     finally:
         subprocess.run(["git", "-C", "target/upstream/codex", "update-ref", "refs/cm/materialized", commit], check=True)
     Path("target/host-inputs.json").write_text(json.dumps(dict(source=os.environ["GITHUB_SHA"],
-        upstream=pin, sync=rows, test_profile_isolated=True, rejected=["release override", "wrong commit"])))
+        upstream=pin, sync=rows, test_profile_isolated=True, cargo_home=[inputs[key], cold["inputs"][key]],
+        cold_fingerprint=cold["digest"], rejected=["release override", "wrong commit"])))
 
 
 if __name__ == "__main__":
