@@ -1,0 +1,194 @@
+{
+  "arm64": {
+    "platform": "macos-arm64",
+    "source": "7867c3cbeebe5842245a2896cf8720fb633d3885",
+    "required": true,
+    "run": 52183611205,
+    "attempt": 1,
+    "artifact": {
+      "id": 18010233232,
+      "name": "cm-test-report-52183611205-1",
+      "size_in_bytes": 56665,
+      "digest": "sha256:97767077f3457b0e84f755b2149f2f3b8f85dce1aaa473a99952d0e3e65312dd",
+      "expires_at": "2027-01-27T00:40:45Z"
+    },
+    "target": "aarch64-apple-darwin",
+    "execution": "native",
+    "host_sha256": "706b8b365c98c5fce05d114b7266ea2dd59dbd7329153ccdc81c84cd4934cd17",
+    "starts": 1,
+    "retries": 0,
+    "suites": [
+      [
+        "budget",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "cli",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "extensions",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "resume",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "tools",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "translation",
+        "passed",
+        1,
+        "executed"
+      ]
+    ],
+    "author_times": [
+      [
+        "cargo-cm::author",
+        "native_helper_rejects_missing_home_and_zero_matches",
+        1798418111676,
+        24
+      ],
+      [
+        "cargo-cm::author",
+        "commands_and_portable_package",
+        1798418111664,
+        89
+      ],
+      [
+        "cargo-cm::author",
+        "template_without_nextest",
+        1798418111753,
+        19227
+      ],
+      [
+        "cargo-cm::author",
+        "tool_errors_do_not_fall_back",
+        1798418130981,
+        193
+      ],
+      [
+        "cargo-cm::author",
+        "new_test_pack_update_and_rejections",
+        1798418111701,
+        23991
+      ]
+    ],
+    "shared": {
+      "lifecycle.py": "1050af9c1959e315bedb5a83aba8fb7bcb9b86c592d8655950b279e15d533e16",
+      "linux/status.py": "1ba85fda56cc358198f9bfd1e861912be8885214261f2ef43c7d6443de1c3f0d",
+      "macos/translation.py": "0124df6b952e49bbb446830b18767d4c412402a2e29d9ec93ee35d59bdfa1ce8",
+      "management.py": "22f5efaab642faf5785af8d42513990817076f2835d1610de66cdfc0de699e4e",
+      "security_checks.py": "846eddd2488a7bd7fd33abaec337fb1ee36c5593e8487ca08a084acce333d6ab",
+      "statusbar.py": "213c87fee64723c533d3434e3bffe9113b09db234513bcf7a76cc9f9e558b70b",
+      "windows/terminal.py": "f5dbf8878401df7cccdecdb498c3eb4c2db000f1379a8f9fc1a659be6fb283b7"
+    },
+    "binaries": {
+      "host": "706b8b365c98c5fce05d114b7266ea2dd59dbd7329153ccdc81c84cd4934cd17",
+      "mod-example-tool": "4ab124f00a8fc05634eb6915300701cca4d4a60fbe863307963fb36adbcf9722"
+    },
+    "extensions": "9f575a314b7b4fd80c0869bdf491038ea61830d87ba787c30daef785241132ae"
+  },
+  "x64": {
+    "platform": "macos-x64",
+    "source": "7867c3cbeebe5842245a2896cf8720fb633d3885",
+    "required": true,
+    "run": 52183613291,
+    "attempt": 1,
+    "artifact": {
+      "id": 18010919375,
+      "name": "cm-test-report-52183613291-1",
+      "size_in_bytes": 57554,
+      "digest": "sha256:3331f8499f3b6ff21a72505f8daf6915129f33a55b906291ee7fe88ac18b5c53",
+      "expires_at": "2027-01-27T01:04:10Z"
+    },
+    "target": "x86_64-apple-darwin",
+    "execution": "rosetta2",
+    "host_sha256": "cabbb65cbf805659508b2b1ff1fd77c829ebe435cd69f00d83217910bc0616ce",
+    "starts": 1,
+    "retries": 0,
+    "suites": [
+      [
+        "budget",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "cli",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "extensions",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "resume",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "tools",
+        "passed",
+        1,
+        "executed"
+      ],
+      [
+        "translation",
+        "passed",
+        1,
+        "executed"
+      ]
+    ],
+    "author_times": [
+      [
+        "cargo-cm::author",
+        "native_helper_rejects_missing_home_and_zero_matches",
+        1798418824468,
+        543
+      ],
+      [
+        "cargo-cm::author",
+        "commands_and_portable_package",
+        1798418824220,
+        3090
+      ],
+      [
+        "cargo-cm::author",
+        "template_without_nextest",
+        1798418827311,
+        244521
+      ],
+      [
+        "cargo-cm::author",
+        "tool_errors_do_not_fall_back",
+        1798419071833,
+        3075
+      ],
+      [
+        "cargo-cm::author",
+        "new_test_pack_update_and_rejections",
+        1798418825011,
+        250282
+      ]
+    ]
+  }
+}
