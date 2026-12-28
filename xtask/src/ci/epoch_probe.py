@@ -57,6 +57,8 @@ pub fn stamp() -> (u64, u64) {
     fixture.write_text("immutable")
     os.utime(fixture, (1600000000, 1600000000))
     run(root, base, "cargo", "generate-lockfile")
+    for dependency in ("rust-embed-impl", "rust-embed-utils"):
+        run(root, base, "cargo", "update", "-p", dependency, "--precise", "8.11.0")
     deps = tomllib.loads((root / "Cargo.lock").read_text())["package"]
     assert {d["name"]:d["checksum"] for d in deps if d["name"] in VERSIONS} == VERSIONS
     rows = []
