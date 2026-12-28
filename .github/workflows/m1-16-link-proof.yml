@@ -11,6 +11,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - runner: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+            archive: sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz
+            sha: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80
+          - runner: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: sccache-v0.21.0-aarch64-unknown-linux-musl.tar.gz
+            sha: 3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             archive: sccache-v0.21.0-x86_64-pc-windows-msvc.zip
@@ -19,6 +27,14 @@ jobs:
             target: aarch64-pc-windows-msvc
             archive: sccache-v0.21.0-aarch64-pc-windows-msvc.zip
             sha: 988c9033f0f3eef86bc999729eed1f24ab5ccac0e6f749605549e609f8f70c72
+          - runner: macos-26
+            target: aarch64-apple-darwin
+            archive: sccache-v0.21.0-aarch64-apple-darwin.tar.gz
+            sha: 64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1
+          - runner: macos-26
+            target: x86_64-apple-darwin
+            archive: sccache-v0.21.0-aarch64-apple-darwin.tar.gz
+            sha: 64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -49,7 +65,7 @@ jobs:
           py=python3
           if [[ $ARCHIVE == *.zip ]]; then py=python; fi
           "$py" -I -c 'import hashlib, os; assert hashlib.sha256(open(os.environ["ARCHIVE"],"rb").read()).hexdigest() == os.environ["EXPECTED"]'
-          "$py" -I -m zipfile -e "$ARCHIVE" .
+          if [[ $ARCHIVE == *.zip ]]; then unzip -q "$ARCHIVE"; else tar -xzf "$ARCHIVE"; fi
           "$py" -I -B - <<'PY'
           import json, os, re, runpy, shutil, subprocess, tempfile
           from pathlib import Path
@@ -73,14 +89,14 @@ jobs:
               helpers["run"](["cargo", "generate-lockfile", "--offline"], cwd=root, env=env)
               args = ["cargo", "build", "--locked", "--release", "--bin", "cm", "--target", target, "--timings"]
               result = subprocess.run(args, cwd=root, env=env, capture_output=True, encoding="utf-8", errors="replace")
-              for stream in (result.stdout, result.stderr):
-                  lines = stream.splitlines()
-                  print("counts", len(lines), sum("--crate-name cm " in l for l in lines),
-                        sum("back::link" in l for l in lines))
-                  for line in lines:
-                      if "back::link" in line or "/OUT:" in line.upper():
-                          print("flags", len(line), [k for k in ('"cc"', '"clang"', 'link.exe', '/OUT:', '"-o"', '-fuse-ld=lld',
-                              'cm.exe', '/STACK:', 'arm64hazardfree','/cm-','cm-', 'gcc-ld') if k in line])
               assert result.returncode == 0, result.returncode
-              print(helpers["settings"](result.stderr, target, "cm"))
+              binary = root / "target" / target / "release" / ("cm.exe" if os.name == "nt" else "cm")
+              data = helpers["host"](result.stderr, target, binary, "1.99.1")
+              print("CM_LINK", json.dumps(data))
+              try:
+                  helpers["host"]("", target, binary, "1.99.1")
+              except ValueError:
+                  pass
+              else:
+                  raise AssertionError("missing link command")
           PY

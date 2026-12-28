@@ -49,8 +49,10 @@ def settings(output, target, name):
     return [v for v in flags if v in known]
 
 
-def observe(output, target, binary, dependency):
-    link = [s for s in output.splitlines() if "cm_probe" in s and "Running " not in s and "execve(" not in s
+def observe(output, target, binary, dependency=None, channel=None):
+    link = [s for s in output.splitlines() if "Running " not in s and "execve(" not in s
+            and ("cm_probe" in s if dependency is not None else
+                 "back::link" in s and re.search(r'[/\\]cm(?:-[0-9a-f]+)?(?:\.exe)?"', s, re.I))
             and ("-o " in s or '"-o"' in s or "/OUT:" in s.upper())]
     require(len(link) == 1, f"链接命令数量 {len(link)}")
     command = link[0]
@@ -76,11 +78,13 @@ def observe(output, target, binary, dependency):
         cc = run(["xcrun", "--find", "clang"]).strip()
         ld = run(["xcrun", "--find", "ld"]).strip()
         driver = tool(cc, r"Apple clang version ([\d.]+)", "--version")
-        if dependency.exists():
+        if target.startswith("x86_64"):
             # x64 的旧部署目标可能只有 LC_VERSION_MIN_MACOSX。仅读取本次 ld 记录的首个版本字段。
-            data = dependency.read_bytes()
-            require(data[:1] == b"\0", "ld 版本记录类型")
-            header = data[1:].split(b"\0", 1)[0].decode("ascii")
+            header = ""
+            if dependency is not None:
+                data = dependency.read_bytes()
+                require(data[:1] == b"\0", "ld 版本记录类型")
+                header = data[1:].split(b"\0", 1)[0].decode("ascii")
             # 新 ld 的首条记录可能只有名称。核对编译器实际选择的 ld，再查询该文件。
             require("-fuse-ld" not in command and "--ld-path" not in command, "非默认 ld")
             trace = run([cc, "-arch", "x86_64", "-###", "-x", "c", "/dev/null"])
@@ -88,11 +92,13 @@ def observe(output, target, binary, dependency):
             require(len(paths) == 1 and Path(ld).samefile(paths[0]), "Apple ld 路径")
             info = subprocess.run([ld, "-v"], capture_output=True, text=True)
             version = re.search(r"(?:ld64-|ld-|ld version )(\d+(?:\.\d+)*)", info.stdout + info.stderr)
-            source = "dependency_info+clang -###+ld -v"
+            source = "clang -###+ld -v"
             if not version:
                 details = json.loads(run([ld, "-version_details"]))
                 version = re.fullmatch(r"(\d+(?:\.\d+)*)", details["version"])
-                source = "dependency_info+clang -###+ld -version_details"
+                source = "clang -###+ld -version_details"
+            if dependency is not None:
+                source = "dependency_info+" + source
             observed = re.search(r"(?:ld(?:64)?[- ]|^)(\d+(?:\.\d+)*)", header)
             if observed:
                 require(version and version[1].split(".")[0] == observed[1].split(".")[0], "ld 版本冲突")
@@ -103,6 +109,23 @@ def observe(output, target, binary, dependency):
         return dict(driver="Apple clang", clang=driver, backend="Apple ld",
                     ld=dict(version=version[1], sha256=sha(ld), source=source),
                     dsym=Path(str(binary) + ".dSYM").is_dir())
+    if target.endswith("-linux-gnu"):
+        require('"cc"' in command and "--ld-path" not in command, "GNU 驱动")
+        cc = shutil.which("cc")
+        gcc = tool(cc, r"([\d.]+)", "-dumpfullversion")
+        if "-fuse-ld=lld" in command:
+            require(channel and re.fullmatch(r"\d+\.\d+\.\d+", channel), "未锁定工具链")
+            libdir = run(["rustc", "+" + channel, "--print", "target-libdir"]).strip()
+            backend = Path(libdir).parent / "bin/rust-lld"
+            require(str(backend.parent / "gcc-ld") in command, "Rust LLD 驱动目录")
+            ld = tool(backend, r"LLD ([\d.]+)", "-flavor", "gnu", "--version")
+            require("LLD " + ld["version"] in run(["readelf", "-p", ".comment", binary]), "ELF LLD 标记")
+        else:
+            require("-fuse-ld" not in command, "非默认 GNU ld")
+            backend = Path(shutil.which(run([cc, "-print-prog-name=ld"]).strip()))
+            ld = tool(backend, r"GNU ld[^\n]*?\)\s+([\d.]+)", "--version")
+        return dict(driver="cc", gcc=gcc, backend=backend.name, ld=ld,
+                    icf="--icf=safe" in command, relr="pack-relative-relocs" in command)
     paths = re.findall(r'execve\("([^"]+)",.+\)\s+= 0', output)
     drivers = [Path(p) for p in paths if p.endswith("musl-gcc")]
     backends = [Path(p) for p in paths if Path(p).name in ("ld", "ld.bfd", "ld.lld", "rust-lld")]
@@ -115,6 +138,21 @@ def observe(output, target, binary, dependency):
     return dict(driver=driver.name, gcc=tool(driver, r"([\d]+\.[\d.]+)", "-dumpfullversion"),
                 backend=backend.name, ld=tool(backend, r"(?:LLD|GNU ld[^\n]*?\))\s+([\d.]+)", *args, "--version"),
                 icf="--icf=safe" in command, relr="pack-relative-relocs" in command)
+
+
+def host(output, target, binary, channel):
+    flags = settings(output, target, "cm")
+    link = observe(output, target, binary, channel=channel)
+    require({"lto=thin", "opt-level=3", "debuginfo=line-tables-only", "codegen-units=4"} <= set(flags), "Host profile")
+    if "msvc" in target:
+        arm = target.startswith("aarch64")
+        require("target-feature=+crt-static" in flags and link["pdb"] and
+                link["stack"] == (2 if arm else 1) and link["hazard"] == arm, "Host MSVC")
+    elif "darwin" in target:
+        require("split-debuginfo=packed" in flags and link["dsym"], "Host dSYM")
+    else:
+        require(not link["icf"] and not link["relr"] and "llvm-args=--addrsig" not in flags, "GNU 混入 musl 参数")
+    return dict(flags=flags, link=link)
 
 
 def probe(repo, target, root):
