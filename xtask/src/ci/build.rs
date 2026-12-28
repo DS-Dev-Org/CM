@@ -461,7 +461,7 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
                 {
                     Err("打包前必须取得本次 smoke 通过的证据".into())
                 }
-                Stage::Package => package(root, &upstream, platform),
+                Stage::Package => package(root, &upstream, platform, &mut report),
                 Stage::Report if native => {
                     // 编译作业已记录缓存和编译产物。原生作业没有相应的凭据和步骤输出。
                     let plan = dispatch.as_ref().ok_or("缺少派发计划")?;
@@ -766,31 +766,19 @@ fn smoke(
     Ok(())
 }
 
-fn package(root: &Path, upstream: &Path, platform: &Platform) -> Result {
+fn package(root: &Path, upstream: &Path, platform: &Platform, report: &mut Value) -> Result {
     let binary = programs::load(root)?["host"].path(root)?;
     if binary != host_binary(upstream, platform) {
         return Err("打包的 Host 路径不符".into());
     }
-    let output = root.join(OUTPUT);
-    fs::create_dir_all(&output)?;
-    let staging = tempfile::tempdir_in(&output)?;
-    fs::copy(&binary, staging.path().join(binary.file_name().unwrap()))?;
-
-    for document in ["LICENSE-APACHE", "LICENSE-MIT", "LICENSE-MPL", "NOTICE"] {
-        fs::copy(root.join(document), staging.path().join(document))?;
-    }
-
-    let archive = tempfile::NamedTempFile::new_in(&output)?.into_temp_path();
-    run_command(
-        command(root, "tar")
-            .arg("-czf")
-            .arg(archive.strip_prefix(root)?)
-            .arg("-C")
-            .arg(staging.path())
-            .arg("."),
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let result = capture(
+        command(root, python)
+            .args(["-I", "-B", "xtask/src/ci/runtime_package.py"])
+            .arg(&binary)
+            .arg(root.join(OUTPUT)),
     )?;
-    archive.persist(output.join(format!("cm-{}.tar.gz", platform.name)))?;
-
+    report["delivery"] = serde_json::from_slice(&result.stdout)?;
     Ok(())
 }
 

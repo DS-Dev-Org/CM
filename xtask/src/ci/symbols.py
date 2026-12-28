@@ -153,7 +153,9 @@ def separate(binary, target, output):
     before = record(binary)
     apple = "darwin" in target
     windows = "windows" in target
-    archive = output / "symbols.tar.gz"
+    system = "windows" if windows else "macos" if apple else "linux"
+    arch = "arm64" if target.startswith("aarch64") else "x64"
+    archive = output / f"cm-{system}-{arch}-symbols.tar.gz"
     with tempfile.TemporaryDirectory(dir=binary.parent) as scratch:
         root = Path(scratch)
         program = root / binary.name

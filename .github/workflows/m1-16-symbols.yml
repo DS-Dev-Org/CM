@@ -1,7 +1,7 @@
 name: Host 符号与沙箱交接
 on:
   push:
-    branches: [validation/m1-16-symbols]
+    branches: [validation/m1-16-symbols, validation/m1-16-delivery]
 permissions:
   contents: read
 cache-mode: read

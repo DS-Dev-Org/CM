@@ -10,13 +10,15 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).parent))
 from symbols import bwrap, pair, record, require, separate, tool
+from runtime_package import runtime
 
 
 def compile_fixture(root, target, label):
     folder = root / label
     folder.mkdir()
     source = folder / "cm.rs"
-    source.write_text('fn main() { println!("' + label + '"); '
+    source.write_text('fn main() { if std::env::args().nth(1).as_deref() == Some("--version") '
+                      '{ println!("cm 0.0.0-fixture"); return; } println!("' + label + '"); '
                       'std::hint::black_box(option_env!("CODEX_BWRAP_SHA256")); }\n')
     binary = folder / ("cm.exe" if "windows" in target else "cm")
     args = ["rustc", "--target", target, "-Cdebuginfo=line-tables-only", "-Cstrip=none", "-O"]
@@ -62,6 +64,7 @@ def exercise(root, target):
             result["rejected_helper"] = str(exc)
         else:
             raise ValueError("未拦截 bwrap 篡改")
+        shutil.copy2(helper, path)
         other = "x86_64" if target.startswith("aarch64") else "aarch64"
         wrong = root / "cm.debug"
         source = root / "other.c"
@@ -77,6 +80,9 @@ def exercise(root, target):
         result["rejected"] = str(exc)
     else:
         raise ValueError("接受了错配符号")
+    name = result["symbols"]["name"].removeprefix("cm-").removesuffix("-symbols.tar.gz")
+    result["delivery"] = runtime(binary, name, result, root / "runtime",
+                                 tool("git", "rev-parse", "HEAD").strip(), "cm 0.0.0-fixture")
     return result
 
 

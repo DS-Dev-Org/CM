@@ -191,9 +191,10 @@ pub(super) fn separate(
         cmd.arg(digest);
     }
     let pair: Value = serde_json::from_slice(&super::capture(&mut cmd)?.stdout)?;
+    let archive = output.join(format!("cm-{}-symbols.tar.gz", platform.name));
     if pair["target"] != target
         || pair["program"]["sha256"] != hash_file(binary)?
-        || pair["symbols"]["sha256"] != hash_file(&output.join("symbols.tar.gz"))?
+        || pair["symbols"]["sha256"] != hash_file(&archive)?
         || pair["bwrap"]["sha256"] != report["bwrap"]["sha256"]
         || pair["function"] != "main"
     {
