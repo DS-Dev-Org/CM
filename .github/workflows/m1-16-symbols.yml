@@ -1,7 +1,7 @@
 name: Host 符号与沙箱交接
 on:
   push:
-    branches: [validation/m1-16-symbols, validation/m1-16-delivery]
+    branches: [validation/m1-16-symbols, validation/m1-16-delivery, validation/m1-16-verified-host]
 permissions:
   contents: read
 cache-mode: read
@@ -22,6 +22,7 @@ jobs:
       - run: rustup component add clippy rustfmt
       - run: cargo clippy -p xtask --all-targets --locked -- -D warnings
       - run: python3 -I -B xtask/src/ci/linux/test_handoff.py
+      - run: python3 -I -B xtask/src/ci/test_performance.py -v
       - name: 演练配对、缺件和同版补发
         if: hashFiles('docs/m1-19-release-sample.json') != ''
         run: python3 -I -B xtask/src/ci/test_release_handoff.py

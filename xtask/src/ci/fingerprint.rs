@@ -702,6 +702,7 @@ mod tests {
             ("upstream/rustc", [true, false, false]),
             ("upstream/STABLE_GIT_COMMIT", [true, false, false]),
             ("upstream/command", [true, false, false]),
+            ("upstream/epoch_wrapper", [true, false, false]),
             ("upstream/link", [true, false, false]),
             ("upstream/.cargo/config.toml", [true, false, false]),
             ("env/CARGO_PROFILE_TEST_DEBUG", [false, true, true]),

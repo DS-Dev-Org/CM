@@ -20,4 +20,10 @@
 | Windows | MSVC 静态 CRT、8 MiB 栈，ARM64 保留专属链接选项 | Cargo 合并平台配置。两端设置 NTLM，x64 限定 SQLite 处理。额外传入 `/Brepro` 保持 PE 链接可重建 |
 | macOS | packed，ARM64 原生和 x64 交叉目标 | 保留平台配置与独立 dSYM。系统 Git 用于获取锁定的子模块 |
 | Linux | 官方目标为 musl，只有 x64 使用附加 LLD 选项 | 现役 GNU 入口保留主进程加载和固定的上游时间戳。musl 样本单独核对，M1-18 复验切换后的实包 |
-| 包装器 | Cargo | 标准库通过 sccache 包装 rustc，mbx 使用独立命令和存储。逐项比较相同的发行输入，保留各自的流水线、工具和产物来源 |
+| 包装器 | Cargo | 标准库通过 sccache 包装 rustc，mbx 使用独立命令和存储。Linux 标准库的资源宏使用方按下述规则保留时间输入。逐项比较相同的发行输入，保留各自的流水线、工具和产物来源 |
+
+## 资源时间
+
+[sccache 0.21.0](https://github.com/mozilla/sccache/blob/v0.21.0/src/cmdline.rs#L301-L318) 会从编译请求移除 `SOURCE_DATE_EPOCH`。通过 [Linux Host 包装脚本](../xtask/src/ci/build/recipe/host-sccache.sh)，收到 `--extern rust_embed=…` 的使用方直接调用同一 rustc，保留固定上游提交的时间。其余请求仍交给原 sccache。脚本摘要同时进入 `host_release.epoch_wrapper` 与 `build_inputs.host.inputs["upstream/epoch_wrapper"]`。脚本变化只影响对应 Host。
+
+升级包装器时对照同一份资源的直接编译、原包装器和修正路径。先校验锁定依赖，再更换时间输入，核实嵌入的创建和修改时间均跟随输入。完整冷构建还须对照实际程序摘要、架构和符号标识。

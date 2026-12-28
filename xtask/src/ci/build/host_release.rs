@@ -117,7 +117,7 @@ pub(super) fn plan(
         "reference":platform.reference, "workflow":source["targets"][platform.reference]["workflow"],
         "command":command, "tools":link,
     });
-    let inputs = BTreeMap::from([
+    let mut inputs = BTreeMap::from([
         ("upstream/runtime".into(), "paired-symbols-v1".into()),
         ("upstream/command".into(), command.to_string()),
         ("upstream/link".into(), link.to_string()),
@@ -128,6 +128,14 @@ pub(super) fn plan(
             source["tree"].as_str().ok_or("缺少补丁树")?.into(),
         ),
     ]);
+    if mode == Cache::Sccache && platform.host.ends_with("-linux-gnu") {
+        let wrapper = root.join("xtask/src/ci/build/recipe/host-sccache.sh");
+        let digest = hash_file(&wrapper)?;
+        cmd.env("CM_HOST_SCCACHE", super::tools::sccache(root, platform))
+            .env("RUSTC_WRAPPER", wrapper);
+        report["host_release"]["epoch_wrapper"] = json!(digest);
+        inputs.insert("upstream/epoch_wrapper".into(), digest);
+    }
     Ok((cmd, inputs))
 }
 

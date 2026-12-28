@@ -74,6 +74,7 @@ pub(super) fn launch(
             .args(["-I", "-B", "xtask/src/ci/resources.py"])
             .arg(child.id().to_string())
             .args(["link", if trace.is_some() { "50" } else { "250" }])
+            .args(trace.is_none().then_some("host"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
