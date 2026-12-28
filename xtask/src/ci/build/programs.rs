@@ -140,7 +140,7 @@ pub(super) fn prepare(
     mode: Cache,
     report: &mut Value,
 ) -> Result {
-    let inputs = super::host_release::host_inputs(root, upstream, platform, mode, report)?;
+    let (cmd, inputs) = super::host_release::plan(root, upstream, platform, mode, report)?;
     let mut units =
         fingerprint::inventory_with_host(root, platform, mode.name(), Some(upstream), inputs)?;
     let plan = env::var("CM_PLAN")
@@ -179,7 +179,7 @@ pub(super) fn prepare(
             *fp = program.fingerprint.clone();
         }
     }
-    assemble(root, upstream, platform, mode, report, &units, available)
+    assemble_with_host(root, cmd, platform, mode, report, &units, available)
 }
 
 // 只约束冷测中 Host 子进程的 Git 传输，避免首次拉取上游或子模块时耗尽整个作业。
@@ -195,6 +195,22 @@ fn host_fetch(cmd: &mut Command, platform: &Platform, cold: bool) {
 pub(super) fn assemble(
     root: &Path,
     upstream: &Path,
+    platform: &Platform,
+    mode: Cache,
+    report: &mut Value,
+    units: &[Fingerprint],
+    programs: Programs,
+) -> Result {
+    if root.join("upstream.toml").try_exists()? {
+        return Err("独立矩阵夹具不能编译 Codex".into());
+    }
+    let cmd = recipe::host(root, upstream, platform, mode)?;
+    assemble_with_host(root, cmd, platform, mode, report, units, programs)
+}
+
+fn assemble_with_host(
+    root: &Path,
+    mut cmd: Command,
     platform: &Platform,
     mode: Cache,
     report: &mut Value,
@@ -257,19 +273,10 @@ pub(super) fn assemble(
         let key = fp.unit.key();
         let path = match &fp.unit {
             Unit::Host => {
-                let mut cmd = recipe::host(root, upstream, platform, mode)?;
-                if let Some(commit) = fp.inputs.get("upstream/STABLE_GIT_COMMIT") {
-                    if report["host_release"]["STABLE_GIT_COMMIT"] != *commit {
-                        return Err("Host 提交标记与指纹不符".into());
-                    }
-                    cmd.env("STABLE_GIT_COMMIT", commit);
-                } else if root.join("upstream.toml").try_exists()? {
-                    return Err("未核实补丁后提交".into());
-                }
                 let cold = env::var("CM_TEST_COLD").as_deref() == Ok("true");
                 host_fetch(&mut cmd, platform, cold);
                 meter::launch(root, report, vec![key.clone()], &mut cmd)?;
-                host_binary(upstream, platform)
+                host_binary(cmd.get_current_dir().ok_or("缺少 Host 目录")?, platform)
             }
             Unit::Mod { name } => {
                 meter::launch(

@@ -7,6 +7,10 @@ permissions:
 cache-mode: read
 
 jobs:
+  quick:
+    uses: ./.github/workflows/cm-quick.yml
+    with:
+      base: ${{ github.event.before }}
   release:
     runs-on: ubuntu-26.04
     timeout-minutes: 20

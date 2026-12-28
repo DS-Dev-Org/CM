@@ -53,17 +53,20 @@ fn settings(cmd: &Command, source: &Value, platform: &Platform) -> Result<Value>
     Ok(recorded)
 }
 
-pub(super) fn host_inputs(
+pub(super) fn plan(
     root: &Path,
     upstream: &Path,
     platform: &Platform,
     mode: Cache,
     report: &mut Value,
-) -> Result<BTreeMap<String, String>> {
+) -> Result<(Command, BTreeMap<String, String>)> {
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy().to_ascii_uppercase();
         if key.starts_with("CARGO_PROFILE_RELEASE_")
-            || matches!(key.as_str(), "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "LINK" | "_LINK_")
+            || matches!(
+                key.as_str(),
+                "RUSTFLAGS" | "CARGO_ENCODED_RUSTFLAGS" | "LINK" | "_LINK_"
+            )
             || (key.starts_with("CARGO_TARGET_")
                 && (key.ends_with("_RUSTFLAGS") || key.ends_with("_LINKER")))
         {
@@ -71,7 +74,9 @@ pub(super) fn host_inputs(
         }
     }
     let source = crate::upstream::host_release(root)?;
-    let cmd = host(root, upstream, platform, mode)?;
+    let mut cmd = host(root, upstream, platform, mode)?;
+    let commit = source["patched_commit"].as_str().ok_or("缺少标记")?;
+    cmd.env("STABLE_GIT_COMMIT", commit);
     let command = settings(&cmd, &source, platform)?;
     let config = hash_file(&upstream.join(".cargo/config.toml"))?;
     let tools = &report["environments"]["worker"]["tools"];
@@ -84,7 +89,9 @@ pub(super) fn host_inputs(
     };
     let mut link = json!({});
     for key in keys {
-        let value = tools[*key]["value"].as_str().ok_or_else(|| format!("缺少 {key}"))?;
+        let value = tools[*key]["value"]
+            .as_str()
+            .ok_or_else(|| format!("缺少 {key}"))?;
         link[*key] = json!(value);
     }
     if platform.host.ends_with("-linux-gnu") {
@@ -104,15 +111,18 @@ pub(super) fn host_inputs(
         "reference":platform.reference, "workflow":source["targets"][platform.reference]["workflow"],
         "command":command, "tools":link,
     });
-    Ok(BTreeMap::from([
+    let inputs = BTreeMap::from([
         ("upstream/command".into(), command.to_string()),
         ("upstream/link".into(), link.to_string()),
         ("upstream/.cargo/config.toml".into(), config),
-        ("upstream/STABLE_GIT_COMMIT".into(), source["patched_commit"].as_str().ok_or("缺少标记")?.into()),
-        ("upstream/tree".into(), source["tree"].as_str().ok_or("缺少补丁树")?.into()),
-    ]))
+        ("upstream/STABLE_GIT_COMMIT".into(), commit.into()),
+        (
+            "upstream/tree".into(),
+            source["tree"].as_str().ok_or("缺少补丁树")?.into(),
+        ),
+    ]);
+    Ok((cmd, inputs))
 }
-
 
 #[cfg(test)]
 mod tests {

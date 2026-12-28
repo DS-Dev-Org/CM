@@ -315,6 +315,19 @@ mod tests {
     use crate::ci::fingerprint::{Fingerprint, Unit, hash_file};
 
     #[test]
+    fn rejects_cross_pipeline_even_with_identical_host_sources() {
+        let mut plan = json!({"schema":2,"purpose":"pr","reuse":"auto",
+            "worker":{"branch":"ci-test"},"cache":{"write":false},
+            "source":{"pr":1,"repository":"CM","base_ref":"main"},
+            "platform":"linux-x64","pipeline":"standard"});
+        assert!(compatible(&plan, &plan));
+        let old = plan.clone();
+        plan["pipeline"] = json!("mbx");
+        assert!(!compatible(&plan, &old));
+        assert!(!compatible(&old, &plan));
+    }
+
+    #[test]
     fn staged_unit_index_excludes_recovered_files_and_release_packages() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();

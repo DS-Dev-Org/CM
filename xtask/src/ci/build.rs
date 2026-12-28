@@ -15,10 +15,15 @@ mod timings;
 pub(super) use matrix::{verify_matrix, verify_move};
 use recipe::Cache;
 
-pub(super) fn preview_host(root: &Path, upstream: &Path, platform: &Platform) -> Result<std::collections::BTreeMap<String,String>> {
+pub(super) fn preview_host(
+    root: &Path,
+    upstream: &Path,
+    platform: &Platform,
+) -> Result<std::collections::BTreeMap<String, String>> {
     let mut report = json!({});
     super::environment::prepare(root, platform, "standard", false, &mut report)?;
-    host_release::host_inputs(root, upstream, platform, Cache::None, &mut report)
+    let (_, inputs) = host_release::plan(root, upstream, platform, Cache::None, &mut report)?;
+    Ok(inputs)
 }
 
 use std::env;

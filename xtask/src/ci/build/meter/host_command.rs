@@ -40,6 +40,7 @@ pub(in crate::ci::build) fn capture(cmd: &Command) -> Option<Value> {
     // 只读配方在 Command 上明确设置的值。路径、包装器和继承环境不进入此记录。
     let mut overrides = json!({});
     let mut channel = None;
+    let mut commit = None;
     for (name, value) in cmd.get_envs() {
         let name = name.to_str()?;
         if let Some(field) = name.strip_prefix("CARGO_PROFILE_RELEASE_") {
@@ -51,6 +52,12 @@ pub(in crate::ci::build) fn capture(cmd: &Command) -> Option<Value> {
                 _ => return None,
             };
             overrides[key] = json!(value);
+        } else if name == "STABLE_GIT_COMMIT" {
+            let value = value?.to_str()?;
+            if !crate::ci::plan::candidate::is_sha(value) {
+                return None;
+            }
+            commit = Some(value);
         } else if name == "RUSTUP_TOOLCHAIN" {
             let value = value?.to_str()?;
             let mut parts = value.split('.');
@@ -71,6 +78,7 @@ pub(in crate::ci::build) fn capture(cmd: &Command) -> Option<Value> {
         "explicit_target": target,
         "timings": true,
         "rustup_channel": channel,
+        "STABLE_GIT_COMMIT": commit,
         "release_overrides": overrides,
     }))
 }
@@ -116,10 +124,14 @@ mod tests {
                     "status": "recorded", "program": program, "action": "build",
                     "locked": true, "profile": "release", "package": "codex-cli", "bin": "cm",
                     "explicit_target": target, "timings": true, "rustup_channel": "1.99.1",
+                    "STABLE_GIT_COMMIT": null,
                     "release_overrides": overrides,
                 });
                 assert_eq!(evidence(&cmd), expected);
-                assert_eq!(evidence(cmd.arg("--timings")), json!({"status":"unrecognized"}));
+                assert_eq!(
+                    evidence(cmd.arg("--timings")),
+                    json!({"status":"unrecognized"})
+                );
             }
         }
     }
@@ -142,7 +154,11 @@ mod tests {
         ] {
             assert_eq!(evidence(build().args(args)), rejected);
         }
-        for key in ["RUSTUP_TOOLCHAIN", "CARGO_PROFILE_RELEASE_LTO"] {
+        for key in [
+            "RUSTUP_TOOLCHAIN",
+            "CARGO_PROFILE_RELEASE_LTO",
+            "STABLE_GIT_COMMIT",
+        ] {
             assert_eq!(evidence(build().env(key, "private-token")), rejected);
         }
         let cmd = build();
