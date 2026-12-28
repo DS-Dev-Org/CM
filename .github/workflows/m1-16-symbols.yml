@@ -10,7 +10,7 @@ jobs:
   quick:
     uses: ./.github/workflows/cm-quick.yml
     with:
-      base: ${{ github.event.before }}
+      base: ${{ github.ref_name == 'validation/m1-16-verified-host' && 'fc4a5e33a495b8470e08c3c0c7ddd0d21da2b518' || github.event.before }}
   release:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
