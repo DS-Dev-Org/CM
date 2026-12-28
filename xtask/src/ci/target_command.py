@@ -123,7 +123,7 @@ def observe(output, target, binary, dependency=None, channel=None):
         else:
             require("-fuse-ld" not in command, "非默认 GNU ld")
             backend = Path(shutil.which(run([cc, "-print-prog-name=ld"]).strip()))
-            ld = tool(backend, r"GNU ld[^\n]*?\)\s+([\d.]+)", "--version")
+            ld = tool(backend, r"^GNU ld(?: \([^\n)]*\))?(?: version)? (\d+(?:\.\d+)+)(?=[\s-]|$)", "--version")
         return dict(driver="cc", gcc=gcc, backend=backend.name, ld=ld,
                     icf="--icf=safe" in command, relr="pack-relative-relocs" in command)
     paths = re.findall(r'execve\("([^"]+)",.+\)\s+= 0', output)
