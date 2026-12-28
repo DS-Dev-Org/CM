@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -283,10 +283,18 @@ fn assemble_with_host(
             Unit::Host => {
                 let cold = env::var("CM_TEST_COLD").as_deref() == Ok("true");
                 host_fetch(&mut cmd, platform, cold);
-                meter::launch(root, report, vec![key.clone()], &mut cmd)?;
+                let observe = report["host_release"].is_object();
+                if observe {
+                    // 原始编译与链接命令只通过管道交给白名单解析器。
+                    cmd.env("RUSTC_LOG", "rustc_codegen_ssa::back::link=info")
+                        .env("CARGO_TERM_VERBOSE", "true")
+                        .env("CARGO_TERM_COLOR", "never")
+                        .stderr(Stdio::piped());
+                }
+                let output = meter::launch(root, report, vec![key.clone()], &mut cmd)?;
                 let binary = host_binary(cmd.get_current_dir().ok_or("缺少 Host 目录")?, platform);
-                if report["host_release"].is_object() {
-                    super::host_release::separate(root, &binary, platform, report)?;
+                if observe {
+                    super::host_release::separate(root, &binary, platform, report, &output.stderr)?;
                 }
                 binary
             }

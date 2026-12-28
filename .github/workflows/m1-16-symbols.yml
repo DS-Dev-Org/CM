@@ -1,7 +1,7 @@
 name: Host 符号与沙箱交接
 on:
   push:
-    branches: [validation/m1-16-symbols, validation/m1-16-delivery, validation/m1-16-verified-host]
+    branches: [validation/m1-16-integration]
 permissions:
   contents: read
 cache-mode: read
@@ -10,7 +10,7 @@ jobs:
   quick:
     uses: ./.github/workflows/cm-quick.yml
     with:
-      base: ${{ github.ref_name == 'validation/m1-16-verified-host' && 'fc4a5e33a495b8470e08c3c0c7ddd0d21da2b518' || github.event.before }}
+      base: 44e10ea8e2da583b6692c12768a3cd35a329f816
   release:
     runs-on: ubuntu-26.04
     timeout-minutes: 20

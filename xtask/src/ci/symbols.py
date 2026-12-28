@@ -6,6 +6,7 @@ import mmap
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -191,8 +192,17 @@ def separate(binary, target, output):
 
 
 if __name__ == "__main__":
+    observation = None
+    if sys.argv[1] == "--host":
+        channel = sys.argv[2]
+        del sys.argv[1:3]
+        helpers = runpy.run_path(str(Path(__file__).with_name("target_command.py")))
+        observation = helpers["host"](sys.stdin.buffer.read().decode("utf-8", "replace"),
+                                      sys.argv[2], Path(sys.argv[1]), channel)
     program = Path(sys.argv[1])
     data = separate(program, sys.argv[2], Path(sys.argv[3]))
+    if observation is not None:
+        data["host_link"] = observation
     if len(sys.argv) == 5:
         data["bwrap"] = bwrap(program, sys.argv[4])
     print(json.dumps(data))

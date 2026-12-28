@@ -8,8 +8,9 @@ use super::{Cache, Platform, Result, meter::host_command, recipe::host};
 use crate::ci::fingerprint::{hash_file, sha};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn settings(cmd: &Command, source: &Value, platform: &Platform) -> Result<Value> {
     let mut recorded = host_command::capture(cmd).ok_or("无法核对 Host 命令")?;
@@ -194,19 +195,34 @@ pub(super) fn separate(
     binary: &Path,
     platform: &Platform,
     report: &mut Value,
+    trace: &[u8],
 ) -> Result {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let target = platform.target().unwrap_or(platform.host);
     let output = root.join("target/ci-symbols");
     let mut cmd = super::command(root, python);
-    cmd.args(["-I", "-B", "xtask/src/ci/symbols.py"])
+    let channel = report["host_release"]["command"]["rustup_channel"]
+        .as_str()
+        .ok_or("缺少 Host 工具链")?;
+    cmd.args(["-I", "-B", "xtask/src/ci/symbols.py", "--host", channel])
         .arg(binary)
         .arg(target)
         .arg(&output);
     if let Some(digest) = report["bwrap"]["sha256"].as_str() {
         cmd.arg(digest);
     }
-    let pair: Value = serde_json::from_slice(&super::capture(&mut cmd)?.stdout)?;
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let sent = child.stdin.take().ok_or("缺少观测管道")?.write_all(trace);
+    let result = child.wait_with_output()?;
+    sent?;
+    if !result.status.success() {
+        return Err(format!("{target} 链接或符号核对失败").into());
+    }
+    let mut pair: Value = serde_json::from_slice(&result.stdout)?;
+    report["host_link"] = pair
+        .as_object_mut()
+        .and_then(|p| p.remove("host_link"))
+        .ok_or("缺少链接记录")?;
     let archive = output.join(format!("cm-{}-symbols.tar.gz", platform.name));
     if pair["target"] != target
         || pair["program"]["sha256"] != hash_file(binary)?
