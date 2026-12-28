@@ -7,6 +7,10 @@ permissions:
 cache-mode: read
 
 jobs:
+  quick:
+    uses: ./.github/workflows/cm-quick.yml
+    with:
+      base: ${{ github.event.before }}
   release:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -18,12 +22,17 @@ jobs:
       - run: rustup component add clippy rustfmt
       - run: cargo clippy -p xtask --all-targets --locked -- -D warnings
       - run: python3 -I -B xtask/src/ci/linux/test_handoff.py
+      - name: 演练配对、缺件和同版补发
+        if: hashFiles('docs/m1-19-release-sample.json') != ''
+        run: python3 -I -B xtask/src/ci/test_release_handoff.py
       - name: 两次同步与真实指纹
         run: python3 -I -B xtask/src/ci/check_release.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: host-inputs
-          path: target/host-inputs.json
+          path: |
+            target/host-inputs.json
+            target/handoff.json
           if-no-files-found: error
           retention-days: 14
       - name: 检查格式并保留补丁

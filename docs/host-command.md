@@ -12,6 +12,8 @@
 
 ## 差异表
 
+程序与独立符号的核对方法见[定位步骤和补发样例](release-symbols.md)。
+
 | 范围 | 官方输入 | CM 的处理及原因 |
 | --- | --- | --- |
 | 共用 | `--release --target … --timings`，ThinLTO、行表、4 个代码生成单元、关闭提前 strip | 沿用上游 profile，额外用 `--locked -p codex-cli --bin cm` 固定锁文件与集成目标，减少无关程序 |

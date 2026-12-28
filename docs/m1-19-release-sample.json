@@ -1,0 +1,181 @@
+{
+  "fixture_only": true,
+  "tag": "v0.0.0-example",
+  "commit": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+  "approved": {
+    "linux-x64": {
+      "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+      "origin": {
+        "repository": "DS-Dev-Org/CM-build-linux-x64",
+        "sha": "5440d7d453f8ac7a0a1a0751efb8a81cfaac4e77",
+        "workflow": ".github/workflows/m1-16-symbols.yml",
+        "run": 52300045269,
+        "attempt": 1,
+        "job": 161744427815,
+        "artifact": 18050069896,
+        "artifact_digest": "sha256:11b79dbc3a52a17a22735776e29935702449fb4d65c73557994c61413b130651"
+      },
+      "build": {
+        "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+        "target": "x86_64-unknown-linux-gnu",
+        "identity": "ce2d4665fb0543d3706abc85ead9ab1be76ae566",
+        "program": "2d1bfcb80746083cabf4a40665846548c77ee1ba3a7a311a823401bf9d47d38d"
+      },
+      "runtime": {
+        "name": "cm-linux-x64.tar.gz",
+        "size": 362548,
+        "sha256": "3cf6b52459ad50251c3836b8f4ee1a4bbb687992e7e9006fecce8008b945c828"
+      },
+      "symbols": {
+        "name": "cm-linux-x64-symbols.tar.gz",
+        "size": 1201801,
+        "sha256": "8fc8013681b208eb93d7e837cdf6dfd1f5e4ee47646fbc20a31668e195087d5d"
+      }
+    },
+    "linux-arm64": {
+      "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+      "origin": {
+        "repository": "DS-Dev-Org/CM-build-linux-arm64",
+        "sha": "687d7b4b3276ab9164727a52700d5cf08914c057",
+        "workflow": ".github/workflows/m1-16-symbols.yml",
+        "run": 52300067779,
+        "attempt": 1,
+        "job": 161744506745,
+        "artifact": 18052860616,
+        "artifact_digest": "sha256:7fa96d87ad60c7f67ce0363a0d1a21c5df2b836a9d15a39812c352231b9e1ff2"
+      },
+      "build": {
+        "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+        "target": "aarch64-unknown-linux-gnu",
+        "identity": "caec2c1d6c4ff68a19a8c1d53e6fa3f8e7b827f2",
+        "program": "1f93bf25b6e3c6f6b2ed21f6bb71826067895d8257b54ebf23ebf07acd13e753"
+      },
+      "runtime": {
+        "name": "cm-linux-arm64.tar.gz",
+        "size": 349273,
+        "sha256": "3620ad826717d1bd5370c40147f8059b1b877958847604c8be337dffa82784f1"
+      },
+      "symbols": {
+        "name": "cm-linux-arm64-symbols.tar.gz",
+        "size": 946572,
+        "sha256": "6a09f12b8380d620da90a1a0e7a735009972f552152b28f10fe1b104185d534c"
+      }
+    },
+    "windows-x64": {
+      "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+      "origin": {
+        "repository": "DS-Dev-Org/CM-build-windows-x64",
+        "sha": "8fccc3f60e8c1323c45b899cf162c9db8644c8e5",
+        "workflow": ".github/workflows/m1-16-symbols.yml",
+        "run": 52300067251,
+        "attempt": 1,
+        "job": 161744505242,
+        "artifact": 18052556534,
+        "artifact_digest": "sha256:f97882538b983e5188b1f9b4d43b81e78341f6ec3eadc72a909ae26f51522ad6"
+      },
+      "build": {
+        "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+        "target": "x86_64-pc-windows-msvc",
+        "identity": "74272338-1a42-4eb4-8714-a1f07361e1ef:1",
+        "program": "dbbe11bdbe906061f4b950124544549391bdbe026c6e96af39d43ff1f61d584d"
+      },
+      "runtime": {
+        "name": "cm-windows-x64.tar.gz",
+        "size": 129013,
+        "sha256": "4ea9548539275d88e8128f1a91fc03141c85be48ba98c00e67a46eb0423e37dc"
+      },
+      "symbols": {
+        "name": "cm-windows-x64-symbols.tar.gz",
+        "size": 1082938,
+        "sha256": "75febf06b5bd505652594abfa412fee8748dee36155a5cc53929c97a8ea10771"
+      }
+    },
+    "windows-arm64": {
+      "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+      "origin": {
+        "repository": "DS-Dev-Org/CM-build-windows-arm64",
+        "sha": "fa388854631fe1ac284308c7d4ed073811023183",
+        "workflow": ".github/workflows/m1-16-symbols.yml",
+        "run": 52300049655,
+        "attempt": 1,
+        "job": 161744443082,
+        "artifact": 18052676231,
+        "artifact_digest": "sha256:e74f4ec650c2879c5b5957c2e353b1c8189a96e14f9e9b03b9af0d0de1ce142e"
+      },
+      "build": {
+        "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+        "target": "aarch64-pc-windows-msvc",
+        "identity": "ba19bcee-d4a6-4827-9f9e-7101d55aaa6c:1",
+        "program": "bc6cf3649a9e365784ba19d34f8a3cbbe4c9f632e67be5560ebad446f2838cb3"
+      },
+      "runtime": {
+        "name": "cm-windows-arm64.tar.gz",
+        "size": 121608,
+        "sha256": "db9bd60918e8d1b05456824da09106029181a574803588b0964476be7bba67d6"
+      },
+      "symbols": {
+        "name": "cm-windows-arm64-symbols.tar.gz",
+        "size": 1047667,
+        "sha256": "be14120ad9ddf896742f3892f3f3faf7045a89e079e5ab675092acb037f36261"
+      }
+    },
+    "macos-arm64": {
+      "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+      "origin": {
+        "repository": "DS-Dev-Org/CM-build-macos-arm64",
+        "sha": "9dd7d3d0e253251c741a05db4c5f35fc6ee20d4b",
+        "workflow": ".github/workflows/m1-16-symbols.yml",
+        "run": 52300047690,
+        "attempt": 1,
+        "job": 161744435489,
+        "artifact": 18050993986,
+        "artifact_digest": "sha256:354c2485816f5c22f25b4ce2d3d507f10a563e1b886d69c2b9f80dcced66a6d7"
+      },
+      "build": {
+        "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+        "target": "aarch64-apple-darwin",
+        "identity": "D05A52D8-84BC-3128-99FB-D180D7C4194D:arm64",
+        "program": "2b06d2b4f01205b86a44357ff12e17f735f721cfae080a239c09e0aba44b79d8"
+      },
+      "runtime": {
+        "name": "cm-macos-arm64.tar.gz",
+        "size": 169989,
+        "sha256": "8e4bef8d7a4c9f8c0b1dabea87b45f8585e48f61904c5e038056dbee7439c407"
+      },
+      "symbols": {
+        "name": "cm-macos-arm64-symbols.tar.gz",
+        "size": 632959,
+        "sha256": "56bdf9fbaab764ebcfd6c58973d2d930bcfc0f25958a6086b9f2b7ab1beb23e7"
+      }
+    },
+    "macos-x64": {
+      "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+      "origin": {
+        "repository": "DS-Dev-Org/CM-build-macos-x64",
+        "sha": "16010e487b0f69c852f816f24d48dcf66ee616c7",
+        "workflow": ".github/workflows/m1-16-symbols.yml",
+        "run": 52300050611,
+        "attempt": 1,
+        "job": 161744447093,
+        "artifact": 18050973800,
+        "artifact_digest": "sha256:b0e8befa4eec7194a771cb57c13cd8a056d962faeb65c75cd9c4630c166d2c65"
+      },
+      "build": {
+        "source": "979fb36ce2bc8c48ce1d9552b5982df3ae470111",
+        "target": "x86_64-apple-darwin",
+        "identity": "69FE3A7B-49B0-3CC0-9EAD-DDEB1C8375D6:x86_64",
+        "program": "30d095e478ba6e16ce8ac1db001d4fefd76cc4cdc381939b86c80088bc0c3f54"
+      },
+      "runtime": {
+        "name": "cm-macos-x64.tar.gz",
+        "size": 175428,
+        "sha256": "c02be3de6e502477a15c6ef4f99c1446ec43c340cc97bfff30e7d643c429b8a6"
+      },
+      "symbols": {
+        "name": "cm-macos-x64-symbols.tar.gz",
+        "size": 651984,
+        "sha256": "93e5c471ab3bd412e33fc740730647304dacc73f2f56d73827641ef8e22dd967"
+      }
+    }
+  }
+}
