@@ -61,7 +61,13 @@ def observe(output, target, binary):
         path = Path(found[1]).resolve(strict=True)
         require(path.is_relative_to(Path(os.environ["ProgramFiles"]) / "Microsoft Visual Studio")
                 and path.name.lower() == "link.exe", "MSVC 工具位置")
-        driver = tool(path, r"(?i)Version\s+([\d.]+)", "/?")
+        # link /? 在两种 MSVC 运行器上会退出 1100。按实际映像取文件版本。
+        version = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                       "(Get-Item -LiteralPath $env:CM_LINK_IMAGE).VersionInfo.FileVersion"],
+                      env=dict(os.environ, CM_LINK_IMAGE=str(path)))
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+){2,3})(?: .*)?\s*", version)
+        require(match, "MSVC 文件版本")
+        driver = dict(version=match[1], sha256=sha(path))
         return dict(driver="link.exe", backend="link.exe", msvc=driver,
                     stack=command.upper().count("/STACK:8388608"), hazard="/arm64hazardfree" in command.lower(),
                     pdb=binary.with_suffix(".pdb").is_file())
