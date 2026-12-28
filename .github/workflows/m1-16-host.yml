@@ -15,6 +15,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sh xtask/src/ci/jobs.sh
+      - run: rustup component add clippy rustfmt
       - run: cargo clippy -p xtask --all-targets --locked -- -D warnings
       - name: 两次同步与真实指纹
         run: python3 -I -B xtask/src/ci/check_release.py
