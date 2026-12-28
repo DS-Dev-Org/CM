@@ -1133,5 +1133,682 @@
         "env": "windows-2025"
       }
     ]
+  },
+  "release": {
+    "source": "c2814a93527add2a45bce8b3f07f26730bffe93e",
+    "rows": [
+      {
+        "repository": "DS-Dev-Org/CM-build-linux-x64",
+        "source": "c2814a93527add2a45bce8b3f07f26730bffe93e",
+        "worker": "f862bed206da730bb999b11f7553b8805baa2cbb",
+        "workflow": ".github/workflows/build.yml",
+        "platform": "linux-x64",
+        "lane": "standard",
+        "host": "x86_64-unknown-linux-gnu",
+        "target": "x86_64-unknown-linux-gnu",
+        "execution": "native",
+        "controller": 52189513823,
+        "run": 52189666045,
+        "attempt": 1,
+        "jobs": [
+          [
+            "verify",
+            161386151556,
+            "success"
+          ],
+          [
+            "native-smoke",
+            161403224107,
+            "success"
+          ]
+        ],
+        "artifact": {
+          "id": 18010665630,
+          "name": "cm-test-report-52189666045-1",
+          "size_in_bytes": 57820,
+          "digest": "sha256:942cdaa57ba56c3cc5045cfb715eea3bcbedb1f28a9f4af7a307d806cf5b2465",
+          "expires_at": "2027-01-27T00:31:10Z"
+        },
+        "suites": [
+          [
+            "budget",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "cli",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "extensions",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "resume",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "tools",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "translation",
+            "passed",
+            1,
+            "executed"
+          ]
+        ],
+        "selection": "5e56c12ec393c470b28ce6ec48717a878eaf90ed0f773cb72626654ed6825552",
+        "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+        "junit": "0d6ed768ec116316328eed67c8d7eb2eb60f90e8c92bfed2d9d98e7fc3ff0c6c",
+        "uuid": "ddf3b1fa-5188-4d5b-9af6-acc30d3c92b2",
+        "counts": {
+          "abort": 0,
+          "failed": 0,
+          "filtered": 0,
+          "ignored": 10,
+          "passed": 259,
+          "timeout": 0,
+          "unrun": 0
+        },
+        "starts": 1,
+        "retries": 0,
+        "mode": "cold",
+        "author": "cold",
+        "cache": {
+          "compiler": "skipped",
+          "dependencies": "skipped",
+          "reason": "cold start",
+          "write": false
+        },
+        "restore": {
+          "deps": "miss",
+          "sccache": "miss"
+        },
+        "recovered": 0,
+        "compiled": 26,
+        "env": "ubuntu-26.04"
+      },
+      {
+        "repository": "DS-Dev-Org/CM-build-linux-arm64",
+        "source": "c2814a93527add2a45bce8b3f07f26730bffe93e",
+        "worker": "9f1ff172a01f4c69bddbbe1c789bfdc43e02fdce",
+        "workflow": ".github/workflows/build.yml",
+        "platform": "linux-arm64",
+        "lane": "standard",
+        "host": "aarch64-unknown-linux-gnu",
+        "target": "aarch64-unknown-linux-gnu",
+        "execution": "native",
+        "controller": 52189513823,
+        "run": 52189668305,
+        "attempt": 1,
+        "jobs": [
+          [
+            "verify",
+            161386158422,
+            "success"
+          ],
+          [
+            "native-smoke",
+            161398396354,
+            "success"
+          ]
+        ],
+        "artifact": {
+          "id": 18008773436,
+          "name": "cm-test-report-52189668305-1",
+          "size_in_bytes": 57361,
+          "digest": "sha256:d348269129c5f40b4d8100ab55d608b2507845f348d257af637f1176568aea4f",
+          "expires_at": "2027-01-27T00:19:36Z"
+        },
+        "suites": [
+          [
+            "budget",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "cli",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "extensions",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "resume",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "tools",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "translation",
+            "passed",
+            1,
+            "executed"
+          ]
+        ],
+        "selection": "57667e94558b0e7cfa2282f496f7870411ed069b108a768ce43e101f51bbc099",
+        "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+        "junit": "b3bd9455762c446d6cc7418036951d54a5ec24f9258876d9c1ffe8e2be460487",
+        "uuid": "f06289ac-491b-4189-b4c5-4f994c7d89d9",
+        "counts": {
+          "abort": 0,
+          "failed": 0,
+          "filtered": 0,
+          "ignored": 10,
+          "passed": 257,
+          "timeout": 0,
+          "unrun": 0
+        },
+        "starts": 1,
+        "retries": 0,
+        "mode": "cold",
+        "author": "cold",
+        "cache": {
+          "compiler": "skipped",
+          "dependencies": "skipped",
+          "reason": "cold start",
+          "write": false
+        },
+        "restore": {
+          "deps": "miss",
+          "sccache": "miss"
+        },
+        "recovered": 0,
+        "compiled": 26,
+        "env": "ubuntu-26.04-arm"
+      },
+      {
+        "repository": "DS-Dev-Org/CM-build-windows-x64",
+        "source": "c2814a93527add2a45bce8b3f07f26730bffe93e",
+        "worker": "fe38dfc2a30806de43330140025f9727d7510988",
+        "workflow": ".github/workflows/build.yml",
+        "platform": "windows-x64",
+        "lane": "standard",
+        "host": "x86_64-pc-windows-msvc",
+        "target": "x86_64-pc-windows-msvc",
+        "execution": "native",
+        "controller": 52189513823,
+        "run": 52189670473,
+        "attempt": 1,
+        "jobs": [
+          [
+            "verify",
+            161386165550,
+            "success"
+          ]
+        ],
+        "artifact": {
+          "id": 18009494990,
+          "name": "cm-test-report-52189670473-1",
+          "size_in_bytes": 55905,
+          "digest": "sha256:c96575580160f621ad34e5e51e20d0e41d9e19c4ec040037d3ea430ac156d96b",
+          "expires_at": "2027-01-27T00:57:09Z"
+        },
+        "suites": [
+          [
+            "cli",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "extensions",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "resume",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "tools",
+            "passed",
+            1,
+            "executed"
+          ]
+        ],
+        "selection": "f87019f972dd1e26e9976fd6aebef30bf786ef63409a554c28081fc0e3e87292",
+        "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+        "junit": "6b180b259aea0652c1d6cb86b299e2f55d20731c6f4e7f8a9a73db7333ec660f",
+        "uuid": "7e6b87ec-57c4-486c-8e1e-9d51e5ad0cfb",
+        "counts": {
+          "abort": 0,
+          "failed": 0,
+          "filtered": 0,
+          "ignored": 11,
+          "passed": 254,
+          "timeout": 0,
+          "unrun": 0
+        },
+        "starts": 1,
+        "retries": 0,
+        "mode": "cold",
+        "author": "cold",
+        "cache": {
+          "compiler": "skipped",
+          "dependencies": "skipped",
+          "reason": "cold start",
+          "write": false
+        },
+        "restore": {
+          "deps": "miss",
+          "sccache": "miss"
+        },
+        "recovered": 0,
+        "compiled": 26,
+        "env": "windows-2025"
+      },
+      {
+        "repository": "DS-Dev-Org/CM-build-windows-arm64",
+        "source": "c2814a93527add2a45bce8b3f07f26730bffe93e",
+        "worker": "21d76a9b0cab32b270625c3b8955e91683462017",
+        "workflow": ".github/workflows/build.yml",
+        "platform": "windows-arm64",
+        "lane": "standard",
+        "host": "aarch64-pc-windows-msvc",
+        "target": "aarch64-pc-windows-msvc",
+        "execution": "native",
+        "controller": 52189513823,
+        "run": 52189672692,
+        "attempt": 1,
+        "jobs": [
+          [
+            "verify",
+            161386172828,
+            "success"
+          ]
+        ],
+        "artifact": {
+          "id": 18010744448,
+          "name": "cm-test-report-52189672692-1",
+          "size_in_bytes": 55449,
+          "digest": "sha256:3c47bbc7f38c69cd2101e31a37fbcb26cc9874b339ba8093684d59fce73e91da",
+          "expires_at": "2027-01-27T01:01:14Z"
+        },
+        "suites": [
+          [
+            "cli",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "extensions",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "resume",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "tools",
+            "passed",
+            1,
+            "executed"
+          ]
+        ],
+        "selection": "bd08d45ebeb19c0098a4579ac9d370311adf7a2d062c1856875d9195876bf792",
+        "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+        "junit": "924186a9427b5e1db1e8704bbf6c0d2b3f006906377ab6c2819ded8d39c76b42",
+        "uuid": "dbc4d26a-ce5a-4d13-b4a7-108d549a23d1",
+        "counts": {
+          "abort": 0,
+          "failed": 0,
+          "filtered": 0,
+          "ignored": 11,
+          "passed": 253,
+          "timeout": 0,
+          "unrun": 0
+        },
+        "starts": 1,
+        "retries": 0,
+        "mode": "cold",
+        "author": "cold",
+        "cache": {
+          "compiler": "skipped",
+          "dependencies": "skipped",
+          "reason": "cold start",
+          "write": false
+        },
+        "restore": {
+          "deps": "miss",
+          "sccache": "miss"
+        },
+        "recovered": 0,
+        "compiled": 26,
+        "env": "windows-11-arm"
+      },
+      {
+        "repository": "DS-Dev-Org/CM-build-macos-arm64",
+        "source": "c2814a93527add2a45bce8b3f07f26730bffe93e",
+        "worker": "039ea5bd1b7a599f8b9bb1f79610d63a41beee24",
+        "workflow": ".github/workflows/build.yml",
+        "platform": "macos-arm64",
+        "lane": "standard",
+        "host": "aarch64-apple-darwin",
+        "target": "aarch64-apple-darwin",
+        "execution": "native",
+        "controller": 52251616852,
+        "run": 52251807379,
+        "attempt": 1,
+        "jobs": [
+          [
+            "verify",
+            161584609324,
+            "success"
+          ]
+        ],
+        "artifact": {
+          "id": 18040290226,
+          "name": "cm-test-report-52251807379-1",
+          "size_in_bytes": 56857,
+          "digest": "sha256:1e2fcbbf2c584a6509c57553ab37095043b4a491d09b175a1785e031154bc749",
+          "expires_at": "2027-01-27T09:51:54Z"
+        },
+        "suites": [
+          [
+            "budget",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "cli",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "extensions",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "resume",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "tools",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "translation",
+            "passed",
+            1,
+            "executed"
+          ]
+        ],
+        "selection": "68afb5aa2e135cd109f51d69a8e854c4d6929e1b946ba43c2ba7ca27b271efb9",
+        "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+        "junit": "889a4b38e2c08a5b72516e31b2f87d1d5d57f45b4bb2006be996e32821f4a28b",
+        "uuid": "61225dd4-79d6-4b1a-9b08-08eb3f5d4ee5",
+        "counts": {
+          "abort": 0,
+          "failed": 0,
+          "filtered": 0,
+          "ignored": 10,
+          "passed": 255,
+          "timeout": 0,
+          "unrun": 0
+        },
+        "starts": 1,
+        "retries": 0,
+        "mode": "cold",
+        "author": "cold",
+        "cache": {
+          "compiler": "skipped",
+          "dependencies": "skipped",
+          "reason": "cold start",
+          "write": false
+        },
+        "restore": {
+          "deps": "miss",
+          "sccache": "miss"
+        },
+        "recovered": 0,
+        "compiled": 26,
+        "env": "macos-26"
+      },
+      {
+        "repository": "DS-Dev-Org/CM-build-macos-x64",
+        "source": "c2814a93527add2a45bce8b3f07f26730bffe93e",
+        "worker": "d57655babc587569f29aa30753e77d5f67fc5b3c",
+        "workflow": ".github/workflows/build.yml",
+        "platform": "macos-x64",
+        "lane": "standard",
+        "host": "aarch64-apple-darwin",
+        "target": "x86_64-apple-darwin",
+        "execution": "rosetta2",
+        "controller": 52251616852,
+        "run": 52251810222,
+        "attempt": 1,
+        "jobs": [
+          [
+            "verify",
+            161584617467,
+            "success"
+          ]
+        ],
+        "artifact": {
+          "id": 18039274176,
+          "name": "cm-test-report-52251810222-1",
+          "size_in_bytes": 57421,
+          "digest": "sha256:e9a8265be4789d844fc974fc3401d178cb0782823a82d6cabbb49263bf07552f",
+          "expires_at": "2027-01-27T10:06:20Z"
+        },
+        "suites": [
+          [
+            "budget",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "cli",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "extensions",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "resume",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "tools",
+            "passed",
+            1,
+            "executed"
+          ],
+          [
+            "translation",
+            "passed",
+            1,
+            "executed"
+          ]
+        ],
+        "selection": "68afb5aa2e135cd109f51d69a8e854c4d6929e1b946ba43c2ba7ca27b271efb9",
+        "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+        "junit": "72075875318cea4955162d59e4f6f419bcb6fb7dfeccdbce4db7b1832595e4f4",
+        "uuid": "50a61a27-a9f4-485a-94c3-ffab16db16ec",
+        "counts": {
+          "abort": 0,
+          "failed": 0,
+          "filtered": 0,
+          "ignored": 10,
+          "passed": 255,
+          "timeout": 0,
+          "unrun": 0
+        },
+        "starts": 1,
+        "retries": 0,
+        "mode": "cold",
+        "author": "cold",
+        "cache": {
+          "compiler": "skipped",
+          "dependencies": "skipped",
+          "reason": "cold start",
+          "write": false
+        },
+        "restore": {
+          "deps": "miss",
+          "sccache": "miss"
+        },
+        "recovered": 0,
+        "compiled": 26,
+        "env": "macos-26"
+      }
+    ]
+  },
+  "rust_reference": {
+    "linux-x64": {
+      "source": "7867c3cbeebe5842245a2896cf8720fb633d3885",
+      "repository": "DS-Dev-Org/CM-build-linux-x64",
+      "run": 52183602386,
+      "attempt": 1,
+      "junit": "334c91b8d499fd8b4e326be08e6d6f41711d069bca5a74a60638c575cd4774b1",
+      "selection": "5e56c12ec393c470b28ce6ec48717a878eaf90ed0f773cb72626654ed6825552",
+      "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+      "counts": {
+        "abort": 0,
+        "failed": 0,
+        "filtered": 0,
+        "ignored": 10,
+        "passed": 259,
+        "timeout": 0,
+        "unrun": 0
+      }
+    },
+    "linux-arm64": {
+      "source": "7867c3cbeebe5842245a2896cf8720fb633d3885",
+      "repository": "DS-Dev-Org/CM-build-linux-arm64",
+      "run": 52183909315,
+      "attempt": 1,
+      "junit": "a3fa969759e574f91b9d3c1ca5d14e43b1a61082aa808a70fe822d347c4ab593",
+      "selection": "57667e94558b0e7cfa2282f496f7870411ed069b108a768ce43e101f51bbc099",
+      "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+      "counts": {
+        "abort": 0,
+        "failed": 0,
+        "filtered": 0,
+        "ignored": 10,
+        "passed": 257,
+        "timeout": 0,
+        "unrun": 0
+      }
+    },
+    "windows-x64": {
+      "source": "7867c3cbeebe5842245a2896cf8720fb633d3885",
+      "repository": "DS-Dev-Org/CM-build-windows-x64",
+      "run": 52183606874,
+      "attempt": 1,
+      "junit": "bb21dd8f7e5c025ea853db93ee6b110bbd789bebee327e1d7261674e533257a2",
+      "selection": "f87019f972dd1e26e9976fd6aebef30bf786ef63409a554c28081fc0e3e87292",
+      "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+      "counts": {
+        "abort": 0,
+        "failed": 0,
+        "filtered": 0,
+        "ignored": 11,
+        "passed": 254,
+        "timeout": 0,
+        "unrun": 0
+      }
+    },
+    "windows-arm64": {
+      "source": "7867c3cbeebe5842245a2896cf8720fb633d3885",
+      "repository": "DS-Dev-Org/CM-build-windows-arm64",
+      "run": 52183609002,
+      "attempt": 1,
+      "junit": "2765149cdc85d87e947a6f67b1c721f073030e437e89ed2c36eebda2e9468e0d",
+      "selection": "bd08d45ebeb19c0098a4579ac9d370311adf7a2d062c1856875d9195876bf792",
+      "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+      "counts": {
+        "abort": 0,
+        "failed": 0,
+        "filtered": 0,
+        "ignored": 11,
+        "passed": 253,
+        "timeout": 0,
+        "unrun": 0
+      }
+    },
+    "macos-arm64": {
+      "source": "7867c3cbeebe5842245a2896cf8720fb633d3885",
+      "repository": "DS-Dev-Org/CM-build-macos-arm64",
+      "run": 52183611205,
+      "attempt": 1,
+      "junit": "babbeb11ab06be0afb276b48252a5883fbf77c69ddbab7d4782fc015c8068630",
+      "selection": "68afb5aa2e135cd109f51d69a8e854c4d6929e1b946ba43c2ba7ca27b271efb9",
+      "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+      "counts": {
+        "abort": 0,
+        "failed": 0,
+        "filtered": 0,
+        "ignored": 10,
+        "passed": 255,
+        "timeout": 0,
+        "unrun": 0
+      }
+    },
+    "macos-x64": {
+      "source": "7867c3cbeebe5842245a2896cf8720fb633d3885",
+      "repository": "DS-Dev-Org/CM-build-macos-x64",
+      "run": 52183613291,
+      "attempt": 1,
+      "junit": "f1ae734b419f308de10d0e31d138c98c9cc8cbe3b076acdc65a00bb31f5e5637",
+      "selection": "68afb5aa2e135cd109f51d69a8e854c4d6929e1b946ba43c2ba7ca27b271efb9",
+      "config": "4dae30a553907afb5272eda5633bd600086c27a76d610943b91de55a2c78bcee",
+      "counts": {
+        "abort": 0,
+        "failed": 0,
+        "filtered": 0,
+        "ignored": 10,
+        "passed": 255,
+        "timeout": 0,
+        "unrun": 0
+      }
+    }
   }
 }

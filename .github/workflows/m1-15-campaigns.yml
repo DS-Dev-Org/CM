@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        event: [weekly, monthly]
+        event: [weekly, monthly, release]
     runs-on: ubuntu-26.04
     timeout-minutes: 8
     steps:

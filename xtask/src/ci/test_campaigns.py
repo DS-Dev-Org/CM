@@ -86,6 +86,18 @@ def inject(packets):
     check(results == {"monthly-for-release": "事件来源", "same-source-reuse": "执行身份复用",
                       "warm": "冷测含恢复", "missing": "事件平台", "skip": "测试终态",
                       "inherited": "全量冒烟", "omitted": "工作区范围漂移"}, "误命中拒绝")
+    if "release" in packets:
+        # 同源月度记录已占用一个标识。分别验证运行身份和 UUID，避免由提交差异提前拦截。
+        row = packets["release"]["rows"][0]
+        identity = row["repository"], row["run"], row["attempt"]
+        for key, seen, uuids in (("claimed-run", {identity}, set()), ("claimed-uuid", set(), {row["uuid"]})):
+            try:
+                check_campaign("release", packets["release"], seen, uuids)
+            except ValueError as exc:
+                check(str(exc) == "执行身份复用", key)
+                results[key] = str(exc)
+            else:
+                raise AssertionError(key)
     known = {"cm.sdk.instances/" + platform for platform in PLATFORMS}
     missing = {"cm.sdk.instances/macos-x64"}
     reduced = known - missing
