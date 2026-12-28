@@ -52,6 +52,12 @@ def inventory(root, binding):
         require(item["size"] == path.stat().st_size and
                 digest(path) == item["sha256"] == data["programs"][key]["sha256"], key)
         files.append(path)
+    if "bwrap" in data:
+        helper = (root / Path(programs["host"]["file"]).relative_to("target")).with_name("bwrap")
+        regular(root, helper)
+        require(digest(helper) == data["bwrap"]["sha256"] == data["host_symbols"]["bwrap"]["sha256"]
+                and helper.stat().st_size == data["bwrap"]["size"], "bwrap 与 Host 摘要不符")
+        files.append(helper)
     fixtures = root / "host-fixtures"
     # 单独执行 CLI 且继承 Rust 时没有夹具，文件归档不会保留空目录。
     carry = plan.get("carry")
@@ -93,6 +99,8 @@ def restore(work, binding):
     for key in ("host", "bwrap"):
         if key in programs:
             (work / programs[key]["file"]).chmod(0o755)
+    if "bwrap" in json.loads((target / "cache-report.json").read_bytes()):
+        (work / programs["host"]["file"]).with_name("bwrap").chmod(0o755)
     history = target / "sources.json"
     if history.exists():
         regular(target, history)

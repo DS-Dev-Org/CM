@@ -25,12 +25,14 @@ def fixture(work, binding):
         path.write_bytes(name.encode())
         programs[name] = dict(sha256=digest(path), file=path.relative_to(work).as_posix(),
                               size=path.stat().st_size)
+    helper = programs.pop("bwrap")
     manifest = target / "ci-programs.json"
     manifest.write_text(json.dumps(programs), encoding="utf-8")
     passed = dict(status="passed")
     plan = binding["plan"]
     data = dict(platform=plan["platform"], tests="passed", programs=programs, manifest_sha256=digest(manifest),
-                sha=plan["source"]["sha"], steps=dict(test=passed, compile=passed))
+                sha=plan["source"]["sha"], steps=dict(test=passed, compile=passed),
+                bwrap=helper, host_symbols={"bwrap": helper})
     (target / "cache-report.json").write_text(json.dumps(data), encoding="utf-8")
 
 
@@ -64,7 +66,12 @@ def check():
         binary.write_bytes(b"bad!")
         rejected(binding)
         binary.write_bytes(b"host")
+        helper = binary.with_name("bwrap")
+        helper.write_bytes(b"wrong")
+        rejected(binding)
+        helper.write_bytes(b"bwrap")
         restore(copy, binding)
+        assert os.access(helper, os.X_OK)
         assert (copy.parent / "cm-verified/sources.json").read_bytes() == history.read_bytes()
 
 

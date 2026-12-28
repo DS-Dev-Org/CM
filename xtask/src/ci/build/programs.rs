@@ -140,13 +140,21 @@ pub(super) fn prepare(
     mode: Cache,
     report: &mut Value,
 ) -> Result {
-    let (cmd, inputs) = super::host_release::plan(root, upstream, platform, mode, report)?;
-    let mut units =
-        fingerprint::inventory_with_host(root, platform, mode.name(), Some(upstream), inputs)?;
     let plan = env::var("CM_PLAN")
         .ok()
         .map(|s| serde_json::from_str::<Value>(&s))
         .transpose()?;
+    let (mut cmd, mut inputs) = super::host_release::plan(root, upstream, platform, mode, report)?;
+    // 只给 Linux 运行包构建随附的沙箱。日常 GNU 冒烟继续使用系统 bwrap。
+    if platform.image.is_some()
+        && let Some(stages) = plan.as_ref().and_then(|p| p["stages"].as_array())
+        && stages.iter().any(|stage| stage == "package")
+    {
+        let digest = super::host_release::bundle(upstream, platform, &mut cmd, report)?;
+        inputs.insert("upstream/CODEX_BWRAP_SHA256".into(), digest);
+    }
+    let mut units =
+        fingerprint::inventory_with_host(root, platform, mode.name(), Some(upstream), inputs)?;
     if let Some(plan) = plan
         && plan["schema"] == 3
     {
@@ -276,7 +284,11 @@ fn assemble_with_host(
                 let cold = env::var("CM_TEST_COLD").as_deref() == Ok("true");
                 host_fetch(&mut cmd, platform, cold);
                 meter::launch(root, report, vec![key.clone()], &mut cmd)?;
-                host_binary(cmd.get_current_dir().ok_or("缺少 Host 目录")?, platform)
+                let binary = host_binary(cmd.get_current_dir().ok_or("缺少 Host 目录")?, platform);
+                if report["host_release"].is_object() {
+                    super::host_release::separate(root, &binary, platform, report)?;
+                }
+                binary
             }
             Unit::Mod { name } => {
                 meter::launch(

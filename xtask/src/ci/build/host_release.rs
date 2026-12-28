@@ -62,6 +62,12 @@ pub(super) fn plan(
 ) -> Result<(Command, BTreeMap<String, String>)> {
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy().to_ascii_uppercase();
+        if matches!(
+            key.as_str(),
+            "CODEX_BWRAP_SHA256" | "CODEX_BWRAP_SOURCE_DIR" | "CODEX_SKIP_BWRAP_BUILD"
+        ) {
+            return Err("禁止从环境替换沙箱来源或摘要".into());
+        }
         if key.starts_with("CARGO_PROFILE_RELEASE_")
             || matches!(
                 key.as_str(),
@@ -112,6 +118,7 @@ pub(super) fn plan(
         "command":command, "tools":link,
     });
     let inputs = BTreeMap::from([
+        ("upstream/runtime".into(), "paired-symbols-v1".into()),
         ("upstream/command".into(), command.to_string()),
         ("upstream/link".into(), link.to_string()),
         ("upstream/.cargo/config.toml".into(), config),
@@ -122,6 +129,78 @@ pub(super) fn plan(
         ),
     ]);
     Ok((cmd, inputs))
+}
+
+pub(super) fn bundle(
+    upstream: &Path,
+    platform: &Platform,
+    cmd: &mut Command,
+    report: &mut Value,
+) -> Result<String> {
+    let start = std::time::Instant::now();
+    let mut build = super::command(upstream, cmd.get_program());
+    for (key, value) in cmd.get_envs() {
+        if let Some(value) = value {
+            build.env(key, value);
+        } else {
+            build.env_remove(key);
+        }
+    }
+    let path = super::host_binary(upstream, platform).with_file_name("bwrap");
+    super::run_command(build.args([
+        "build",
+        "--locked",
+        "--target",
+        platform.host,
+        "--release",
+        "--timings",
+        "--bin",
+        "bwrap",
+    ]))?;
+    super::run_command(
+        super::command(upstream, "strip")
+            .args(["--strip-debug", "--strip-unneeded"])
+            .arg(&path),
+    )?;
+    let version = super::capture(super::command(upstream, &path).arg("--version"))?;
+    if !String::from_utf8(version.stdout)?.contains("bubblewrap") {
+        return Err("未生成可用的 bwrap".into());
+    }
+    let digest = hash_file(&path)?;
+    cmd.env("CODEX_BWRAP_SHA256", &digest);
+    report["bwrap"] = json!({"sha256":digest,"size":path.metadata()?.len(),
+        "duration_us":start.elapsed().as_micros(),"target":platform.host});
+    Ok(digest)
+}
+
+pub(super) fn separate(
+    root: &Path,
+    binary: &Path,
+    platform: &Platform,
+    report: &mut Value,
+) -> Result {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let target = platform.target().unwrap_or(platform.host);
+    let output = root.join("target/ci-symbols");
+    let mut cmd = super::command(root, python);
+    cmd.args(["-I", "-B", "xtask/src/ci/symbols.py"])
+        .arg(binary)
+        .arg(target)
+        .arg(&output);
+    if let Some(digest) = report["bwrap"]["sha256"].as_str() {
+        cmd.arg(digest);
+    }
+    let pair: Value = serde_json::from_slice(&super::capture(&mut cmd)?.stdout)?;
+    if pair["target"] != target
+        || pair["program"]["sha256"] != hash_file(binary)?
+        || pair["symbols"]["sha256"] != hash_file(&output.join("symbols.tar.gz"))?
+        || pair["bwrap"]["sha256"] != report["bwrap"]["sha256"]
+        || pair["function"] != "main"
+    {
+        return Err(format!("{target} 符号与运行文件不匹配").into());
+    }
+    report["host_symbols"] = pair;
+    Ok(())
 }
 
 #[cfg(test)]
