@@ -3,19 +3,21 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).parent))
-from symbols import pair, require, separate, tool
+from symbols import bwrap, pair, record, require, separate, tool
 
 
 def compile_fixture(root, target, label):
     folder = root / label
     folder.mkdir()
     source = folder / "cm.rs"
-    source.write_text('fn main() { println!("' + label + '"); }\n')
+    source.write_text('fn main() { println!("' + label + '"); '
+                      'std::hint::black_box(option_env!("CODEX_BWRAP_SHA256")); }\n')
     binary = folder / ("cm.exe" if "windows" in target else "cm")
     args = ["rustc", "--target", target, "-Cdebuginfo=line-tables-only", "-Cstrip=none", "-O"]
     if "darwin" in target:
@@ -29,6 +31,15 @@ def compile_fixture(root, target, label):
 
 
 def exercise(root, target):
+    if "linux" in target:
+        upstream = Path("target/upstream/codex/codex-rs").resolve()
+        subprocess.run(["cargo", "build", "--locked", "--target", target, "--release",
+                        "--timings", "--bin", "bwrap"], cwd=upstream, check=True)
+        helper = upstream / "target" / target / "release/bwrap"
+        tool("strip", "--strip-debug", "--strip-unneeded", helper)
+        require("bubblewrap" in tool(helper, "--version").lower(), "沙箱程序版本")
+        digest = record(helper)["sha256"]
+        os.environ["CODEX_BWRAP_SHA256"] = digest
     binary = compile_fixture(root, target, "current")
     result = separate(binary, target, root / "out")
     require(tool(binary).strip() == "current", "运行程序")
@@ -40,6 +51,17 @@ def exercise(root, target):
         wrong = compile_fixture(root, target, "older").with_suffix(".pdb")
         expected = "CodeView GUID/age 不匹配"
     else:
+        path = binary.with_name("bwrap")
+        shutil.copy2(helper, path)
+        result["bwrap"] = bwrap(binary, digest)
+        path.write_bytes(b"wrong")
+        try:
+            bwrap(binary, digest)
+        except ValueError as exc:
+            require(str(exc) == "bwrap 摘要不匹配", str(exc))
+            result["rejected_helper"] = str(exc)
+        else:
+            raise ValueError("未拦截 bwrap 篡改")
         other = "x86_64" if target.startswith("aarch64") else "aarch64"
         wrong = root / "cm.debug"
         source = root / "other.c"

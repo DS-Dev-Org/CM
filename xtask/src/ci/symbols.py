@@ -2,6 +2,7 @@
 import ctypes as c
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -138,6 +139,14 @@ def symbolize(program, debug, target, original):
     return address
 
 
+def bwrap(binary, expected):
+    helper = record(binary.with_name("bwrap"))
+    require(helper["sha256"] == expected, "bwrap 摘要不匹配")
+    with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        require(image.find(expected.encode("ascii")) >= 0, "Host 缺少 bwrap 摘要")
+    return helper
+
+
 def separate(binary, target, output):
     start = time.monotonic_ns()
     output.mkdir(exist_ok=True, parents=True)
@@ -180,4 +189,8 @@ def separate(binary, target, output):
 
 
 if __name__ == "__main__":
-    print(json.dumps(separate(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))))
+    program = Path(sys.argv[1])
+    data = separate(program, sys.argv[2], Path(sys.argv[3]))
+    if len(sys.argv) == 5:
+        data["bwrap"] = bwrap(program, sys.argv[4])
+    print(json.dumps(data))
