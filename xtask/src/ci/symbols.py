@@ -90,15 +90,20 @@ def pair(program, debug, target):
 
 def windows_address(program, debug):
     # 只用本地搜索路径。按函数找地址后反向解析，不启动待查的程序。
-    dbg = c.windll.dbghelp
+    dbg = c.WinDLL("dbghelp", use_last_error=True)
     handle = c.c_void_p(1)
     u64 = c.c_uint64
-    dbg.SymSetOptions(0x400 | 0x80000 | 0x20000 | 0x1000)  # exact, no prompts, critical errors, local
+    dbg.SymSetOptions(0x400 | 0x80000 | 0x200 | 0x1000)
     require(dbg.SymInitializeW(handle, str(debug.parent), False), "DbgHelp 初始化")
     try:
         dbg.SymLoadModuleExW.restype = u64
-        base = dbg.SymLoadModuleExW(handle, None, str(program), "cm", u64(0x140000000), 0, None, 0)
-        require(base, "载入本地符号")
+        # 直接装入解出的 PDB，避免沿 PE 的绝对路径打开工作区原件。
+        with program.open("rb") as stream:
+            stream.seek(60)
+            stream.seek(struct.unpack("<I", stream.read(4))[0] + 24 + 56)
+            image_size = struct.unpack("<I", stream.read(4))[0]
+        base = dbg.SymLoadModuleExW(handle, None, str(debug), "cm", u64(0x140000000), image_size, None, 0)
+        require(base, f"载入本地符号 {c.get_last_error()}")
         # 64 位 SYMBOL_INFO 的 Name 位于 84，结构含尾部对齐。
         def info():
             buf = c.create_string_buffer(88 + 1024)
@@ -106,11 +111,11 @@ def windows_address(program, debug):
             struct.pack_into("<I", buf, 80, 1024)
             return buf
         symbol = info()
-        require(dbg.SymFromName(handle, b"cm!main", symbol), "PDB main 地址")
+        require(dbg.SymFromName(handle, b"main", symbol), f"PDB main 地址 {c.get_last_error()}")
         address = struct.unpack_from("<Q", symbol, 56)[0]
         found = info()
         require(dbg.SymFromAddr(handle, u64(address), None, found) and
-                found.raw[84:].split(b"\0", 1)[0] == b"main", "PDB main 符号化")
+                found.raw[84:].split(b"\0", 1)[0] == b"main", f"PDB main 符号化 {c.get_last_error()}")
         return hex(address - base)
     finally:
         dbg.SymCleanup(handle)
