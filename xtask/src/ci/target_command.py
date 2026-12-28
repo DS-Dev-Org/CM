@@ -49,7 +49,7 @@ def settings(output, target, name):
     return [v for v in flags if v in known]
 
 
-def observe(output, target, binary):
+def observe(output, target, binary, dependency):
     link = [s for s in output.splitlines() if "cm_probe" in s and "Running " not in s and "execve(" not in s
             and ("-o " in s or '"-o"' in s or "/OUT:" in s.upper())]
     require(len(link) == 1, f"链接命令数量 {len(link)}")
@@ -76,10 +76,19 @@ def observe(output, target, binary):
         cc = run(["xcrun", "--find", "clang"]).strip()
         ld = run(["xcrun", "--find", "ld"]).strip()
         driver = tool(cc, r"Apple clang version ([\d.]+)", "--version")
-        version = re.search(r"tool (?:LD|3)\s+version ([\d.]+)", run(["otool", "-l", binary]))
-        require(version, "Mach-O 链接器版本")
+        if dependency.exists():
+            # x64 的旧部署目标可能只有 LC_VERSION_MIN_MACOSX。仅读取本次 ld 记录的首个版本字段。
+            data = dependency.read_bytes()
+            require(data[:1] == b"\0", "ld 版本记录类型")
+            header = data[1:].split(b"\0", 1)[0].decode("ascii")
+            version = re.search(r"(?:ld(?:64)?[- ]|^)(\d+(?:\.\d+)+)", header)
+            source = "dependency_info"
+        else:
+            version = re.search(r"tool (?:LD|3)\s+version ([\d.]+)", run(["otool", "-l", binary]))
+            source = "LC_BUILD_VERSION"
+        require(version, "Apple 链接器版本")
         return dict(driver="Apple clang", clang=driver, backend="Apple ld",
-                    ld=dict(version=version[1], sha256=sha(ld)),
+                    ld=dict(version=version[1], sha256=sha(ld), source=source),
                     dsym=Path(str(binary) + ".dSYM").is_dir())
     paths = re.findall(r'execve\("([^"]+)",.+\)\s+= 0', output)
     drivers = [Path(p) for p in paths if p.endswith("musl-gcc")]
@@ -128,12 +137,15 @@ def probe(repo, target, root):
     run(["cargo", "generate-lockfile", "--offline"], cwd=root, env=env)
     args = ["cargo", "rustc", "--locked", "--target", target, "--release", "--timings", "-vv",
             "--bin", "cm_probe", "--", "--print=link-args"]
+    dependency = root / "cm-ld.dat"
+    if target == "x86_64-apple-darwin":
+        args.append("-Clink-arg=-Wl,-dependency_info,cm-ld.dat")
     log = run([*opts, *args], cwd=root, env=env)
     if opts:
         log += "\n" + (root / "tools.log").read_text(errors="replace")
     binary = root / "target" / target / "release" / ("cm_probe.exe" if os.name == "nt" else "cm_probe")
     flags = settings(log, target, "cm_probe")
-    actual = observe(log, target, binary)
+    actual = observe(log, target, binary, dependency)
     require(run([binary]).strip() == target.split("-")[0], "执行架构")
     result = dict(schema="cm/target-command/1", upstream=pin["commit"], config=sha(config), target=target,
                   rust=channel, command=args, flags=flags, link=actual, binary=sha(binary),
