@@ -81,8 +81,21 @@ def observe(output, target, binary, dependency):
             data = dependency.read_bytes()
             require(data[:1] == b"\0", "ld 版本记录类型")
             header = data[1:].split(b"\0", 1)[0].decode("ascii")
-            version = re.search(r"(?:ld(?:64)?[- ]|^)(\d+(?:\.\d+)+)", header)
-            source = "dependency_info"
+            # 新 ld 的首条记录可能只有名称。核对编译器实际选择的 ld，再查询该文件。
+            require("-fuse-ld" not in command and "--ld-path" not in command, "非默认 ld")
+            trace = run([cc, "-arch", "x86_64", "-###", "-x", "c", "/dev/null"])
+            paths = re.findall(r'"(/[^"]+/ld)"', trace)
+            require(len(paths) == 1 and Path(ld).samefile(paths[0]), "Apple ld 路径")
+            info = subprocess.run([ld, "-v"], capture_output=True, text=True)
+            version = re.search(r"(?:ld64-|ld-|ld version )(\d+(?:\.\d+)*)", info.stdout + info.stderr)
+            source = "dependency_info+clang -###+ld -v"
+            if not version:
+                details = json.loads(run([ld, "-version_details"]))
+                version = re.fullmatch(r"(\d+(?:\.\d+)*)", details["version"])
+                source = "dependency_info+clang -###+ld -version_details"
+            observed = re.search(r"(?:ld(?:64)?[- ]|^)(\d+(?:\.\d+)*)", header)
+            if observed:
+                require(version and version[1].split(".")[0] == observed[1].split(".")[0], "ld 版本冲突")
         else:
             version = re.search(r"tool (?:LD|3)\s+version ([\d.]+)", run(["otool", "-l", binary]))
             source = "LC_BUILD_VERSION"
