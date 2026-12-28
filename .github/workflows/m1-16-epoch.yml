@@ -1,0 +1,25 @@
+name: 内嵌时间诊断
+on:
+  push:
+    branches: [validation/m1-16-epoch-check]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal
+      - run: python3 -I -B xtask/src/ci/epoch_probe.py
+        env:
+          RUSTUP_TOOLCHAIN: '1.99.1'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: epoch
+          path: epoch.json
+          retention-days: 14
+          if-no-files-found: error
