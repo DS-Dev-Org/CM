@@ -101,16 +101,19 @@ pub(super) fn plan(
             .ok_or_else(|| format!("缺少 {key}"))?;
         link[*key] = json!(value);
     }
-    if platform.host.ends_with("-linux-gnu") {
-        // GNU x64 的 cc 可通过 Rust 工具链调用自带的 LLD。
+    if platform.host == "x86_64-unknown-linux-gnu" {
+        // cargo xtask 继承的是 CM 工具链。查询时须与实际 Host 命令一致。
+        let channel = command["rustup_channel"]
+            .as_str()
+            .ok_or("缺少 Host 工具链")?;
         let lib = crate::ci::capture(
-            crate::ci::command(upstream, "rustc").args(["--print", "target-libdir"]),
+            crate::ci::command(upstream, "rustc")
+                .env("RUSTUP_TOOLCHAIN", channel)
+                .args(["--print", "target-libdir"]),
         )?;
         let lib = String::from_utf8(lib.stdout)?;
         let lld = Path::new(lib.trim()).join("../bin/rust-lld");
-        if lld.try_exists()? {
-            link["rust-lld"] = hash_file(&lld)?.into();
-        }
+        link["rust-lld"] = hash_file(&lld)?.into();
     }
     // rustc 会把依赖源码路径写入程序，冷构建与常规构建的 Cargo 目录不同。
     let home = std::env::var_os("CARGO_HOME")
@@ -223,6 +226,13 @@ pub(super) fn separate(
         .as_object_mut()
         .and_then(|p| p.remove("host_link"))
         .ok_or("缺少链接记录")?;
+    let link = &report["host_link"]["link"];
+    if target == "x86_64-unknown-linux-gnu"
+        && (link["backend"] != "rust-lld"
+            || link["ld"]["sha256"] != report["host_release"]["tools"]["rust-lld"])
+    {
+        return Err("实际链接器与 Host 指纹登记的 rust-lld 不匹配".into());
+    }
     let archive = output.join(format!("cm-{}-symbols.tar.gz", platform.name));
     if pair["target"] != target
         || pair["program"]["sha256"] != hash_file(binary)?

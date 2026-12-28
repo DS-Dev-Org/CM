@@ -22,6 +22,10 @@
 | Linux | 官方目标为 musl，只有 x64 使用附加 LLD 选项 | 现役 GNU 入口保留主进程加载和固定的上游时间戳。musl 样本单独核对，M1-18 复验切换后的实包 |
 | 包装器 | Cargo | 标准库通过 sccache 包装 rustc，mbx 使用独立命令和存储。Linux 标准库的资源宏使用方按下述规则保留时间输入。逐项比较相同的发行输入，保留各自的流水线、工具和产物来源 |
 
+## 链接器证据
+
+`host_link.flags` 与 `host_link.link` 来自本次构建的 rustc 调用和实际链接命令。核对工具身份、有效参数以及 `host_symbols.before` 和最终程序的同源标识。只保留白名单字段。Linux GNU x64 的 `host_release.tools.rust-lld` 必须由上游 Host 工具链查询，且与 `host_link.link.ld.sha256` 相同。原生 ARM64 使用系统 GNU ld。切换发行工具时重新核对版本、命令和配置来源。
+
 ## 依赖路径
 
 Host 可能将依赖源码路径编入运行文件。对照 `host_release.cargo_home_sha256` 和 `build_inputs.host.inputs["upstream/cargo_home"]`。两者记录 Cargo 目录名的 SHA-256，不写入原始路径。相同目录的同一输入仍可匹配。冷构建使用独立目录，不能从常规目录的指纹继承程序或验收结果。目录变化只影响 Host 的这一项输入。

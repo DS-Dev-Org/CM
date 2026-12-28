@@ -44,6 +44,14 @@ def check():
         rows.append(dict(commit=commit, tree=tree, fingerprint=current["digest"], command=command,
                          link=json.loads(inputs["upstream/link"]), config=inputs["upstream/.cargo/config.toml"]))
     assert rows[0] == rows[1]
+    def lld_digest(channel):
+        path = subprocess.check_output(["rustc", "+" + channel, "--print", "target-libdir"], text=True)
+        with (Path(path.strip()).parent / "bin/rust-lld").open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    cm = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    lld = {channel: lld_digest(channel) for channel in (cm, command["rustup_channel"])}
+    assert rows[0]["link"]["rust-lld"] == lld[command["rustup_channel"]]
     assert current == preview(CARGO_PROFILE_TEST_DEBUG="0", CM_CI_METRICS="off")
     home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
     with tempfile.TemporaryDirectory() as temp:
@@ -62,7 +70,7 @@ def check():
         subprocess.run(["git", "-C", "target/upstream/codex", "update-ref", "refs/cm/materialized", commit], check=True)
     Path("target/host-inputs.json").write_text(json.dumps(dict(source=os.environ["GITHUB_SHA"],
         upstream=pin, sync=rows, test_profile_isolated=True, cargo_home=[inputs[key], cold["inputs"][key]],
-        cold_fingerprint=cold["digest"], rejected=["release override", "wrong commit"])))
+        cold_fingerprint=cold["digest"], rust_lld=lld, rejected=["release override", "wrong commit"])))
 
 
 if __name__ == "__main__":
