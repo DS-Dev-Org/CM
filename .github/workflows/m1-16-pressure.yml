@@ -1,0 +1,19 @@
+name: M1-16 内存记录检查
+on:
+  push:
+    branches: [validation/m1-16-pressure]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  pressure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 -I -B xtask/src/ci/test_performance.py -v
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p xtask --all-targets --locked -- -D warnings
