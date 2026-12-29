@@ -37,11 +37,13 @@ assert expand(recheck, True, "aarch64-apple-darwin") == recheck
 assert expand(recheck, True, "x86_64-unknown-linux-gnu") == recheck
 assert expand(driver["FULL"], True, rosetta) == expand(driver["FULL"], True)
 for target in ("x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"):
-    model, translation = Mock(), Mock()
-    with patch.dict(sys.modules, {"model_io": model, "macos.translation": translation}):
+    model, translation, extensions = Mock(), Mock(), Mock()
+    with patch.dict(sys.modules, {"model_io": model, "macos.translation": translation, "extensions": extensions}):
+        driver["run_case"]("extensions", "cm", target, "fixtures")
         driver["run_case"]("translation", "cm", target, "fixtures")
         driver["run_case"]("budget", "cm", target, "fixtures")
         driver["run_case"]("tools", "cm", target, "fixtures")
+    extensions.verify_extensions.assert_called_once_with("cm", "fixtures", target)
     changes = {"startup_timeout": 120} if target == "x86_64-apple-darwin" else {}
     model.check_transcript_redraw.assert_called_once_with()
     model.check_translation.assert_called_once_with("cm", "fixtures", **changes)
@@ -174,6 +176,17 @@ def exercise(tests):
     before = hashes()
     ctx["target"] = "another"
     assert changed(before) == set(before)
+
+
+with patch.object(sys, "path", [str(driver["TESTS"]), *sys.path]):
+    from security_checks import check_copy_version
+
+for target, limit in ((rosetta, 300), ("aarch64-apple-darwin", 120), (None, 120)):
+    run = Mock()
+    run.return_value.stdout = "cm 0.0.0-fixture\n"
+    with contextlib.redirect_stdout(io.StringIO()):
+        check_copy_version(run, target, False)
+    run.assert_called_once_with("--version", timeout=limit)
 
 
 def check_project_cleanup(directory):

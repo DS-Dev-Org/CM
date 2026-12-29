@@ -49,14 +49,20 @@ def runtime(binary, platform, pair, output, source, version):
             home.mkdir()
             env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP") if k in os.environ}
             env.update(HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home), CM_HOME=str(home))
-            line = subprocess.check_output([exe, "--version"], cwd=work, env=env, text=True, timeout=120)
+            timeout = 300 if platform == "macos-x64" else 120
+            launch = time.monotonic_ns()
+            line = subprocess.check_output([exe, "--version"], cwd=work, env=env, text=True, timeout=timeout)
+            version_us = (time.monotonic_ns() - launch) // 1000
             require(line.strip() == version, "独立运行包版本不符")
         path.replace(output / name)
     build = dict(source=source, target=pair["target"], identity=pair["identity"],
                  program=pair["program"]["sha256"])
-    return dict(platform=platform, version=version, build=build,
-                runtime=record(output / name), symbols=pair["symbols"],
-                files=sorted(f.name for f in files), duration_us=(time.monotonic_ns()-start)//1000)
+    delivery = dict(platform=platform, version=version, build=build,
+                    runtime=record(output / name), symbols=pair["symbols"],
+                    files=sorted(f.name for f in files), duration_us=(time.monotonic_ns()-start)//1000)
+    if platform == "macos-x64":
+        delivery["version_us"] = version_us
+    return delivery
 
 
 if __name__ == "__main__":

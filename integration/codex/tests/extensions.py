@@ -273,13 +273,13 @@ supports_standalone_web_search = true
     return home, cm, env, run
 
 
-def verify_extensions(binary, fixtures):
+def verify_extensions(binary, fixtures, target=None):
     from security_checks import check_security
     from lifecycle import check_lifecycle
     from management import check_management
     check_management(binary, fixtures)
     check_lifecycle(binary, fixtures)
-    check_security(binary, fixtures)
+    check_security(binary, fixtures, target)
     from statusbar import check_statusbar
     check_statusbar(binary, fixtures)
     with tempfile.TemporaryDirectory(prefix="cm-extensions-") as directory, model_server() as (url, requests):

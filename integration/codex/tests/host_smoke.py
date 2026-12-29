@@ -146,7 +146,7 @@ def main():
     if args.fixtures:
         from extensions import verify_extensions
         from model_io import verify_model_io
-        verify_extensions(args.cm.resolve(), args.fixtures)
+        verify_extensions(args.cm.resolve(), args.fixtures, args.target)
         verify_model_io(args.cm.resolve(), args.fixtures)
     if args.official:
         verify_cli(args.cm.resolve(), args.official.resolve(), cm_version, upstream_version)

@@ -243,7 +243,7 @@ def run_case(case, cm, target, fixtures):
         return
     if case == "extensions":
         from extensions import verify_extensions
-        verify_extensions(cm, fixtures)
+        verify_extensions(cm, fixtures, target)
         return
     import model_io
     if case == "translation" or (case == "resume" and os.name != "posix"):
