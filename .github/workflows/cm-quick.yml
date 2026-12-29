@@ -37,6 +37,7 @@ jobs:
       - name: 对照十二库的入口、测试范围和分路计划
         run: cargo xtask ci lanes
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: lane_plans
         with:
           name: cm-lane-plans-${{ github.run_id }}-${{ github.run_attempt }}
           path: target/ci-lanes.json
@@ -53,6 +54,7 @@ jobs:
       - name: 按范围验收 Rust 测试、文档和示例包
         run: cargo xtask ci rust-tests linux-x64
       - name: 保留 JUnit 和各命令退出状态
+        id: linux_tests
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -60,6 +62,20 @@ jobs:
           path: target/rust-tests/linux-x64
           if-no-files-found: error
           retention-days: 14
+      - name: 关联冻结行为、测试入口与原始执行
+        env:
+          CM_LINK_BASE: ${{ inputs.base || github.event.before }}
+          CM_PLANS_ID: ${{ steps.lane_plans.outputs.artifact-id }}
+          CM_PLANS_DIGEST: ${{ steps.lane_plans.outputs.artifact-digest }}
+          CM_TESTS_ID: ${{ steps.linux_tests.outputs.artifact-id }}
+          CM_TESTS_DIGEST: ${{ steps.linux_tests.outputs.artifact-digest }}
+        run: python3 -I -B xtask/src/ci/case_links.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-test-links-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/test-links.json
+          retention-days: 14
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && hashFiles('target/ci-performance/summary.json') != '' }}
         with:
