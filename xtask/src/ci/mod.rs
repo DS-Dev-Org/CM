@@ -232,7 +232,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
         },
         [action,platform] if action=="rust-tests"=> {
             let target = Platform::find(platform)?;
-            metrics::quick(root, target.name, "rust-tests", || rust_tests::quick(root, target, false))
+            metrics::quick(root, target.name, "rust-tests", || rust_tests::quick(root, target, false))?;
+            rust_tests::mod_host(root, target)
         }
         [action, base, merge] if action=="host-plan" => {
             println!("{}",serde_json::to_string(&route::diff(root,base,merge)?)?);

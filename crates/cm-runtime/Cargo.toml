@@ -9,11 +9,18 @@ publish = false
 [features]
 fault-injection = []
 fuzzing = []
+mod-host-prototype = []
 schema = ["dep:schemars"]
 
 [[bin]]
 name = "cm-manifest-schema"
 required-features = ["schema"]
+test = false
+bench = false
+
+[[bin]]
+name = "cm-mod-host"
+required-features = ["mod-host-prototype"]
 test = false
 bench = false
 
