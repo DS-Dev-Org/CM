@@ -127,7 +127,7 @@ def symbolize(program, debug, target, original):
     if "windows" in target:
         return windows_address(program, debug)
     apple = "darwin" in target
-    dwarf = debug / "Contents/Resources/DWARF" / program.name if apple else debug
+    dwarf = debug / "Contents/Resources/DWARF" / debug.stem if apple else debug
     symbols = tool("nm", "-g", original)
     match = re.search(r"(?m)^([a-fA-F0-9]+)\s+[Tt] _?main$", symbols)
     require(match, f"{target} main 地址")
@@ -165,12 +165,20 @@ def separate(binary, target, output):
             debug = binary.with_suffix(".pdb")
         elif apple:
             debug = binary.with_suffix(".dSYM")
+            if debug.is_symlink():
+                # Cargo 只在外层放相对链接。保留实际包名及同名 DWARF，不跟随其他链接。
+                dest = debug.readlink()
+                require(dest.parent == Path("deps")
+                        and re.fullmatch(re.escape(binary.name) + r"-[0-9a-f]{16}\.dSYM", dest.name)
+                        and not (binary.parent / "deps").is_symlink(), "dSYM 链接目标无效")
+                debug = binary.parent / dest
+            require(not debug.is_symlink() and debug.is_dir(), "dSYM 链接目标无效")
         else:
             debug = root / (binary.name + ".debug")
             tool("objcopy", "--only-keep-debug", binary, debug)
-        key = pair(binary, debug, target)
         require(not debug.is_symlink() and not any(p.is_symlink() for p in debug.rglob("*")),
                 "符号包含链接")
+        key = pair(binary, debug, target)
         with tarfile.open(archive, "w:gz", compresslevel=1) as bundle:
             bundle.add(debug, arcname=debug.name)
         if apple:

@@ -6,6 +6,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -32,6 +33,58 @@ def compile_fixture(root, target, label):
     return binary
 
 
+def cargo_dsym(root, target):
+    folder = root / "current"
+    manifest = folder / "Cargo.toml"
+    manifest.write_text('[package]\nname="cm"\nversion="0.1.0"\nedition="2024"\n'
+                        '[[bin]]\nname="cm"\npath="cm.rs"\n[profile.release]\n'
+                        'debug="line-tables-only"\nsplit-debuginfo="packed"\nstrip=false\nlto="thin"\ncodegen-units=4\n')
+    tool("cargo", "generate-lockfile", "--offline", "--manifest-path", manifest)
+    tool("cargo", "build", "--offline", "--locked", "--release", "--timings", "--target", target,
+         "--manifest-path", manifest, "--target-dir", root / "target")
+    binary = root / "target" / target / "release/cm"
+    link = binary.with_suffix(".dSYM")
+    require(link.is_symlink(), "未复现 Cargo dSYM 链接")
+    bundle = link.resolve(strict=True)
+    result = separate(binary, target, root / "cargo-symbols")
+    with tarfile.open(root / "cargo-symbols" / result["symbols"]["name"]) as archive:
+        require(all(m.isfile() or m.isdir() for m in archive), "归档包含链接或特殊文件")
+        dwarf = f"{bundle.name}/Contents/Resources/DWARF/{bundle.stem}"
+        require(archive.getmember(dwarf).isfile(), "缺少实际 DWARF")
+    require(tool(binary).strip() == "current", "Cargo 程序无法启动")
+
+    # 每个负例都指向同一份匹配的符号，不能靠 UUID 偶然拒绝。
+    rejected = []
+    for case in ("absolute", "escape", "deps-link", "second-link", "nested"):
+        path = root / case
+        path.mkdir()
+        shutil.copy2(binary, path / "cm")
+        deps = path / "deps"
+        if case == "deps-link":
+            deps.symlink_to(bundle.parent)
+        else:
+            deps.mkdir()
+        dest = Path("deps") / bundle.name
+        if case == "absolute":
+            dest = bundle
+        elif case == "escape":
+            dest = Path(os.path.relpath(bundle, path))
+        elif case == "second-link":
+            (path / dest).symlink_to(bundle)
+        elif case == "nested":
+            shutil.copytree(bundle, path / dest)
+            (path / dest / "extra").symlink_to("Contents")
+        (path / "cm.dSYM").symlink_to(dest)
+        try:
+            separate(path / "cm", target, path / "out")
+        except ValueError as exc:
+            require(str(exc) in ("dSYM 链接目标无效", "符号包含链接"), str(exc))
+            rejected.append(case)
+        else:
+            raise ValueError(f"未拒绝 dSYM 链接 {case}")
+    return dict(pair=result, dwarf=dwarf, rejected=rejected)
+
+
 def exercise(root, target):
     if "linux" in target:
         upstream = Path("target/upstream/codex/codex-rs").resolve()
@@ -49,6 +102,7 @@ def exercise(root, target):
         opposite = ("x86_64" if target.startswith("aarch64") else "aarch64") + "-apple-darwin"
         wrong = compile_fixture(root, opposite, "opposite").with_suffix(".dSYM")
         expected = "UUID 不匹配"
+        result["cargo_dsym"] = cargo_dsym(root, target)
     elif "windows" in target:
         wrong = compile_fixture(root, target, "older").with_suffix(".pdb")
         expected = "CodeView GUID/age 不匹配"

@@ -11,8 +11,10 @@
 | 目标 | 先核对 | 受控地址复核 |
 | --- | --- | --- |
 | Linux | `readelf -n` 读取程序和 `cm.debug` 的 build ID，另核对 ELF 架构与辅助文件摘要 | `addr2line -f -e cm.debug <地址>` |
-| macOS | `dwarfdump --uuid` 分别读取 `cm` 与 `cm.dSYM`，核对单一切片和 UUID | `atos -arch <架构> -o cm.dSYM/Contents/Resources/DWARF/cm <地址>` |
+| macOS | `dwarfdump --uuid` 分别读取 `cm` 与实际符号包，核对单一切片和 UUID | `atos -arch <架构> -o <名称>.dSYM/Contents/Resources/DWARF/<名称> <地址>` |
 | Windows | 用 DbgHelp 读取 `cm.exe` 的 CodeView 和 `cm.pdb`，核对 PE 架构、GUID 与 age | [配对工具](../xtask/src/ci/symbols.py)直接装入解出的 PDB，按模块基址加相对地址调用 SymFromAddr |
+
+macOS 直接编译的样本使用名称 `cm`。Cargo 构建时，`cm.dSYM` 可以是指向相邻 `deps/cm-<16 位小写十六进制值>.dSYM` 的单层相对链接。归档保留真实目录和 DWARF 文件的名称，不收录链接。取解包后的目录名，去掉 `.dSYM` 即为上表中的名称。绝对路径、越界、二次跳转、包内链接和 UUID 不匹配均阻断交付。
 
 ## M1-19 验收样例
 
