@@ -352,7 +352,7 @@ pub(crate) fn discard_file(
 pub(crate) fn entries(
     file: &Handle,
 ) -> Result<impl Iterator<Item = Result<OsString, String>>, String> {
-    // rustix 的 libc 后端为 fdopendir 独立打开目录，避免共享调用方的目录偏移。
+    // 两种后端都通过已有句柄独立打开目录，避免共享调用方的目录偏移。
     let entries = rustix::fs::Dir::read_from(file).map_err(|error| error.to_string())?;
     Ok(entries.filter_map(|entry| match entry {
         Ok(entry) if matches!(entry.file_name().to_bytes(), b"." | b"..") => None,

@@ -43,6 +43,9 @@ export STABLE_GIT_COMMIT SOURCE_DATE_EPOCH
     "$tools/openssl-3.6.4/openssl-3.6.4.tar.gz" "$tools/libcap-2.75/libcap-2.75.tar.xz" \
     "$tools/libcap-2.75/prefix/lib/libcap.a"
 } | tee "$out/inputs"
+cargo tree --locked -p codex-cli --target "$TARGET" -e normal --prefix none -f '{p}|{f}' |
+  grep -F 'rustix v1.1.6|' | sort -u | tee "$out/rustix-features"
+if grep -F 'use-libc' "$out/rustix-features"; then exit 1; fi
 dist=$CARGO_TARGET_DIR/$TARGET/release
 cargo build --locked --target "$TARGET" --release --timings --bin bwrap
 strip --strip-debug --strip-unneeded "$dist/bwrap"

@@ -59,8 +59,12 @@ proptest = { version = "=1.9.0", default-features = false, features = ["std"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 object = { version = "=0.37.3", default-features = false, features = ["read_core", "elf", "std"] }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(all(unix, not(target_env = "musl")))'.dependencies]
 rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std", "use-libc"] }
+
+# 在 musl 上强制 use-libc 会改变上游沙箱共用的 StatFs.f_type。
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # object 0.37 的空 section 表由无对齐保证的空切片表示（如 __LINKEDIT）。
