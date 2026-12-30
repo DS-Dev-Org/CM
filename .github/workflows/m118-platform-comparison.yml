@@ -1,0 +1,81 @@
+name: M1-18 Windows 与 macOS 原生进程对照
+on:
+  push:
+    branches: [validation/m1-18-platform-comparison]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  compare:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, host: x86_64-pc-windows-msvc, target: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, host: aarch64-pc-windows-msvc, target: aarch64-pc-windows-msvc}
+          - {runner: macos-26, host: aarch64-apple-darwin, target: aarch64-apple-darwin}
+          - {runner: macos-26, host: aarch64-apple-darwin, target: x86_64-apple-darwin}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CM_TARGET: ${{ matrix.target }}
+      CM_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 核对架构并准备工具链
+        run: |
+          set -euo pipefail
+          mkdir -p target/m118
+          sh xtask/src/ci/jobs.sh
+          bash xtask/src/ci/setup.sh "$CM_HOST" rustup target add "$CM_TARGET"
+          rustup component add rustfmt
+          rustc -vV | tee target/m118/rust.txt
+          grep -Fx "host: $CM_HOST" target/m118/rust.txt
+          if [[ $CM_TARGET == x86_64-apple-darwin ]]; then
+            arch -x86_64 /usr/bin/uname -m | tee target/m118/arch.txt
+            grep -Fx x86_64 target/m118/arch.txt
+            arch -x86_64 /usr/sbin/sysctl -in sysctl.proc_translated | tee target/m118/translated.txt
+            grep -Fx 1 target/m118/translated.txt
+          fi
+      - name: 构建对照程序与原生测试库
+        run: |
+          set -euo pipefail
+          src=crates/cm-runtime/examples/m118_platform.rs
+          cp "$src" target/m118/formatted.rs
+          rustfmt --edition 2024 --config skip_children=true target/m118/formatted.rs
+          cargo build --locked --release --target "$CM_TARGET" --lib --manifest-path tests/mods/example-tool/Cargo.toml --target-dir target/m118-mod
+          cargo build --locked --release --target "$CM_TARGET" -p cm-runtime --example m118_platform
+          exe=m118_platform
+          lib=libexample_tool.dylib
+          if [[ $RUNNER_OS == Windows ]]; then exe=m118_platform.exe; lib=example_tool.dll; fi
+          mkdir -p target/m118/fixture/debug
+          cp "target/m118-mod/$CM_TARGET/release/$lib" target/m118/fixture/debug/
+          cp "target/$CM_TARGET/release/examples/$exe" target/m118/
+          if [[ $RUNNER_OS == macOS ]]; then
+            file "target/m118/$exe" "target/m118/fixture/debug/$lib" | tee target/m118/macho.txt
+          fi
+      - name: 对照服务、画布与流式输出并核对交付选型
+        timeout-minutes: 5
+        env:
+          CM_TEST_MODS_TARGET_DIR: ${{ github.workspace }}/target/m118/fixture
+        run: |
+          set -euo pipefail
+          if [[ $CM_TARGET == x86_64-apple-darwin ]]; then
+            arch -x86_64 target/m118/m118_platform
+          else
+            target/m118/m118_platform
+          fi
+      - name: 保存程序、原生库与逐次应答
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: platform-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/m118/
+          if-no-files-found: error
+          retention-days: 14
