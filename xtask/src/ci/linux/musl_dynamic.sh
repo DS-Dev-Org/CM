@@ -35,8 +35,12 @@ docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
     set -- "$CARGO_TARGET_DIR/$target"/debug/deps/mod_host-*
     for f in "$@"; do if test -f "$f" && test -x "$f"; then cp "$f" /out/parent; fi; done
     test -x /out/parent
-    cargo test --locked --target "$target" -p cm-runtime --features mod-host-prototype --lib musl_ fs::directory::tests:: > /out/guards.log
+    for filter in musl_ fs::directory::tests:: seals_pin_bytes_and_disallow_writes; do
+      cargo test --locked --target "$target" -p cm-runtime --features mod-host-prototype --lib "$filter" >> /out/guards.log
+    done
     cat /out/guards.log
+    grep -F "seals_pin_bytes_and_disallow_writes ... ok" /out/guards.log
+    grep -F "staging_cleanup_preserves_a_replacement_directory ... ok" /out/guards.log
     grep -F "enumerating_twice_preserves_directory_position_and_conflicting_publish ... ok" /out/guards.log
     grep -F "musl_rename_preserves_exclusive_publication ... ok" /out/guards.log
     grep -F "musl_static_host_refuses_direct_load_and_glibc ... ok" /out/guards.log

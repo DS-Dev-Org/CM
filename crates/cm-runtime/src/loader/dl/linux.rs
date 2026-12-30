@@ -7,7 +7,6 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
-use std::path::PathBuf;
 
 use crate::fs::hash;
 
@@ -49,7 +48,8 @@ pub(crate) fn sealed_named_snapshot(
     Ok(snapshot)
 }
 
-pub(crate) fn snapshot_path(snapshot: &File) -> PathBuf {
+#[cfg(any(test, not(all(target_env = "musl", target_feature = "crt-static"))))]
+pub(crate) fn snapshot_path(snapshot: &File) -> std::path::PathBuf {
     format!("/proc/self/fd/{}", snapshot.as_raw_fd()).into()
 }
 
