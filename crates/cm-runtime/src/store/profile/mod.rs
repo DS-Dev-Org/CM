@@ -56,7 +56,7 @@ pub(super) fn protected(path: &Path) -> bool {
         .any(|p| p.starts_with(path) || (path.starts_with(&p) && path != p.join("cm")))
 }
 
-pub(crate) fn validate_environment(home: &Path) -> Result<(), LoadError> {
+pub(crate) fn validate_loader_environment() -> Result<(), LoadError> {
     for name in [
         "LD_PRELOAD",
         "LD_AUDIT",
@@ -70,6 +70,11 @@ pub(crate) fn validate_environment(home: &Path) -> Result<(), LoadError> {
             return Err(error);
         }
     }
+    Ok(())
+}
+
+pub(crate) fn validate_environment(home: &Path) -> Result<(), LoadError> {
+    validate_loader_environment()?;
     if std::env::vars_os()
         .any(|(name, _)| name.as_encoded_bytes().starts_with(b"CODEX_EXEC_SERVER_"))
         || present(&home.join("environments.toml"))?

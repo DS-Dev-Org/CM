@@ -439,16 +439,97 @@ fn package_changes_before_launch_are_rejected() {
     let expected = Some((&plan.plan().host, pin.as_str()));
     let package = Package::read(expected).unwrap();
     let root = package.worker.parent().unwrap().parent().unwrap();
-    let dependency = root.join("dependency-inventory.json");
-    for path in [&dependency, &package.worker] {
+    let members = [
+        root.join("dependency-inventory.json"),
+        package.worker.clone(),
+        #[cfg(target_env = "musl")]
+        root.join("bin").join(cm_runtime::package::MUSL_LOADER),
+        #[cfg(target_env = "musl")]
+        root.join("bin/libgcc_s.so.1"),
+    ];
+    for path in &members {
         let saved = path.with_extension("original");
         fs::rename(path, &saved).unwrap();
+        let leaf = path.file_name().unwrap().to_str().unwrap();
+        let decoy = p.home.join("mods").join(leaf);
+        fs::copy(&saved, &decoy).unwrap();
+        let missing = Package::read(expected).unwrap_err();
+        let error = missing.downcast_ref::<cm_runtime::LoadError>().unwrap();
+        assert!(!error.already_native_executed && error.message.contains(leaf));
+        fs::remove_file(decoy).unwrap();
         fs::write(path, b"replaced").unwrap();
-        assert!(Package::read(expected).is_err());
+        let replaced = Package::read(expected).unwrap_err();
+        let error = replaced.downcast_ref::<cm_runtime::LoadError>().unwrap();
+        assert!(!error.already_native_executed && error.message.contains(leaf));
         fs::remove_file(path).unwrap();
         fs::rename(saved, path).unwrap();
         Package::read(expected).unwrap();
     }
     connect(&p.home, false).close(0);
+    complete();
+}
+
+#[test]
+fn worker_rejects_loader_overrides_and_ignores_path() {
+    if !inside() {
+        return;
+    }
+    if let Ok(probe) = env::var("CM_TEST_LOADER_PROBE") {
+        if probe == "PATH" {
+            let home = env::current_dir().unwrap();
+            cm_runtime::host::bind_launch("0.1.0", "0.175.0", &home).unwrap();
+            let mut peer = connect(&home, false);
+            assert_eq!(peer.echo(b"revision"), b"one");
+            peer.close(0);
+        } else {
+            let rejected = Package::read(None).unwrap_err();
+            let error = rejected.downcast_ref::<cm_runtime::LoadError>().unwrap();
+            assert_eq!(error.rule, cm_runtime::LoadRule::Environment);
+            assert!(!error.already_native_executed && error.message.contains(&probe));
+            assert!(!error.to_string().contains("private-loader-value"));
+            assert!(!error.json().to_string().contains("private-loader-value"));
+        }
+        complete();
+        return;
+    }
+
+    let p = fixture::fixture("one", false);
+    let pkg = Package::read(None).unwrap();
+    assert!(pkg.worker.is_absolute());
+    let decoys = [
+        pkg.worker.file_name().unwrap().to_str().unwrap(),
+        #[cfg(target_env = "musl")]
+        cm_runtime::package::MUSL_LOADER,
+        #[cfg(target_env = "musl")]
+        "libgcc_s.so.1",
+    ];
+    for name in decoys {
+        fs::write(p.home.join(name), b"invalid substitute").unwrap();
+    }
+    let current = thread::current();
+    let name = current.name().unwrap();
+    for probe in ["PATH", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"] {
+        let mut cmd = Command::new(env::current_exe().unwrap());
+        cmd.args(["--exact", name, "--nocapture"])
+            .env("CM_TEST_LOADER_PROBE", probe)
+            .env("PATH", &p.home)
+            .current_dir(&p.home)
+            .stdout(Stdio::piped());
+        if probe != "PATH" {
+            cmd.env(probe, "private-loader-value").stderr(Stdio::null());
+        }
+        let mut child = Process(cmd.spawn().unwrap());
+        let receipt = format!("cm-mod-host {name} {}", child.0.id());
+        assert!(child.finish(TIMEOUT).success(), "{probe}");
+        let mut text = String::new();
+        child
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text.lines().filter(|s| *s == receipt).count(), 1, "{probe}");
+    }
     complete();
 }

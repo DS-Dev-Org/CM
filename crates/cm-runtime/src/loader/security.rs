@@ -35,21 +35,39 @@ fn verified_bytes_survive_replacement_and_source_is_unlocked() {
     let path = home.join("mods").join(fixture.file_name().unwrap());
     std::fs::copy(fixture, &path).unwrap();
     let (bytes, _) = read_input(&path, MAX_PAYLOAD).unwrap();
-    let binary = crate::manifest::Binary {
-        path: path.file_name().unwrap().to_str().unwrap().into(),
-        size: bytes.len() as u64,
-        sha256: hash(&bytes),
-        target: TARGET.into(),
-        cpu: CPU.into(),
-        glibc_min: "99.0".into(),
-        windows_min: None,
-        entry: "cm_mod_entry".into(),
-    };
+    let binary = dl::describe_binary(&bytes).unwrap();
     let dependencies = native_dependencies(&binary, &bytes).unwrap();
     std::fs::write(&path, b"replacement").unwrap();
+    #[cfg(all(target_env = "musl", target_feature = "crt-static"))]
+    assert!(dl::load_entry(&home, &bytes, &dependencies).is_err());
+    #[cfg(not(all(target_env = "musl", target_feature = "crt-static")))]
     let _entry = dl::load_entry(&home, &bytes, &dependencies).unwrap();
+    #[cfg(windows)]
+    {
+        let second = dl::load_entry(&home, &bytes, &dependencies).unwrap();
+        assert!(!std::ptr::fn_addr_eq(_entry, second));
+    }
     assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn native_library_rejects_wrong_machine_before_loading() {
+    let file = cm_test_support::build_test_mod("example-tool").unwrap();
+    let bytes = std::fs::read(file).unwrap();
+    let mut image = dl::native_image(&bytes).unwrap().to_vec();
+    let binary = dl::describe_binary(&image).unwrap();
+    native_dependencies(&binary, &image).unwrap();
+    #[cfg(target_os = "linux")]
+    image[18..20].fill(0);
+    #[cfg(windows)]
+    {
+        let coff = u32::from_le_bytes(image[60..64].try_into().unwrap()) as usize + 4;
+        image[coff..coff + 2].fill(0);
+    }
+    #[cfg(target_os = "macos")]
+    image[4..8].fill(0);
+    assert!(native_dependencies(&binary, &image).is_err());
 }
 
 #[cfg(target_os = "linux")]
@@ -61,7 +79,10 @@ fn elf_forbids_search_paths_and_unlisted_dependencies() {
     let fixture = cm_test_support::build_test_mod("example-tool").unwrap();
     let bytes = std::fs::read(fixture).unwrap();
     let dependencies = dl::elf::check(&bytes).unwrap();
-    assert!(dependencies.iter().any(|name| name == "libc.so.6"));
+    let libc = dependencies
+        .iter()
+        .find(|name| name.starts_with("libc."))
+        .unwrap();
     let header = elf::FileHeader64::<LE>::parse(bytes.as_slice()).unwrap();
     let segments = header.program_headers(LE, bytes.as_slice()).unwrap();
     let segment = segments
@@ -80,17 +101,17 @@ fn elf_forbids_search_paths_and_unlisted_dependencies() {
         assert!(dl::elf::check(&changed).unwrap_err().contains(rule));
     }
     let mut changed = bytes.clone();
-    for name in changed
-        .windows(10)
-        .enumerate()
-        .filter_map(|(index, bytes)| (bytes == b"libc.so.6\0").then_some(index))
-        .collect::<Vec<_>>()
-    {
-        changed[name..name + 9].copy_from_slice(b"test.so.6");
-    }
-    assert!(dl::elf::check(&changed).unwrap_err().contains("test.so.6"));
+    let pos = bytes
+        .windows(libc.len())
+        .position(|name| name == libc.as_bytes())
+        .unwrap();
+    changed[pos] = b'X';
+    assert!(dl::elf::check(&changed).unwrap_err().contains("Xibc."));
     let error = dl::elf::check_declared(&bytes, "1.0").unwrap_err();
+    #[cfg(target_env = "gnu")]
     assert!(error.contains("GLIBC_") && error.contains("host glibc"));
+    #[cfg(target_env = "musl")]
+    assert!(error.contains("glibc_min"));
 }
 
 #[test]

@@ -37,7 +37,13 @@ docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
     cat /lib/apk/db/installed > /out/apk-db
     apk info -L musl libgcc > /out/installed
     cat /etc/alpine-release > /out/alpine
-    export CARGO_TARGET_DIR=/tmp/cm-test-parent CM_TEST_MODS_TARGET_DIR=/out/mods
+    export CM_TEST_MODS_TARGET_DIR=/out/mods
+    cargo test --locked --target "$target" -p cm-runtime --features mod-host-prototype --lib loader::security:: > /out/security.log
+    cat /out/security.log
+    grep -F "verified_bytes_survive_replacement_and_source_is_unlocked ... ok" /out/security.log
+    grep -F "native_library_rejects_wrong_machine_before_loading ... ok" /out/security.log
+    grep -F "elf_forbids_search_paths_and_unlisted_dependencies ... ok" /out/security.log
+    export CARGO_TARGET_DIR=/tmp/cm-test-parent
     export RUSTFLAGS="-C target-feature=+crt-static"
     echo "$RUSTFLAGS" > /out/test-parent-flags
     cargo test --locked --target "$target" -p cm-runtime --features mod-host-prototype --test mod_host --no-run
@@ -68,7 +74,8 @@ done
 
 export CM_TEST_MUSL_BUNDLE="$out/bin" CM_TEST_MODS_TARGET_DIR="$out/mods"
 "$out/parent" --test-threads 2 --nocapture 2>&1 | tee "$out/parent.log"
-grep -F '9 passed; 0 failed; 0 ignored' "$out/parent.log"
+grep -F "worker_rejects_loader_overrides_and_ignores_path ... ok" "$out/parent.log"
+grep -F '10 passed; 0 failed; 0 ignored' "$out/parent.log"
 cp LICENSE-APACHE LICENSE-MIT LICENSE-MPL NOTICE "$out/licenses/"
 
 # 许可证随验证记录保存，版本取自包含实际二进制的 Alpine 镜像。
