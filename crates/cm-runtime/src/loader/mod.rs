@@ -194,7 +194,7 @@ pub(crate) struct InstallationSnapshot {
 pub(crate) fn installation_snapshot(
     package: &Path,
 ) -> Result<InstallationSnapshot, crate::LoadError> {
-    snapshot(candidate(package)?, package)
+    snapshot(package_input(package, TARGET)?, package)
 }
 
 pub(crate) fn stored_snapshot(path: &Path) -> Result<InstallationSnapshot, crate::LoadError> {
@@ -323,6 +323,12 @@ impl Candidate {
             && self.files.len()
                 != 1 + usize::from(manifest.binary.is_some()) + manifest.resources.len()
         {
+            let payload = manifest.binary.as_ref().map(|b| &b.path);
+            if self.files.iter().any(|(name, bytes)| {
+                name != "mod.toml" && Some(name) != payload && native_resource(name, bytes)
+            }) {
+                return Err("package: undeclared native library".into());
+            }
             return Err("package: undeclared attachments".into());
         }
         Ok(dependencies)
@@ -398,7 +404,25 @@ pub(crate) fn candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
     candidate_for(package, TARGET)
 }
 
-pub(crate) fn candidate_for(package: &Path, target: &str) -> Result<Candidate, crate::LoadError> {
+/// 作者检查和安装必须在读入时核对可移植声明。存储目录没有原始归档名。
+pub(crate) fn package_input(package: &Path, target: &str) -> Result<Candidate, crate::LoadError> {
+    let input = candidate_for(package, target)?;
+    if input.manifest.binary.is_some()
+        && package
+            .file_stem()
+            .and_then(|stem| stem.as_encoded_bytes().last_chunk::<4>())
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b"-any"))
+    {
+        return Err(crate::LoadError::input(
+            "package_input",
+            &input.manifest.id,
+            "binary.target: -any.cmod is reserved for data-only packages",
+        ));
+    }
+    Ok(input)
+}
+
+fn candidate_for(package: &Path, target: &str) -> Result<Candidate, crate::LoadError> {
     let invalid = |message: String| crate::LoadError::input("manifest_parse", "", &message);
     if package.extension().is_none_or(|s| s != "cmod") {
         return Err(invalid("package: expected a .cmod archive".into()));

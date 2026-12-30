@@ -130,7 +130,7 @@ pub fn check_manifest(bytes: &[u8], _baseline: bool) -> Result<(), String> {
 }
 
 pub fn check_archive(path: &Path) -> Result<(), String> {
-    let candidate = loader::candidate_for(path, MOD_TARGET).map_err(|e| e.message)?;
+    let candidate = loader::package_input(path, MOD_TARGET).map_err(|e| e.message)?;
     let mut errors = validate(&candidate.manifest);
     if let Err(e) = candidate.verify() {
         errors.push(e);
