@@ -8,7 +8,13 @@ use object::endian::LittleEndian as LE;
 use object::read::elf::{Dyn, FileHeader, ProgramHeader};
 
 #[cfg(target_env = "musl")]
-const SYSTEM_LIBRARIES: &[&str] = &["libc.musl-x86_64.so.1", "libgcc_s.so.1"];
+const SYSTEM_LIBRARIES: &[&str] = &[
+    #[cfg(target_arch = "x86_64")]
+    "libc.musl-x86_64.so.1",
+    #[cfg(target_arch = "aarch64")]
+    "libc.musl-aarch64.so.1",
+    "libgcc_s.so.1",
+];
 #[cfg(target_env = "gnu")]
 const SYSTEM_LIBRARIES: &[&str] = &[
     "libc.so.6",
@@ -252,6 +258,8 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<(Vec<String>, Vec<u32>
             return Err("invalid ELF SONAME".into());
         }
     }
+    #[cfg(all(target_env = "musl", target_arch = "aarch64"))]
+    let mut frame_version = None;
     match (version_table, version_count) {
         (None, None) => {}
         (Some(mut address), Some(requirement_count)) if (1..=32).contains(&requirement_count) => {
@@ -296,8 +304,14 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<(Vec<String>, Vec<u32>
                             .map_err(|_| "ELF Vernaux alignment")?;
                     let name = string(strings, item.vna_name.get(LE).into())?;
                     #[cfg(target_env = "musl")]
-                    if dependency != "libgcc_s.so.1" || !name.starts_with("GCC_") {
-                        return Err(format!("unsupported musl symbol version {name}"));
+                    match (dependency, name) {
+                        ("libgcc_s.so.1", v) if v.starts_with("GCC_") => {}
+                        // ARM64 的 libgcc 给帧注册函数使用这个版本名。还要核对实际导入。
+                        #[cfg(target_arch = "aarch64")]
+                        ("libgcc_s.so.1", "GLIBC_2.0") if frame_version.is_none() => {
+                            frame_version = Some(item.vna_other.get(LE));
+                        }
+                        _ => return Err(format!("unsupported musl symbol version {name}")),
                     }
                     #[cfg(target_env = "gnu")]
                     if let Some(requirement) = name.strip_prefix("GLIBC_") {
@@ -336,7 +350,56 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<(Vec<String>, Vec<u32>
         }
         _ => return Err("invalid ELF version table/count".into()),
     }
-    let dependencies = needed
+    #[cfg(all(target_env = "musl", target_arch = "aarch64"))]
+    if let Some(version) = frame_version {
+        let sections = header.sections(LE, data).map_err(|e| e.to_string())?;
+        let symbols = sections
+            .symbols(LE, data, elf::SHT_DYNSYM)
+            .map_err(|e| e.to_string())?;
+        let (versions, index) = sections
+            .gnu_versym(LE, data)
+            .map_err(|e| e.to_string())?
+            .ok_or("missing ELF symbol versions")?;
+        if version < 2 || index != symbols.section() || versions.len() != symbols.symbols().len() {
+            return Err("invalid ELF symbol versions".into());
+        }
+        // 只接受动态段实际指向的两张表，不能用另一份节表替换版本或符号。
+        for (tag, bytes) in [
+            (
+                elf::DT_SYMTAB,
+                object::pod::bytes_of_slice(symbols.symbols()),
+            ),
+            (elf::DT_VERSYM, object::pod::bytes_of_slice(versions)),
+        ] {
+            let mut entries = dynamic
+                .iter()
+                .take_while(|d| d.d_tag(LE) != 0)
+                .filter(|d| d.d_tag(LE) == u64::from(tag));
+            let addr = entries.next().ok_or("missing ELF table")?.d_val(LE);
+            if entries.next().is_some()
+                || mapped(addr, bytes.len() as u64)?.as_ptr() != bytes.as_ptr()
+            {
+                return Err("inconsistent ELF symbol table".into());
+            }
+        }
+        let mut found = false;
+        for (sym, ver) in symbols.iter().zip(versions) {
+            if ver.0.get(LE) & elf::VERSYM_VERSION != version {
+                continue;
+            }
+            let name = string(strings, sym.st_name.get(LE).into())?;
+            if sym.st_shndx.get(LE) != elf::SHN_UNDEF
+                || !matches!(name, "__register_frame_info" | "__deregister_frame_info")
+            {
+                return Err("unexpected libgcc frame import".into());
+            }
+            found = true;
+        }
+        if !found {
+            return Err("missing libgcc frame imports".into());
+        }
+    }
+    let dependencies: Vec<String> = needed
         .into_iter()
         .map(|position| {
             let position = usize::try_from(position).map_err(|_| "ELF string offset overflow")?;
@@ -354,6 +417,10 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<(Vec<String>, Vec<u32>
             Ok(name.to_string())
         })
         .collect::<Result<_, String>>()?;
+    #[cfg(all(target_env = "musl", target_arch = "aarch64"))]
+    if frame_version.is_some() && !dependencies.iter().any(|s| s == "libgcc_s.so.1") {
+        return Err("missing libgcc provider".into());
+    }
     Ok((dependencies, highest))
 }
 
@@ -407,6 +474,23 @@ mod tests {
         note[20] = 4;
         for end in 1..note.len() {
             assert!(cpu_notes(&note[..end]).is_err());
+        }
+    }
+
+    #[cfg(all(target_env = "musl", target_arch = "aarch64"))]
+    #[test]
+    fn musl_arm64_requires_the_bundled_frame_provider() {
+        let path = cm_test_support::build_test_mod("example-tool").unwrap();
+        let data = std::fs::read(path).unwrap();
+        assert!(check_declared(&data, "").is_ok());
+        for original in ["libgcc_s.so.1", "GLIBC_2.0", "__register_frame_info"] {
+            let mut other = data.clone();
+            let i = other
+                .windows(original.len())
+                .position(|s| s == original.as_bytes())
+                .unwrap();
+            other[i] = b'X';
+            assert!(check_declared(&other, "").is_err(), "{original}");
         }
     }
 

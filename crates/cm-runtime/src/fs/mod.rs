@@ -12,6 +12,8 @@ pub(crate) use directory::Directory;
 pub(crate) use input::{Content, MetadataStamp, Pin, hash, read_input};
 #[cfg(windows)]
 pub(crate) use sys::Information;
+#[cfg(target_env = "musl")]
+pub use sys::MUSL_LOADER;
 pub(crate) use sys::keyring;
 pub(crate) use sys::{
     Handle, Identity, Inode, PrivateMetadata, adopt_private_directory, copy_metadata, discard,

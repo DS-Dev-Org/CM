@@ -1172,9 +1172,16 @@ mod native_policy_tests {
         for (target, cpu) in [
             ("x86_64-unknown-linux-gnu", "x86-64"),
             ("aarch64-unknown-linux-gnu", "armv8-a"),
+            ("x86_64-unknown-linux-musl", "x86-64"),
+            ("aarch64-unknown-linux-musl", "armv8-a"),
         ] {
             declaration.binary.target = target.into();
             declaration.binary.cpu = cpu.into();
+            if target.ends_with("-musl") {
+                declaration.binary.glibc_min = "2.17".into();
+                assert!(!declaration.valid());
+                declaration.binary.glibc_min.clear();
+            }
             assert!(declaration.valid());
             for other in ["unknown", "x86-64", "armv8-a"] {
                 declaration.binary.cpu = other.into();

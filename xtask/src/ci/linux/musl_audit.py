@@ -10,7 +10,8 @@ import runpy
 import subprocess
 import sys
 
-arch = "x86_64"
+arch = os.uname().machine
+machine = {"x86_64": "Advanced Micro Devices X86-64", "aarch64": "AArch64"}[arch]
 libc = f"libc.musl-{arch}.so.1"
 gcc = "libgcc_s.so.1"
 
@@ -30,7 +31,7 @@ def symbols(raw, imported):
 
 
 def check(raw, binary, exports):
-    assert re.search(r"Machine:\s+Advanced Micro Devices X86-64\s*$", raw, re.M)
+    assert re.search(rf"Machine:\s+{machine}\s*$", raw, re.M)
     assert not re.search(r"\((?:RPATH|RUNPATH)\)", raw)
     needed = re.findall(r"\(NEEDED\)[^\n]*\[(.*?)\]", raw)
     if not set(needed) <= {gcc, libc}:
@@ -50,6 +51,9 @@ def check(raw, binary, exports):
     for symbol in sorted(symbols(raw, True)):
         provider = versions[symbol.split("@")[-1]]
         assert symbol in exports[provider], (symbol, provider)
+        if "@GLIBC_" in symbol:
+            assert arch == "aarch64" and provider == gcc and symbol in (
+                "__register_frame_info@GLIBC_2.0", "__deregister_frame_info@GLIBC_2.0")
         matches[symbol] = provider
     return dict(needed=needed, interpreter=interpreter, versions=versions, imports=matches)
 
@@ -61,13 +65,13 @@ def digest(path):
 
 def static(path):
     raw = subprocess.check_output(["readelf", "-Whld", path], text=True)
-    assert re.search(r"Machine:\s+Advanced Micro Devices X86-64\s*$", raw, re.M)
+    assert re.search(rf"Machine:\s+{machine}\s*$", raw, re.M)
     assert not re.search(r"\bINTERP\b|\((?:NEEDED|RPATH|RUNPATH)\)|ld-linux|libc\.so\.6", raw)
     return dict(sha256=digest(path), size=path.stat().st_size, interpreter=[], needed=[])
 
 
 def dynamic(root):
-    loader = "ld-musl-x86_64.so.1"
+    loader = f"ld-musl-{arch}.so.1"
     names = [root / "bin" / name for name in (loader, gcc, "cm-mod-host")]
     names.append(root / "mods/debug/libexample_tool.so")
     raw = {p.name: read(p) for p in names}
@@ -80,6 +84,17 @@ def dynamic(root):
         assert libc in result[name]["needed"]
     assert result[loader]["needed"] == []
     result["parent"] = static(root / "parent")
+    assert (root / "system-loader").read_text().strip() == "absent"
+    # 用运行器本身的 GNU 程序核对拒绝路径。
+    system = read("/bin/true")
+    assert "libc.so.6" in system
+    try:
+        check(system, True, exports)
+    except ValueError as error:
+        assert "libc.so.6" in str(error)
+        result["rejected_gnu"] = str(error)
+    else:
+        raise ValueError("accepted a system GNU executable")
     result["image"] = (root / "image").read_text().strip()
     result["rust"] = (root / "rustc").read_text().splitlines()[0]
     packages = (root / "apk-db").read_text().split("\n\n")
@@ -108,13 +123,14 @@ def host(root):
     assert bundle["version"].startswith("cm ")
     bundle["sandbox"] = subprocess.check_output([bwrap, "--version"], text=True).strip()
     assert "bubblewrap" in bundle["sandbox"]
-    ssl = Path(os.environ["X86_64_UNKNOWN_LINUX_MUSL_OPENSSL_DIR"])
-    assert os.environ["X86_64_UNKNOWN_LINUX_MUSL_OPENSSL_STATIC"] == "1"
-    assert os.environ["X86_64_UNKNOWN_LINUX_MUSL_OPENSSL_NO_VENDOR"] == "1"
+    target = os.environ["TARGET"]
+    assert target == f"{arch}-unknown-linux-musl"
+    prefix = target.upper().replace("-", "_") + "_OPENSSL_"
+    ssl = Path(os.environ[prefix + "DIR"])
+    assert os.environ[prefix + "STATIC"] == os.environ[prefix + "NO_VENDOR"] == "1"
     assert not list((ssl / "lib").glob("lib*.so*"))
     bundle["openssl"] = {f: digest(ssl / "lib" / f) for f in ("libssl.a", "libcrypto.a")}
     tc = runpy.run_path(str(Path(__file__).resolve().parents[1] / "target_command.py"))
-    target = os.environ["TARGET"]
     temp = Path(os.environ["RUNNER_TEMP"])
     with (temp / "build.log").open(errors="replace") as f:
         log = "".join(s for s in f if "back::link" in s or "--crate-name cm " in s)
@@ -122,10 +138,17 @@ def host(root):
     flags = tc["settings"](log, target, "cm")
     link = tc["observe"](log, target, cm)
     assert {"lto=thin", "opt-level=3", "codegen-units=4", "debuginfo=line-tables-only",
-            "llvm-args=--addrsig", "link-arg=-fuse-ld=lld",
-            "link-arg=-Wl,--icf=safe,-z,pack-relative-relocs"} <= set(flags), flags
-    assert link["icf"] and link["relr"] and "lld" in link["backend"], link
-    assert (root / "cm.elf").read_text().find("RELR") != -1
+            "split-debuginfo=off"} <= set(flags), flags
+    x64 = {"llvm-args=--addrsig", "link-arg=-fuse-ld=lld", "link-arg=-Wl,--icf=safe,-z,pack-relative-relocs"}
+    assert link["driver"] == f"{arch}-linux-musl-gcc", link
+    assert link["icf"] == link["relr"] == ("RELR" in (root / "cm.elf").read_text()) == (arch == "x86_64")
+    if arch == "x86_64":
+        assert x64 <= set(flags) and "lld" in link["backend"], link
+    else:
+        assert x64.isdisjoint(flags) and link["backend"] in ("ld", "ld.bfd"), link
+        for line in log.splitlines():
+            if "Running " in line and "--crate-name cm " in line:
+                assert not any(f in line for f in ("--addrsig", "-fuse-ld=lld", "--icf", "pack-relative-relocs"))
     return dict(bundle, target=target, flags=flags, link=link,
                 inputs=(root / "inputs").read_text().splitlines())
 
@@ -136,6 +159,7 @@ if __name__ == "__main__":
     path = Path(sys.argv[2]).resolve(strict=True)
     result = dynamic(path) if sys.argv[1] == "dynamic" else host(path)
     result["source"] = os.environ["CM_SOURCE"]
+    result["machine"] = arch
     result["licenses"] = {p.name: digest(p) for p in (path / "licenses").iterdir() if p.stat().st_size}
     required = {"LICENSE-APACHE", "LICENSE-MIT", "LICENSE-MPL", "NOTICE"}
     required.update({"codex", "openssl", "libcap", "bwrap", "COPYING", "musl"}

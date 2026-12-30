@@ -110,7 +110,7 @@ fn spawn(worker: &Path) -> Process {
     let mut command = Command::new(worker);
     #[cfg(target_env = "musl")]
     let mut command = {
-        let mut command = Command::new(worker.with_file_name("ld-musl-x86_64.so.1"));
+        let mut command = Command::new(worker.with_file_name(cm_runtime::package::MUSL_LOADER));
         command
             .arg("--library-path")
             .arg(worker.parent().unwrap())
@@ -271,7 +271,7 @@ fn packaged_test(test: &str) {
     }
     files.push(json!({"path":path,"mode":"100755","sha256":sha}));
     #[cfg(target_env = "musl")]
-    for name in ["ld-musl-x86_64.so.1", "libgcc_s.so.1"] {
+    for name in [cm_runtime::package::MUSL_LOADER, "libgcc_s.so.1"] {
         let file = root.join("bin").join(name);
         fs::copy(program.with_file_name(name), &file).unwrap();
         let sha = format!("{:x}", Sha256::digest(fs::read(&file).unwrap()));

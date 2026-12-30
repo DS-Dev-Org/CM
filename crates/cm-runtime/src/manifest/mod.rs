@@ -42,7 +42,7 @@ impl Binary {
     pub(crate) fn platform(&self) -> Option<&'static str> {
         match self.target.as_str() {
             "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl" => Some("linux-x64"),
-            "aarch64-unknown-linux-gnu" => Some("linux-arm64"),
+            "aarch64-unknown-linux-gnu" | "aarch64-unknown-linux-musl" => Some("linux-arm64"),
             "x86_64-apple-darwin" => Some("macos-x64"),
             "aarch64-apple-darwin" => Some("macos-arm64"),
             "x86_64-pc-windows-msvc" => Some("windows-x64"),
@@ -57,9 +57,10 @@ impl Binary {
             | "x86_64-unknown-linux-musl"
             | "x86_64-pc-windows-msvc"
             | "x86_64-apple-darwin" => "x86-64",
-            "aarch64-unknown-linux-gnu" | "aarch64-pc-windows-msvc" | "aarch64-apple-darwin" => {
-                "armv8-a"
-            }
+            "aarch64-unknown-linux-gnu"
+            | "aarch64-unknown-linux-musl"
+            | "aarch64-pc-windows-msvc"
+            | "aarch64-apple-darwin" => "armv8-a",
             _ => return false,
         };
         self.cpu == cpu

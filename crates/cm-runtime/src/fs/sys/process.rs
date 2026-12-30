@@ -48,7 +48,7 @@ pub(crate) fn current_executable() -> std::io::Result<PathBuf> {
         #[cfg(all(target_env = "musl", not(target_feature = "crt-static")))]
         if executable
             .file_name()
-            .is_some_and(|s| s == "ld-musl-x86_64.so.1")
+            .is_some_and(|s| s == super::MUSL_LOADER)
         {
             // 直接运行随包加载器时 /proc/self/exe 指向加载器。以映射和文件身份核实同目录的工作程序。
             let worker = executable.with_file_name("cm-mod-host");

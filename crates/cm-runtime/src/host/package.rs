@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::LoadError;
+#[cfg(target_env = "musl")]
+pub use crate::fs::MUSL_LOADER;
 use crate::loader;
 
 const ENTRYPOINT: &str = if cfg!(windows) {

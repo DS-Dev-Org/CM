@@ -67,22 +67,19 @@ impl Package {
         let digest = Sha256::digest(&bytes);
         let files: Value = serde_json::from_slice(&bytes)?;
         // 现役清单只要求 cm 等已有成员。另核实新目标没有被遗漏或改作链接。
-        let entry = files["files"]
-            .as_array()
-            .ok_or("package files")?
+        let members = files["files"].as_array().ok_or("package files")?;
+        let entry = members
             .iter()
             .find(|item| item["path"] == name && item["mode"] == "100755")
             .ok_or("missing worker")?;
-        if cfg!(target_env = "musl") {
-            for member in ["bin/ld-musl-x86_64.so.1", "bin/libgcc_s.so.1"] {
-                if !files["files"]
-                    .as_array()
-                    .ok_or("missing inventory")?
-                    .iter()
-                    .any(|item| item["path"] == member && item["mode"] == "100755")
-                {
-                    return Err("missing musl runtime member".into());
-                }
+        #[cfg(target_env = "musl")]
+        for member in [cm_runtime::package::MUSL_LOADER, "libgcc_s.so.1"] {
+            let path = format!("bin/{member}");
+            if !members
+                .iter()
+                .any(|item| item["path"] == path && item["mode"] == "100755")
+            {
+                return Err("missing musl runtime member".into());
             }
         }
         cm_runtime::package::preflight()?;

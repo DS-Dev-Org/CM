@@ -22,7 +22,7 @@ graph LR
 
 ## 文件系统与输入快照
 
-`cm-runtime::fs::Directory` 持有目录句柄。相对打开、枚举和发布以它为锚点，路径重新打开后要与原身份一致。GNU Linux 和 macOS 通过 `fdopendir` 枚举。musl x64 使用 `rustix` 的 Linux 原生后端，基于原句柄独立打开目录，保留枚举位置和禁止覆盖语义。macOS 通过 `renameatx_np` 的 `RENAME_EXCL` 实现无覆盖发布。Windows 检查文件身份和私有权限。文件系统的系统调用封装在 `fs::sys`。
+`cm-runtime::fs::Directory` 持有目录句柄。相对打开、枚举和发布以它为锚点，路径重新打开后要与原身份一致。GNU Linux 和 macOS 通过 `fdopendir` 枚举。musl x64 和 ARM64 使用 `rustix` 的 Linux 原生后端，基于原句柄独立打开目录，保留枚举位置和禁止覆盖语义。macOS 通过 `renameatx_np` 的 `RENAME_EXCL` 实现无覆盖发布。Windows 检查文件身份和私有权限。文件系统的系统调用封装在 `fs::sys`。
 
 `Pin` 保存文件身份、大小、时间戳和首次读取的 SHA-256。再次检查时元数据一致就复用摘要，元数据变化时核对身份和字节。托管状态另有目录和权限记录。锁文件、配置、索引和状态通过 `atomic_publish` 发布，区分无覆盖创建和替换预期目标。Linux 无覆盖创建使用 `renameat2(RENAME_NOREPLACE)`。测试通过 `fault-injection` 在指定次数的重命名前注入失败。
 

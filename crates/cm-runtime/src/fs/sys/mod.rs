@@ -3,6 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+#[cfg(target_env = "musl")]
+pub const MUSL_LOADER: &str = if cfg!(target_arch = "aarch64") {
+    "ld-musl-aarch64.so.1"
+} else {
+    "ld-musl-x86_64.so.1"
+};
+
 pub(crate) mod keyring;
 #[cfg(target_os = "linux")]
 mod linux;

@@ -26,7 +26,9 @@ mod windows;
 pub const TARGET: &str = "x86_64-unknown-linux-musl";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "aarch64"))]
+pub const TARGET: &str = "aarch64-unknown-linux-musl";
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
 pub const TARGET: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub const TARGET: &str = "x86_64-pc-windows-msvc";

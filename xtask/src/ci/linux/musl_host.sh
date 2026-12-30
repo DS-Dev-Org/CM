@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
-# 在独立的 Linux x64 构建库里消费固定上游生成的环境，禁止复用程序或覆盖 profile。
+# 在独立的原生 Linux 构建库里消费固定上游生成的环境，禁止复用程序或覆盖 profile。
 set -euo pipefail
 test "$RUNNER_OS" = Linux
-test "$(uname -m)" = x86_64
+arch=$(uname -m)
 test "$(git rev-parse HEAD)" = "$CM_SOURCE"
-test "$TARGET" = x86_64-unknown-linux-musl
-test "$RUSTFLAGS" = '-Cllvm-args=--addrsig -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs'
+test "$TARGET" = "$arch-unknown-linux-musl"
+case "$arch" in
+  x86_64)
+    test "$RUNNER_ARCH" = X64
+    test "$RUSTFLAGS" = '-Cllvm-args=--addrsig -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs'
+    ;;
+  aarch64)
+    test "$RUNNER_ARCH" = ARM64
+    test -z "${RUSTFLAGS:-}"
+    ;;
+  *) exit 1 ;;
+esac
 test -z "${RUSTC_WRAPPER:-}${CARGO_ENCODED_RUSTFLAGS:-}${CODEX_BWRAP_SHA256:-}"
 if env | grep -q '^CARGO_PROFILE_RELEASE_'; then exit 1; fi
 root=$PWD
@@ -37,7 +47,7 @@ export STABLE_GIT_COMMIT SOURCE_DATE_EPOCH
   git rev-parse 'HEAD^{tree}'
   rustc -vV
   zig version
-  echo "jobs=$CARGO_BUILD_JOBS target=$TARGET flags=$RUSTFLAGS"
+  echo "jobs=$CARGO_BUILD_JOBS target=$TARGET flags=${RUSTFLAGS:-}"
   dpkg-query -W musl musl-tools
   sha256sum .cargo/config.toml Cargo.lock "$GITHUB_WORKSPACE"/.github/scripts/install-musl-*.sh \
     "$tools/openssl-3.6.4/openssl-3.6.4.tar.gz" "$tools/libcap-2.75/libcap-2.75.tar.xz" \
@@ -90,3 +100,25 @@ with project() as work:
     _, cm, _, run = configure(work / "bin/cm", fixture, work, "http://127.0.0.1:1/v1")
     sandbox(work, run, cm, False)
 PY
+if test "$arch" = aarch64; then
+  # 只给新系统两个已核验程序，不带构建机的 musl 工具或库。
+  image=ubuntu@sha256:342e1ed93443c2aa3cc044a6aea80973526c163f0944115564890a18de7d2ace
+  docker pull "$image"
+  docker image inspect "$image" --format '{{.Id}} {{.Architecture}} {{join .RepoDigests ","}}' > "$out/runtime-image"
+  docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
+    --tmpfs /tmp:rw,mode=1777 -e HOME=/tmp/home -e CODEX_HOME=/tmp/home/codex \
+    --volume "$out/cm:/opt/cm:ro" --volume "$out/bwrap:/opt/bwrap:ro" "$image" sh -eu -c '
+      mkdir -p "$CODEX_HOME"
+      . /etc/os-release
+      test "$VERSION_ID" = 26.04
+      test "$(uname -m)" = aarch64
+      test ! -e /lib/ld-musl-aarch64.so.1
+      echo "ubuntu=$VERSION_ID arch=$(uname -m) system_musl=absent"
+      sha256sum /opt/cm /opt/bwrap
+      /opt/cm --version
+      /opt/bwrap --version
+    ' | tee "$out/runtime.log"
+  grep -Fx "$(cat "$out/version")" "$out/runtime.log"
+  sed 's|  |  /opt/|' "$out/binaries.sha256" | grep -Fxf - "$out/runtime.log" > "$out/runtime-digests"
+  test "$(wc -l < "$out/runtime-digests")" -eq 2
+fi
