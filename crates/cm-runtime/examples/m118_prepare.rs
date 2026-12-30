@@ -49,5 +49,8 @@ fn main() {
     }
     let empty = base.join("empty");
     cm_runtime::runtime::create_home(&empty).unwrap();
-    println!("{}", json!({"library":native.name,"sha256":native.sha256, "bytes":native.bytes.len()}));
+    println!(
+        "{}",
+        json!({"library":native.name,"sha256":native.sha256, "bytes":native.bytes.len()})
+    );
 }

@@ -11,8 +11,11 @@ mod translation;
 use codex_modloader::{json, serde_json};
 
 fn main() {
-    let roles: Vec<(String, String)> = serde_json::from_str(&std::env::args().nth(1).unwrap()).unwrap();
-    let [(owner, role)] = roles.as_slice() else { panic!("one mod per program") };
+    let roles: Vec<(String, String)> =
+        serde_json::from_str(&std::env::args().nth(1).unwrap()).unwrap();
+    let [(owner, role)] = roles.as_slice() else {
+        panic!("one mod per program")
+    };
     pipe::serve(|text| {
         assert_ne!(role, "tool-result");
         let data = json!({"phase":"final","point":"input.submit","resource":"input.submit",

@@ -7,9 +7,20 @@
 #[path = "../../../benchmarks/native/pipe.rs"]
 mod pipe;
 
-use cm_runtime::{config, ext::content::MessageId, host, runtime::{Hub, Thread, Turn}};
+use cm_runtime::{
+    config,
+    ext::content::MessageId,
+    host,
+    runtime::{Hub, Thread, Turn},
+};
 use serde_json::json;
-use std::{env, io::{self, BufReader, Write}, path::{Path, PathBuf}, process::{Child, ChildStdout, Command, Stdio}, time::Instant};
+use std::{
+    env,
+    io::{self, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdout, Command, Stdio},
+    time::Instant,
+};
 
 type Roles = Vec<(String, String)>;
 type Reply = (String, Vec<String>);
@@ -21,29 +32,41 @@ struct Local {
 
 impl Local {
     fn load(roles: &Roles) -> Self {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
         let mut hubs = vec![];
         for start in (0..roles.len().max(1)).step_by(25) {
-            let part = &roles[start..(start+25).min(roles.len())];
-            let home = env::current_dir().unwrap().join(part.first().map_or("empty", |v| v.0.as_str()));
+            let part = &roles[start..(start + 25).min(roles.len())];
+            let home = env::current_dir()
+                .unwrap()
+                .join(part.first().map_or("empty", |v| v.0.as_str()));
             host::bind_launch("0.1.0", "0.175.0", &home).unwrap();
-            let hub = rt.block_on(Hub::load(&home, &config::Options::default())).unwrap();
+            let hub = rt
+                .block_on(Hub::load(&home, &config::Options::default()))
+                .unwrap();
             let ext = hub.extensions();
             assert_eq!(ext.bindings.len(), part.len());
             assert!(ext.bindings.iter().all(|b| b.active));
-            assert_eq!(ext.at("input.submit", "input.submit").count(),
-                       part.iter().filter(|(_, r)| r != "tool-result").count());
+            assert_eq!(
+                ext.at("input.submit", "input.submit").count(),
+                part.iter().filter(|(_, r)| r != "tool-result").count()
+            );
             let thread = hub.thread();
             let turn = thread.turn();
             hubs.push((hub, thread, turn));
         }
-        Self {rt, hubs}
+        Self { rt, hubs }
     }
 
     fn submit(&self, mut text: String) -> Reply {
         let mut owners = vec![];
         for (_, _, turn) in &self.hubs {
-            let revision = self.rt.block_on(turn.submit_input(&MessageId::default(), &text)).unwrap();
+            let revision = self
+                .rt
+                .block_on(turn.submit_input(&MessageId::default(), &text))
+                .unwrap();
             assert_eq!(revision.original, text);
             assert_eq!(revision.kind, "user");
             text = revision.text;
@@ -61,7 +84,12 @@ impl Local {
         let retired = hub.retired_count();
         hub.request_reload();
         let _boundary = self.rt.block_on(hub.begin_turn());
-        assert_eq!(hub.retired_count(), retired + 1, "{}", hub.lifecycle_status());
+        assert_eq!(
+            hub.retired_count(),
+            retired + 1,
+            "{}",
+            hub.lifecycle_status()
+        );
         *thread = hub.thread();
         *turn = thread.turn();
     }
@@ -80,16 +108,28 @@ impl Remote {
             let loader = PathBuf::from(loader);
             assert!(loader.is_absolute());
             let mut command = Command::new(&loader);
-            command.arg("--library-path").arg(loader.parent().unwrap()).arg(exe);
+            command
+                .arg("--library-path")
+                .arg(loader.parent().unwrap())
+                .arg(exe);
             command
         } else {
             Command::new(exe)
         };
-        let mut child = command.arg(serde_json::to_string(roles).unwrap())
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = command
+            .arg(serde_json::to_string(roles).unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         assert_eq!(pipe::receive(&mut reader).as_deref(), Some("ready"));
-        Self {child, reader, killed: false, listens: roles.iter().any(|(_, r)| r != "tool-result")}
+        Self {
+            child,
+            reader,
+            killed: false,
+            listens: roles.iter().any(|(_, r)| r != "tool-result"),
+        }
     }
 
     fn request(&mut self, input: &str) -> String {
@@ -104,7 +144,10 @@ impl Drop for Remote {
     fn drop(&mut self) {
         self.child.stdin.take();
         let status = self.child.wait().unwrap();
-        assert!(status.success() || self.killed || std::thread::panicking(), "worker {status}");
+        assert!(
+            status.success() || self.killed || std::thread::panicking(),
+            "worker {status}"
+        );
     }
 }
 
@@ -112,16 +155,21 @@ fn main() {
     let arg = env::args().nth(1).unwrap();
     if arg.starts_with('[') {
         let mut local = Local::load(&serde_json::from_str(&arg).unwrap());
-        pipe::serve(|input| if input == ":reload" {
-            local.reload();
-            "reloaded".into()
-        } else {
-            serde_json::to_string(&local.submit(input.to_owned())).unwrap()
+        pipe::serve(|input| {
+            if input == ":reload" {
+                local.reload();
+                "reloaded".into()
+            } else {
+                serde_json::to_string(&local.submit(input.to_owned())).unwrap()
+            }
         });
         return;
     }
     let mut roles: Roles = serde_json::from_str(&env::args().nth(2).unwrap()).unwrap();
-    let exe = env::args_os().nth(3).map(PathBuf::from).unwrap_or_else(|| env::current_exe().unwrap());
+    let exe = env::args_os()
+        .nth(3)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::current_exe().unwrap());
     assert!(exe.is_absolute());
     let mut local = None;
     let mut workers: Vec<Remote> = vec![];
@@ -143,7 +191,12 @@ fn main() {
         match op.as_str() {
             "reload" => {
                 let started = Instant::now();
-                roles[0].1 = if roles[0].1 == "tool-result" { "translate" } else { "suffix" }.into();
+                roles[0].1 = if roles[0].1 == "tool-result" {
+                    "translate"
+                } else {
+                    "suffix"
+                }
+                .into();
                 if let Some(hub) = &mut local {
                     hub.reload();
                 } else if arg == "C" {
@@ -152,7 +205,9 @@ fn main() {
                     assert_eq!(workers[0].request(":reload"), "reloaded");
                     workers[0].listens = true;
                 }
-                pipe::respond(&json!({"ns":started.elapsed().as_nanos(),"pids":ids(&workers)}).to_string());
+                pipe::respond(
+                    &json!({"ns":started.elapsed().as_nanos(),"pids":ids(&workers)}).to_string(),
+                );
             }
             "fault" => {
                 let mut victim = workers.remove(0);
@@ -163,9 +218,14 @@ fn main() {
                 let status = victim.child.wait().unwrap();
                 let elapsed = started.elapsed().as_nanos();
                 assert!(!status.success());
-                for w in &mut workers { assert_eq!(w.request(":ping"), "pong"); }
-                pipe::respond(&json!({"ns":elapsed,"lost":victim.child.id(),
-                    "survivors":ids(&workers),"status":status.to_string()}).to_string());
+                for w in &mut workers {
+                    assert_eq!(w.request(":ping"), "pong");
+                }
+                pipe::respond(
+                    &json!({"ns":elapsed,"lost":victim.child.id(),
+                    "survivors":ids(&workers),"status":status.to_string()})
+                    .to_string(),
+                );
                 break;
             }
             "sample" | "verify" => {
@@ -173,7 +233,7 @@ fn main() {
                 let mut replies = Vec::new();
                 let mut trips = 0;
                 let mut bytes = 0;
-                let repeats = if op == "sample" {101} else {1};
+                let repeats = if op == "sample" { 101 } else { 1 };
                 for _ in 0..repeats {
                     let mut text = String::from("你好世界");
                     let mut owners = vec![];
@@ -194,7 +254,10 @@ fn main() {
                     replies.push((text, owners));
                 }
                 assert!(replies.iter().all(|r| *r == replies[0]));
-                pipe::respond(&json!({"reply":replies[0],"samples":samples,"ipc":trips,"bytes":bytes}).to_string());
+                pipe::respond(
+                    &json!({"reply":replies[0],"samples":samples,"ipc":trips,"bytes":bytes})
+                        .to_string(),
+                );
             }
             _ => panic!("bad control"),
         }

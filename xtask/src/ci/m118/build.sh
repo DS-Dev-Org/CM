@@ -20,7 +20,7 @@ cp "$root/gnu/release/examples/"m118_{abi,program} "$root/glibc/"
 cp "$root/glibc/libexample_tool.so" "$root/fixture/debug/"
 
 # 在独立的原生 musl 工具链中构建同源夹具。运行阶段回到 Ubuntu，只用本轮提取的加载器和依赖。
-image="rust:$version-alpine"
+image="rust:$version-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2"
 docker pull "$image"
 docker image inspect "$image" --format '{{.Id}} {{.Architecture}} {{join .RepoDigests ","}}' > "$out/alpine-image.txt"
 docker run --rm --volume "$PWD:/src:ro" --volume "$root/musl:/out" --workdir /src \
@@ -43,9 +43,10 @@ for file in target/release/examples/m118 "$root"/{glibc,musl}/*; do
   readelf -hldV "$file" > "$out/$name.elf"
   case "$file" in
     */musl/*)
-      if grep -Eq 'GLIBC_|libc\.so\.6|ld-linux' "$out/$name.elf"; then exit 1; fi
+      if grep -Eq 'libc\.so\.6|ld-linux' "$out/$name.elf"; then exit 1; fi
       case "$file" in */m118_*) grep -F 'ld-musl-' "$out/$name.elf";; esac ;;
     *) grep -Fq 'libc.so.6' "$out/$name.elf" ;;
   esac
   sha256sum "$file" >> "$out/sha256.txt"
 done
+python3 -I -B xtask/src/ci/m118/providers.py
