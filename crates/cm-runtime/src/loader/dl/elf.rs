@@ -7,6 +7,9 @@ use object::elf;
 use object::endian::LittleEndian as LE;
 use object::read::elf::{Dyn, FileHeader, ProgramHeader};
 
+#[cfg(target_env = "musl")]
+const SYSTEM_LIBRARIES: &[&str] = &["libc.musl-x86_64.so.1", "libgcc_s.so.1"];
+#[cfg(target_env = "gnu")]
 const SYSTEM_LIBRARIES: &[&str] = &[
     "libc.so.6",
     "libgcc_s.so.1",
@@ -47,6 +50,7 @@ pub(crate) fn check(data: &[u8]) -> Result<Vec<String>, String> {
     inspect(data, None).map(|x| x.0)
 }
 
+#[cfg(target_env = "gnu")]
 pub(super) fn glibc_min(data: &[u8]) -> Result<String, String> {
     let (_, v) = inspect(data, None)?;
     // 清单只接受主、次版本。补丁级符号要求向上取整，避免低报。
@@ -71,6 +75,7 @@ fn string(strings: &[u8], position: u64) -> Result<&str, String> {
     std::str::from_utf8(&tail[..end]).map_err(|_| "non-UTF8 ELF string".into())
 }
 
+#[cfg(any(target_env = "gnu", test))]
 fn version(value: &str) -> Result<Vec<u32>, String> {
     let parts: Vec<_> = value.split('.').collect();
     if value.len() > 32 || !(2..=3).contains(&parts.len()) {
@@ -143,6 +148,13 @@ fn cpu_notes(data: &[u8]) -> Result<(), String> {
 }
 
 fn inspect(data: &[u8], declared: Option<&str>) -> Result<(Vec<String>, Vec<u32>), String> {
+    #[cfg(target_env = "musl")]
+    if declared.is_some_and(|s| !s.is_empty()) {
+        return Err("glibc_min is invalid on musl".into());
+    }
+    #[cfg(target_env = "musl")]
+    let highest = Vec::new();
+    #[cfg(target_env = "gnu")]
     let mut highest = vec![2, 0, 0];
     let header = elf::FileHeader64::<LE>::parse(data).map_err(|err| err.to_string())?;
     if !header.is_little_endian()
@@ -243,11 +255,15 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<(Vec<String>, Vec<u32>
     match (version_table, version_count) {
         (None, None) => {}
         (Some(mut address), Some(requirement_count)) if (1..=32).contains(&requirement_count) => {
+            #[cfg(target_env = "gnu")]
             let actual = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
                 .to_str()
                 .map_err(|_| "glibc identity")?;
+            #[cfg(target_env = "gnu")]
             let current = version(actual)?;
+            #[cfg(target_env = "gnu")]
             let baseline = declared.unwrap_or("host");
+            #[cfg(target_env = "gnu")]
             let declared = declared.map(version).transpose()?;
             let mut total = 0;
             for index in 0..requirement_count {
@@ -279,6 +295,11 @@ fn inspect(data: &[u8], declared: Option<&str>) -> Result<(Vec<String>, Vec<u32>
                         object::pod::from_bytes::<elf::Vernaux<LE>>(mapped(auxiliary, 16)?)
                             .map_err(|_| "ELF Vernaux alignment")?;
                     let name = string(strings, item.vna_name.get(LE).into())?;
+                    #[cfg(target_env = "musl")]
+                    if dependency != "libgcc_s.so.1" || !name.starts_with("GCC_") {
+                        return Err(format!("unsupported musl symbol version {name}"));
+                    }
+                    #[cfg(target_env = "gnu")]
                     if let Some(requirement) = name.strip_prefix("GLIBC_") {
                         let requirement = version(requirement)?;
                         highest = highest.max(requirement.clone());

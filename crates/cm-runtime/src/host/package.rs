@@ -107,6 +107,11 @@ pub fn preflight() -> Result<(), LoadError> {
     validate(true)
 }
 
+#[cfg(feature = "mod-host-prototype")]
+pub fn worker_process_image() -> std::io::Result<PathBuf> {
+    loader::current_executable()
+}
+
 /// 工作程序自身仍按清单核验，原生包的兼容信息使用同包 cm 的身份。
 #[cfg(feature = "mod-host-prototype")]
 pub fn bind_worker(expected_inventory: &[u8; 32]) -> Result<(), LoadError> {

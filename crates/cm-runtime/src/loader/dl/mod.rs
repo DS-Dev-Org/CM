@@ -22,7 +22,9 @@ mod pe;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+pub const TARGET: &str = "x86_64-unknown-linux-musl";
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub const TARGET: &str = "aarch64-unknown-linux-gnu";
@@ -77,11 +79,15 @@ pub(crate) fn check_minimum(binary: &crate::manifest::Binary) -> Result<(), Stri
     if !binary.valid_platform() {
         return Err("invalid macOS binary declaration".into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    if binary.target != TARGET || !binary.valid_platform() {
+        return Err("expected a native musl library without glibc_min".into());
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     use crate::manifest::system_version;
     #[cfg(windows)]
     use crate::manifest::windows_version;
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         let actual = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }
             .to_str()
@@ -164,13 +170,13 @@ pub(crate) fn describe_binary(bytes: &[u8]) -> Result<crate::manifest::Binary, S
         entry: "cm_mod_entry".into(),
         size: bytes.len() as u64,
         sha256: crate::loader::hash(bytes),
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
         glibc_min: elf::glibc_min(bytes)?,
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
         glibc_min: String::new(),
         windows_min: cfg!(windows).then(|| "10.0.19041".into()),
     };
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_env = "musl"))]
     native_dependencies(&binary, bytes)?;
     Ok(binary)
 }

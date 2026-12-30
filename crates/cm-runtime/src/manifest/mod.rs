@@ -41,7 +41,7 @@ pub(crate) struct Binary {
 impl Binary {
     pub(crate) fn platform(&self) -> Option<&'static str> {
         match self.target.as_str() {
-            "x86_64-unknown-linux-gnu" => Some("linux-x64"),
+            "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl" => Some("linux-x64"),
             "aarch64-unknown-linux-gnu" => Some("linux-arm64"),
             "x86_64-apple-darwin" => Some("macos-x64"),
             "aarch64-apple-darwin" => Some("macos-arm64"),
@@ -53,7 +53,7 @@ impl Binary {
 
     pub(crate) fn valid_platform(&self) -> bool {
         let cpu = match self.target.as_str() {
-            "x86_64-unknown-linux-gnu" | "x86_64-pc-windows-msvc" | "x86_64-apple-darwin" => {
+            "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl" | "x86_64-pc-windows-msvc" | "x86_64-apple-darwin" => {
                 "x86-64"
             }
             "aarch64-unknown-linux-gnu" | "aarch64-pc-windows-msvc" | "aarch64-apple-darwin" => {
@@ -77,7 +77,11 @@ impl Binary {
             } else {
                 self.path.ends_with(".so")
                     && self.windows_min.is_none()
-                    && system_version(&self.glibc_min).is_some()
+                    && if self.target.ends_with("-linux-musl") {
+                        self.glibc_min.is_empty()
+                    } else {
+                        system_version(&self.glibc_min).is_some()
+                    }
             }
     }
 }

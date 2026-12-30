@@ -106,7 +106,14 @@ fn worker_requires_package() {
 }
 
 fn spawn(worker: &Path) -> Process {
+    #[cfg(not(target_env = "musl"))]
     let mut command = Command::new(worker);
+    #[cfg(target_env = "musl")]
+    let mut command = {
+        let mut command = Command::new(worker.with_file_name("ld-musl-x86_64.so.1"));
+        command.arg("--library-path").arg(worker.parent().unwrap()).arg(worker);
+        command
+    };
     command
         .current_dir(worker.parent().unwrap())
         .env_clear()
@@ -227,8 +234,12 @@ fn packaged_test(test: &str) {
     let original = fs::read(&file).unwrap();
     let mut inventory: Value = serde_json::from_slice(&original).unwrap();
     let path = format!("bin/cm-mod-host{}", env::consts::EXE_SUFFIX);
-    #[cfg(feature = "mod-host-prototype")]
+    #[cfg(all(feature = "mod-host-prototype", not(target_env = "musl")))]
     let program = Path::new(env!("CARGO_BIN_EXE_cm-mod-host"));
+    #[cfg(all(feature = "mod-host-prototype", target_env = "musl"))]
+    let program = Path::new(&env::var_os("CM_TEST_MUSL_BUNDLE").unwrap()).join("cm-mod-host");
+    #[cfg(all(feature = "mod-host-prototype", target_env = "musl"))]
+    let program = program.as_path();
     #[cfg(not(feature = "mod-host-prototype"))]
     let program = h.exe.as_path();
     assert!(program.is_absolute());
@@ -256,6 +267,13 @@ fn packaged_test(test: &str) {
         assert_ne!(files[0]["sha256"], sha);
     }
     files.push(json!({"path":path,"mode":"100755","sha256":sha}));
+    #[cfg(target_env = "musl")]
+    for name in ["ld-musl-x86_64.so.1", "libgcc_s.so.1"] {
+        let file = root.join("bin").join(name);
+        fs::copy(program.with_file_name(name), &file).unwrap();
+        let sha = format!("{:x}", Sha256::digest(fs::read(&file).unwrap()));
+        files.push(json!({"path":format!("bin/{name}"),"mode":"100755","sha256":sha}));
+    }
     let pinned = serde_json::to_vec(&inventory).unwrap();
     fs::write(file, &pinned).unwrap();
     assert!(completed(&h, test, &pinned));

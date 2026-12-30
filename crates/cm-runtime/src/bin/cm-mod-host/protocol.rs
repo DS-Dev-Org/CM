@@ -14,6 +14,11 @@ use std::path::PathBuf;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[cfg(feature = "mod-host-prototype")]
+use cm_runtime::package::worker_process_image as program;
+#[cfg(not(feature = "mod-host-prototype"))]
+use std::env::current_exe as program;
+
 // 原型只接受当前系统的单架构程序。HostIdentity 的 target 来自编译配置，
 // 不能代替对工作程序本身的检查。Linux PIE 和共享库使用相同的 ELF 类型。
 pub fn check_image(bytes: &[u8], target: &str) -> Result<()> {
@@ -51,7 +56,7 @@ pub struct Package {
 
 impl Package {
     pub fn read(expected: Option<(&HostIdentity, &str)>) -> Result<Self> {
-        let exe = env::current_exe()?;
+        let exe = program()?;
         let bin = exe.parent().filter(|p| p.ends_with("bin")).ok_or("bin")?;
         let root = bin.parent().ok_or("package")?;
         let name = format!("bin/cm-mod-host{}", env::consts::EXE_SUFFIX);
@@ -68,6 +73,15 @@ impl Package {
             .iter()
             .find(|item| item["path"] == name && item["mode"] == "100755")
             .ok_or("missing worker")?;
+        if cfg!(target_env = "musl") {
+            for member in ["bin/ld-musl-x86_64.so.1", "bin/libgcc_s.so.1"] {
+                if !files["files"].as_array().ok_or("missing inventory")?.iter()
+                    .any(|item| item["path"] == member && item["mode"] == "100755")
+                {
+                    return Err("missing musl runtime member".into());
+                }
+            }
+        }
         cm_runtime::package::preflight()?;
         let record = read_transport_file(&root.join("cm-host.json"), limit)?;
         let record: Value = serde_json::from_slice(&record)?;
@@ -105,7 +119,7 @@ impl Package {
 
 pub fn handshake(mut input: impl Read) -> Result<(Package, [u8; 16], bool)> {
     let package = Package::read(None)?;
-    if env::current_exe()? != package.worker {
+    if program()? != package.worker {
         return Err("unexpected worker path".into());
     }
     let expected = package.greeting();

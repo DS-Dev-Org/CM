@@ -7,12 +7,13 @@
 #[cfg(not(all(
     any(
         all(target_os = "linux", target_env = "gnu"),
+        all(target_os = "linux", target_env = "musl", target_arch = "x86_64"),
         all(windows, target_env = "msvc"),
         target_os = "macos"
     ),
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-compile_error!("CM native runtime requires x86_64 or AArch64 on GNU Linux, MSVC Windows or macOS");
+compile_error!("CM native runtime requires x86_64 or AArch64 on GNU Linux, MSVC Windows or macOS, or x86_64 on musl Linux");
 
 use serde::Serialize;
 

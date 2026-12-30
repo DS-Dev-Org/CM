@@ -44,7 +44,30 @@ pub(crate) fn random_bytes(bytes: &mut [u8]) -> std::io::Result<()> {
 pub(crate) fn current_executable() -> std::io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        fs::canonicalize("/proc/self/exe")
+        let executable = fs::canonicalize("/proc/self/exe")?;
+        #[cfg(all(target_env = "musl", not(target_feature = "crt-static")))]
+        if executable.file_name().is_some_and(|s| s == "ld-musl-x86_64.so.1") {
+            // 直接运行随包加载器时 /proc/self/exe 指向加载器。以映射和文件身份核实同目录的工作程序。
+            let worker = executable.with_file_name("cm-mod-host");
+            let meta = fs::symlink_metadata(&worker)?;
+            let expected = worker.to_str().ok_or(std::io::ErrorKind::InvalidData)?;
+            let maps = fs::read_to_string("/proc/self/maps")?;
+            let mapped = maps.lines().any(|line| {
+                let mut fields = line.split_whitespace();
+                let Some(rights) = fields.nth(1) else { return false };
+                let Some(dev) = fields.nth(1).and_then(|value| value.split_once(':')) else { return false };
+                rights.contains('x')
+                    && u32::from_str_radix(dev.0, 16).ok() == Some(libc::major(meta.dev()))
+                    && u32::from_str_radix(dev.1, 16).ok() == Some(libc::minor(meta.dev()))
+                    && fields.next().and_then(|value| value.parse::<u64>().ok()) == Some(meta.ino())
+                    && line.ends_with(expected)
+            });
+            if !meta.is_file() || !mapped {
+                return Err(std::io::Error::other("unverified musl worker mapping"));
+            }
+            return Ok(worker);
+        }
+        Ok(executable)
     }
     #[cfg(target_os = "macos")]
     {

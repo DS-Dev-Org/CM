@@ -53,6 +53,17 @@ pub(crate) fn snapshot_path(snapshot: &File) -> PathBuf {
     format!("/proc/self/fd/{}", snapshot.as_raw_fd()).into()
 }
 
+// 静态主程序只做校验，不能通过进程内加载回退到 GNU 包。
+#[cfg(all(target_env = "musl", target_feature = "crt-static"))]
+pub(crate) fn load_entry(
+    _: &std::path::Path,
+    _: &[u8],
+    _: &[String],
+) -> Result<cm_abi::ModEntry, String> {
+    Err("native mods require the matching cm-mod-host process".into())
+}
+
+#[cfg(not(all(target_env = "musl", target_feature = "crt-static")))]
 pub(crate) fn load_entry(
     _home: &std::path::Path,
     bytes: &[u8],
@@ -62,7 +73,7 @@ pub(crate) fn load_entry(
     let snapshot = sealed_named_snapshot(bytes, c"cm-mod-payload")?;
     let library = unsafe { Library::open(Some(snapshot_path(&snapshot)), RTLD_LOCAL | RTLD_NOW) }
         .map_err(|err| err.to_string())?;
-    // glibc 缓存 dlopen 的路径，实例退役后也必须保留 fd 与映射。
+    // 加载器可能缓存 dlopen 的路径，实例退役后也必须保留 fd 与映射。
     let (library, _) = Box::leak(Box::new((library, snapshot)));
     unsafe { library.get::<cm_abi::ModEntry>(b"cm_mod_entry\0") }
         .map(|entry| *entry)
