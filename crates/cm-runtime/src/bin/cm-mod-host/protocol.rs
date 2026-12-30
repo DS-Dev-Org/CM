@@ -82,6 +82,9 @@ impl Package {
                 return Err("missing musl runtime member".into());
             }
         }
+        #[cfg(feature = "mod-host-prototype")]
+        cm_runtime::package::worker_preflight()?;
+        #[cfg(not(feature = "mod-host-prototype"))]
         cm_runtime::package::preflight()?;
         let record = read_transport_file(&root.join("cm-host.json"), limit)?;
         let record: Value = serde_json::from_slice(&record)?;

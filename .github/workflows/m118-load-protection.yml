@@ -1,0 +1,65 @@
+name: M1-18 原生工作进程加载保护
+on:
+  push:
+    branches: [validation/m1-18-load-protection]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  protect:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-26.04, host: x86_64-unknown-linux-gnu, target: x86_64-unknown-linux-musl}
+          - {runner: ubuntu-26.04-arm, host: aarch64-unknown-linux-gnu, target: aarch64-unknown-linux-musl}
+          - {runner: windows-2025, host: x86_64-pc-windows-msvc, target: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, host: aarch64-pc-windows-msvc, target: aarch64-pc-windows-msvc}
+          - {runner: macos-26, host: aarch64-apple-darwin, target: aarch64-apple-darwin}
+          - {runner: macos-26, host: aarch64-apple-darwin, target: x86_64-apple-darwin}
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CM_HOST: ${{ matrix.host }}
+      CM_TARGET: ${{ matrix.target }}
+      CM_SOURCE: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 读取逻辑处理器数量
+        run: sh xtask/src/ci/jobs.sh
+      - name: 准备 MSVC 或 Apple 工具链
+        if: runner.os != 'Linux'
+        run: bash xtask/src/ci/setup.sh "$CM_HOST" rustup target add "$CM_TARGET"
+      - name: 运行 musl 封存、拒绝与工作进程检查
+        if: runner.os == 'Linux'
+        run: |
+          test "$CM_TARGET" = "$(uname -m)-unknown-linux-musl"
+          bash xtask/src/ci/linux/musl_dynamic.sh
+      - name: 运行平台加载、拒绝与工作进程检查
+        if: runner.os != 'Linux'
+        run: bash xtask/src/ci/native_protection.sh
+      - name: 依赖方向、格式及原型警告
+        if: always() && matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          mkdir -p target/protection
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          cargo fmt --all --check > target/protection/format.log
+          cargo xtask lint
+          cargo clippy --locked -p cm-runtime --features mod-host-prototype --bin cm-mod-host --test mod_host -- -D warnings
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: protect-${{ matrix.target }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/protection/
+            target/musl/
+            !target/musl/parent

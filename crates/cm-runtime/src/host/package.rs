@@ -110,6 +110,12 @@ pub fn preflight() -> Result<(), LoadError> {
 }
 
 #[cfg(feature = "mod-host-prototype")]
+pub fn worker_preflight() -> Result<(), LoadError> {
+    crate::profile::validate_loader_environment()?;
+    validate(false)
+}
+
+#[cfg(feature = "mod-host-prototype")]
 pub fn worker_process_image() -> std::io::Result<PathBuf> {
     loader::current_executable()
 }
