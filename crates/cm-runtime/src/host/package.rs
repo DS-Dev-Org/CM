@@ -120,6 +120,9 @@ pub fn worker_process_image() -> std::io::Result<PathBuf> {
     loader::current_executable()
 }
 
+#[cfg(feature = "mod-host-prototype")]
+static WORKER_PARENT: std::sync::OnceLock<ManagedHost> = std::sync::OnceLock::new();
+
 /// 工作程序自身仍按清单核验，原生包的兼容信息使用同包 cm 的身份。
 #[cfg(feature = "mod-host-prototype")]
 pub fn bind_worker(expected_inventory: &[u8; 32]) -> Result<(), LoadError> {
@@ -153,7 +156,15 @@ pub fn bind_worker(expected_inventory: &[u8; 32]) -> Result<(), LoadError> {
         return Err(invalid());
     }
     super::bind(identity)?;
-    super::EXECUTABLE.set(stamp).map_err(|_| invalid())
+    super::EXECUTABLE.set(stamp).map_err(|_| invalid())?;
+    WORKER_PARENT
+        .set(ManagedHost {
+            executable: parent,
+            executable_sha256: hash,
+            inventory_sha256: pin.sha256().to_owned(),
+            target: loader::TARGET.into(),
+        })
+        .map_err(|_| invalid())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -455,6 +466,15 @@ impl VerifiedHost {
     pub(crate) fn verify(&self, host: &ManagedHost) -> Result<&super::HostIdentity, LoadError> {
         let invalid = || LoadError::input("host_identity", "", "managed Host verification failed");
         let executable = loader::current_executable().map_err(|_| invalid())?;
+        #[cfg(feature = "mod-host-prototype")]
+        let executable = if let Some(parent) = WORKER_PARENT.get() {
+            if host != parent || super::EXECUTABLE.get() != Some(&file_identity(&executable)?) {
+                return Err(invalid());
+            }
+            parent.executable.clone()
+        } else {
+            executable
+        };
         if executable != host.executable
             || host.target != loader::TARGET
             || host.executable_sha256 != self.identity.executable_sha256

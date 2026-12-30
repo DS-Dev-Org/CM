@@ -78,7 +78,9 @@ grep -F "worker_rejects_loader_overrides_and_ignores_path ... ok" "$out/parent.l
 grep -F 'worker_waits_for_successful_dependencies ... ok' "$out/parent.log"
 grep -F 'fifty_mods_one_trip_and_early_stop ... ok' "$out/parent.log"
 grep -F 'listeners_reload_and_host_owns_original ... ok' "$out/parent.log"
-grep -F '13 passed; 0 failed; 0 ignored' "$out/parent.log"
+grep -F 'worker_checkpoint_and_failed_handoff ... ok' "$out/parent.log"
+grep -F 'worker_respects_restart_only ... ok' "$out/parent.log"
+grep -F '15 passed; 0 failed; 0 ignored' "$out/parent.log"
 cp LICENSE-APACHE LICENSE-MIT LICENSE-MPL NOTICE "$out/licenses/"
 
 # 许可证随验证记录保存，版本取自包含实际二进制的 Alpine 镜像。

@@ -63,6 +63,12 @@ impl Revision {
         }
     }
 
+    fn restart_reason<'a>(&self, next: &Self, dirty: &'a BTreeSet<String>) -> Option<&'a String> {
+        dirty
+            .iter()
+            .find(|id| self.restart.contains(*id) || next.restart.contains(*id))
+    }
+
     fn changed(&self, next: &Self, pending: bool) -> BTreeSet<String> {
         let mut dirty: BTreeSet<_> = self
             .order
@@ -181,10 +187,7 @@ impl Lifecycle {
                 .filter(|(_, i)| i.closed.load(Ordering::Acquire))
                 .map(|(id, _)| id.clone()),
         );
-        if let Some(id) = dirty
-            .iter()
-            .find(|id| old.revision.restart.contains(*id) || next.restart.contains(*id))
-        {
+        if let Some(id) = old.revision.restart_reason(&next, &dirty) {
             *self.notice.write().unwrap() = format!("{id}: restart required");
             return Ok(());
         }
@@ -238,18 +241,80 @@ impl Lifecycle {
     }
 }
 
+#[cfg(feature = "mod-host-prototype")]
+impl Revision {
+    fn check_reload(&self, plan: &plan::PreparedPlan, pending: bool) -> Result<(), LoadError> {
+        validate_load(plan)?;
+        let next = Self::of(plan);
+        let dirty = self.changed(&next, pending);
+        if let Some(id) = self.restart_reason(&next, &dirty) {
+            return Err(LoadError::input("restart_required", id, "restart required"));
+        }
+        if !plan.plan().mods.values().any(|m| m.payload_sha256.is_some()) {
+            return Err(profile::failure("empty worker plan"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "mod-host-prototype")]
+impl plan::PreparedPlan {
+    pub(crate) fn check_handoff(&self, next: &Self) -> Result<(), LoadError> {
+        validate_load(self)?;
+        Revision::of(self).check_reload(next, true)
+    }
+}
+
 impl Hub {
+    #[cfg(feature = "mod-host-prototype")]
+    pub fn check_worker_reload(&self, expected: &str, managed: bool) -> Result<(), LoadError> {
+        let live = self.lifecycle.live.read().unwrap().clone();
+        if !loader::digest(expected) || managed != live.inputs.managed.is_some() {
+            return Err(profile::failure("worker reload scope mismatch"));
+        }
+        if managed {
+            // 父进程持有待提交事务，工作进程只核对仍在使用的基线。
+            return live.inputs.revalidate();
+        }
+        let next = plan::prepare(&self.lifecycle.home)?;
+        if next.plan().sha256() != expected {
+            return Err(profile::failure("worker reload plan changed"));
+        }
+        live.revision.check_reload(&next, false)
+    }
+
+    #[cfg(feature = "mod-host-prototype")]
+    pub fn worker_ready(&self) -> bool {
+        let live = self.lifecycle.live.read().unwrap();
+        live.inputs.plan().mods.iter().all(|(id, m)| {
+            m.payload_sha256.is_none()
+                || (live.instances.contains_key(id) && !live.session.disabled(id))
+        })
+    }
+
     pub async fn finish(&self) {
+        let _ = self.retire_all().await;
+    }
+
+    #[cfg(feature = "mod-host-prototype")]
+    pub async fn release_worker(&self) -> Result<(), LoadError> {
+        self.retire_all().await
+    }
+
+    async fn retire_all(&self) -> Result<(), LoadError> {
         let _gate = self.lifecycle.gate.write().await;
         let live = self.lifecycle.live.read().unwrap().clone();
+        let mut result = Ok(());
         for id in live.revision.order.iter().rev() {
             if let Some(instance) = live.instances.get(id)
                 && let Err(e) = instance.retire().await
             {
                 tracing::warn!(?e, "on_unload failed");
+                result = Err(LoadError::input("on_unload", id, "worker unload failed"));
             }
         }
         live.session.clean();
+        result
     }
     pub fn request_reload(&self) {
         self.lifecycle.manual.store(true, Ordering::Release)

@@ -6,6 +6,8 @@
 //! 包内测试父进程只读计划、路由有界消息并检查回执，不能加载原生 mod。
 #[path = "events.rs"]
 mod events;
+#[path = "handoff.rs"]
+mod handoff;
 
 use super::wire::{self, Header, Listeners, Open, Reply};
 use super::{
@@ -129,7 +131,10 @@ impl Peer {
                 .expect("worker closed reply pipe");
             let data = wire::body(output, reply.size).unwrap();
             self.frames[1] += 1;
-            if !matches!(reply.status.as_str(), "timer" | "original") {
+            if !matches!(
+                reply.status.as_str(),
+                "timer" | "original" | "released" | "rollback"
+            ) {
                 assert_eq!(reply.request, *h);
                 assert_eq!(reply.status, want, "{} {} {}", h.op, h.owner, h.handle);
                 return data;

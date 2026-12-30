@@ -20,6 +20,8 @@ use crate::package::ManagedHost;
 pub(crate) use crate::fs::{Directory, discard};
 
 mod pending;
+#[cfg(feature = "mod-host-prototype")]
+pub use pending::WorkerChange;
 pub(crate) use pending::{apply_pending, pending_plan};
 
 const LIMIT: u64 = 4 * 1024 * 1024;

@@ -1538,7 +1538,7 @@ fn restore(
     Ok(())
 }
 
-fn rollback(
+pub(crate) fn rollback(
     mut transaction: Transaction,
     generation: &str,
     checkpoint: Option<&str>,

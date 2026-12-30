@@ -1,5 +1,6 @@
 //! 真实的 ABI v1 测试 mod。
 mod ready;
+mod handoff;
 mod security;
 mod translation;
 use codex_modloader::abi::*;
@@ -55,12 +56,19 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
         host.complete.unwrap()(host.context, handle, status, view(data))
     };
     let ok = |data: &[u8]| finish(request.handle, Status::Ok as u32, data);
+    if request.event == Event::Unload as u32 && handoff::client(&state.mode) {
+        handoff::record(b"client");
+        return ok(b"");
+    }
     if request.event == Event::Load as u32 && state.mode.starts_with(b"[") {
         std::fs::File::create_new("ready-test/loaded").unwrap();
         return ok(b"");
     }
     if let Some(directory) = &state.directory {
         if request.event == Event::Load as u32 {
+            if state.mode == b"state-handoff-bad" {
+                return send(host, request.handle, b"cm/state/write/count", b"999");
+            }
             let count = match std::fs::read_to_string(directory.join("count")) {
                 Ok(s) => s.parse().unwrap(),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
@@ -70,6 +78,12 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
             return ok(b"");
         }
         if request.event == Event::Unload as u32 {
+            if state.mode.starts_with(b"state-handoff-") {
+                handoff::record(&state.mode);
+                if state.mode == b"state-handoff-one" {
+                    handoff::late_write(host);
+                }
+            }
             let count = state.counter.load(Ordering::Relaxed).to_string();
             return send(
                 host,
@@ -79,6 +93,10 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
             );
         }
         if request.event == Event::Complete as u32 {
+            if state.mode == b"state-handoff-bad" {
+                assert_eq!(request.status, Status::Ok as u32);
+                return finish(request.handle, Status::Failed as u32, b"");
+            }
             return finish(request.handle, request.status, b"");
         }
     }
@@ -393,7 +411,7 @@ unsafe fn register(host: *const HostApi, init: *const Init, output: *mut *const 
         } else {
             None
         },
-        on_unload: if mode.starts_with(b"state-") {
+        on_unload: if mode.starts_with(b"state-") || handoff::client(mode) {
             Some(dispatch)
         } else {
             None

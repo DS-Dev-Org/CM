@@ -132,9 +132,19 @@ pub(crate) fn apply_pending(home: &Path, options: &Options) -> Result<bool, Load
     let Some((tx, plan, pin)) = read(home, options)? else {
         return Ok(false);
     };
-    let expected = plan.plan().sha256();
-    let root = Directory::open(home).map_err(|e| failure(&e))?;
-    tx.commit_checked(options, |current| {
+    commit(tx, options, plan.plan(), pin)?;
+    Ok(true)
+}
+
+fn commit(
+    tx: Transaction,
+    options: &Options,
+    plan: &crate::plan::RuntimePlan,
+    pin: InputPin,
+) -> Result<serde_json::Value, LoadError> {
+    let expected = plan.sha256();
+    let root = Directory::open(&tx.root.path).map_err(|e| failure(&e))?;
+    let receipt = tx.commit_checked(options, |current| {
         pin.revalidate().map_err(|e| failure(&e))?;
         if current.plan().sha256() != expected {
             return Err(failure("queued inputs changed"));
@@ -144,5 +154,58 @@ pub(crate) fn apply_pending(home: &Path, options: &Options) -> Result<bool, Load
     if let Err(e) = root.remove_entry(OsStr::new(NAME), pin.identity(), false, false) {
         tracing::warn!("Committed change needs pending record cleanup: {e}");
     }
-    Ok(true)
+    Ok(receipt)
+}
+
+/// 父进程持有写锁和待提交文件的身份，直到工作进程交还状态写租约。
+#[cfg(feature = "mod-host-prototype")]
+pub struct WorkerChange<'a> {
+    tx: Transaction,
+    plan: PreparedPlan,
+    pin: InputPin,
+    options: &'a Options,
+}
+
+#[cfg(feature = "mod-host-prototype")]
+impl WorkerChange<'_> {
+    pub fn plan(&self) -> &crate::plan::RuntimePlan {
+        self.plan.plan()
+    }
+
+    pub fn commit(self) -> Result<serde_json::Value, LoadError> {
+        commit(self.tx, self.options, self.plan.plan(), self.pin)
+    }
+}
+
+#[cfg(feature = "mod-host-prototype")]
+impl crate::store::Store<'_> {
+    pub fn worker_change(&self, active: &str) -> Result<WorkerChange<'_>, LoadError> {
+        let home = self.0.home;
+        let options = self.0.config;
+        let (tx, plan, pin) = read(home, options)?.ok_or_else(|| failure("no pending change"))?;
+        let current = crate::plan::prepare(home)?;
+        if current.plan().sha256() != active || plan.plan().sha256() == active {
+            return Err(failure("worker generation changed"));
+        }
+        current.check_handoff(&plan)?;
+        Ok(WorkerChange {
+            tx,
+            plan,
+            pin,
+            options,
+        })
+    }
+
+    pub fn restore_worker(
+        &self,
+        failed: &str,
+        previous: &str,
+        checkpoint: &str,
+    ) -> Result<serde_json::Value, LoadError> {
+        let tx = Transaction::begin(self.0.home, crate::package::managed_identity()?)?;
+        if tx.base.as_ref().map(|s| s.generation_id.as_str()) != Some(failed) {
+            return Err(failure("refusing rollback of a different generation"));
+        }
+        crate::state::rollback(tx, previous, Some(checkpoint), self.0.config)
+    }
 }

@@ -113,7 +113,7 @@ def dynamic(root):
         result[name].update(version=fields["V"], license=fields["L"], origin=fields["o"])
     result["flags"] = (root / "dynamic-flags").read_text().strip()
     result["test_parent_flags"] = (root / "test-parent-flags").read_text().strip()
-    assert "13 passed; 0 failed; 0 ignored" in (root / "parent.log").read_text()
+    assert "15 passed; 0 failed; 0 ignored" in (root / "parent.log").read_text()
     for name, marker in (("musl", "Copyright"), ("COPYING3", "GNU GENERAL PUBLIC LICENSE"),
                          ("COPYING.RUNTIME", "GCC RUNTIME LIBRARY EXCEPTION")):
         assert marker in (root / "licenses" / name).read_text()

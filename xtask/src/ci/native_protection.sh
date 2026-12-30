@@ -44,7 +44,9 @@ cargo test "${args[@]}" --test mod_host -- --test-threads 2 --nocapture 2>&1 | t
 grep -F 'worker_waits_for_successful_dependencies ... ok' "$out/parent.log"
 grep -F 'fifty_mods_one_trip_and_early_stop ... ok' "$out/parent.log"
 grep -F 'listeners_reload_and_host_owns_original ... ok' "$out/parent.log"
-grep -F '13 passed; 0 failed; 0 ignored' "$out/parent.log"
+grep -F 'worker_checkpoint_and_failed_handoff ... ok' "$out/parent.log"
+grep -F 'worker_respects_restart_only ... ok' "$out/parent.log"
+grep -F '15 passed; 0 failed; 0 ignored' "$out/parent.log"
 grep -F 'worker_rejects_loader_overrides_and_ignores_path ... ok' "$out/parent.log"
 cp "target/$CM_TARGET/debug/$worker" "$out/"
 if test "$RUNNER_OS" = macOS; then

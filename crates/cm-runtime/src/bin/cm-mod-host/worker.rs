@@ -60,7 +60,7 @@ fn valid(
         "tool" => listeners.tool(b.resource()).is_some_and(anchor),
         "key" => b.resource() == "ctrl+g" && h.size <= 32,
         "frame" => b.resource() == "ui.slot.statusbar.right" && h.size == 0,
-        "reload" => h.size == 64,
+        "reload" | "handoff" => h.size == 64,
         "cancel" | "wait" | "poll" => h.size == 8,
         "event" | "submit" | "short" => matches!(b.point, "service" | "tool.add"),
         "resource" => b.point == "tool.add" && h.size == 0,
@@ -330,6 +330,35 @@ impl Requests {
     }
 }
 
+fn confirm(
+    h: &Header,
+    phase: &str,
+    expected: &str,
+    generation: &str,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<()> {
+    send(output, h, phase, generation.as_bytes())?;
+    let reply: Reply = wire::read(input)?.ok_or("missing generation receipt")?;
+    if reply.request != *h
+        || reply.status != expected
+        || reply.size != 64
+        || wire::body(input, reply.size)? != generation.as_bytes()
+    {
+        return Err("foreign generation receipt".into());
+    }
+    Ok(())
+}
+
+async fn activate(open: &Open, generation: &str) -> Result<(Hub, RuntimePlan)> {
+    let (hub, plan) = Hub::load_worker(&open.home, generation).await?;
+    if !hub.worker_ready() {
+        hub.finish().await;
+        return Err("incomplete worker generation".into());
+    }
+    Ok((hub, plan))
+}
+
 pub async fn run(mut open: Open, input: &mut impl Read, output: &mut impl Write) -> Result<()> {
     let mut timers = cm_runtime::runtime::worker_timers();
     let (mut hub, mut plan) = Hub::load_worker(&open.home, &open.generation)
@@ -367,19 +396,40 @@ pub async fn run(mut open: Open, input: &mut impl Read, output: &mut impl Write)
                 send(output, &h, "ok", &[])?;
             }
             "frame" => send(output, &h, "ok", &frame(&hub)?)?,
-            "reload" => {
+            "reload" | "handoff" => {
                 let next = String::from_utf8(bytes)?;
+                let managed = h.op == "handoff";
                 if next == open.generation {
-                    return Err("unchanged generation".into());
+                    send(output, &h, "rejected", &[])?;
+                    continue;
+                }
+                if let Err(error) = hub.check_worker_reload(&next, managed) {
+                    send(output, &h, &error.code, &[])?;
+                    continue;
                 }
                 calls.turn.cancel();
                 drop(calls);
-                hub.finish().await;
+                hub.release_worker().await?;
                 drop(hub);
-                (hub, plan) = Hub::load_worker(&open.home, &next).await?;
-                open.generation = next;
-                turn += 1;
-                send(output, &h, "ok", &[])?;
+                if managed {
+                    confirm(&h, "released", "committed", &next, input, output)?;
+                }
+                let status = match activate(&open, &next).await {
+                    Ok(pair) => {
+                        (hub, plan) = pair;
+                        open.generation = next;
+                        "ok"
+                    }
+                    Err(error) if managed => {
+                        eprintln!("worker reload failed: {error}");
+                        confirm(&h, "rollback", "restored", &open.generation, input, output)?;
+                        (hub, plan) = activate(&open, &open.generation).await?;
+                        "restored"
+                    }
+                    Err(error) => return Err(error),
+                };
+                turn = turn.checked_add(1).ok_or("exhausted turns")?;
+                send(output, &h, status, &[])?;
                 calls = Requests::publish(&hub, &plan, output)?;
             }
             _ => calls.event(&h, bytes, &mut timers, input, output).await?,

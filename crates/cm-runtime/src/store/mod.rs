@@ -18,6 +18,8 @@ pub use metadata::Command as Inspect;
 /// 管理命令可显示的 JSON 报告。
 pub type Report = serde_json::Value;
 pub use mod_install::Command as Change;
+#[cfg(feature = "mod-host-prototype")]
+pub use profile::WorkerChange;
 
 pub struct OpenOptions<'a> {
     pub home: &'a Path,
