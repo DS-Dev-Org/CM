@@ -1,0 +1,62 @@
+name: M1-18 工作进程与请求生命周期
+on:
+  push:
+    branches: [validation/m1-18-worker-lifecycle]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  worker:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-26.04, platform: linux-x64, host: x86_64-unknown-linux-gnu}
+          - {runner: windows-2025, platform: windows-x64, host: x86_64-pc-windows-msvc}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CARGO_ALIAS_XTASK: run --quiet --locked --package xtask --
+      CM_PLATFORM: ${{ matrix.platform }}
+      CM_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 按平台准备工具链
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh xtask/src/ci/jobs.sh
+          bash xtask/src/ci/setup.sh "$CM_HOST" rustup component add rustfmt clippy
+      - name: 核对工作进程目标和依赖方向
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/evidence
+          cargo metadata --no-deps --locked --format-version 1 --features cm-runtime/mod-host-prototype > target/evidence/metadata.json
+          cargo xtask lint
+      - name: 准备原生测试库
+        run: cargo xtask ci test-mods ${{ matrix.platform }}
+      - name: 执行现有快检及独立工作进程测试
+        run: cargo xtask ci rust-tests ${{ matrix.platform }}
+      - name: 保留启动、服务与帧的 JUnit 和实际程序
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: worker-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/rust-tests/${{ matrix.platform }}
+            target/evidence
+            target/debug/cm-mod-host
+            target/debug/cm-mod-host.exe
+            target/cm-test-mods/debug/*example_tool.dll
+            target/cm-test-mods/debug/*example_tool.so
+          if-no-files-found: error
+          retention-days: 14
+      - name: 核对格式和原型编译警告
+        if: ${{ matrix.platform == 'linux-x64' }}
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked -p cm-runtime --features mod-host-prototype --bin cm-mod-host --test mod_host --test ext_tools --test runtime -- -D warnings
