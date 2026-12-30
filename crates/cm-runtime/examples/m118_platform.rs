@@ -38,7 +38,9 @@ fn inputs() -> [Value; 6] {
 fn send(mut writer: impl Write, value: &Value) {
     let data = serde_json::to_vec(value).unwrap();
     assert!((1..=65536).contains(&data.len()));
-    writer.write_all(&(data.len() as u32).to_le_bytes()).unwrap();
+    writer
+        .write_all(&(data.len() as u32).to_le_bytes())
+        .unwrap();
     writer.write_all(&data).unwrap();
     writer.flush().unwrap();
 }
@@ -61,8 +63,16 @@ async fn session(home: &Path, mut input: impl FnMut() -> Value, mut emit: impl F
     let turn = owner.turn();
     for expected in [[0, 255, 1].as_slice(), b"unavailable".as_slice()] {
         let target = input();
-        let bytes = turn.dispatch("consumer", "call", target.as_str().unwrap().as_bytes().to_vec(), fixture::WAIT)
-            .unwrap().await.unwrap();
+        let bytes = turn
+            .dispatch(
+                "consumer",
+                "call",
+                target.as_str().unwrap().as_bytes().to_vec(),
+                fixture::WAIT,
+            )
+            .unwrap()
+            .await
+            .unwrap();
         assert_eq!(bytes, expected);
         emit(json!({"target":target, "bytes":bytes}));
     }
@@ -75,7 +85,11 @@ async fn session(home: &Path, mut input: impl FnMut() -> Value, mut emit: impl F
         let left = hub.ui().footer(area, &mut buf, || |_| {});
         assert_eq!(left.width, 48);
         let text = buf.content.iter().map(|c| c.symbol()).collect::<String>();
-        let cells: Vec<_> = buf.content.iter().map(|c| (c.symbol(), format!("{:?}", c.style()))).collect();
+        let cells: Vec<_> = buf
+            .content
+            .iter()
+            .map(|c| (c.symbol(), format!("{:?}", c.style())))
+            .collect();
         json!({"left":left.width, "text":text.trim(), "cells":cells})
     };
     async fn wait(frame: &impl Fn() -> Value, want: &str) -> Value {
@@ -87,7 +101,9 @@ async fn session(home: &Path, mut input: impl FnMut() -> Value, mut emit: impl F
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        }).await.unwrap()
+        })
+        .await
+        .unwrap()
     }
     let ready = wait(&frame, "Meter ready").await;
     emit(ready.clone());
@@ -104,7 +120,10 @@ async fn session(home: &Path, mut input: impl FnMut() -> Value, mut emit: impl F
     emit(json!({"routed":key, "unchanged":true}));
     emit(wait(&frame, "Meter key received").await);
 
-    assert_eq!(hub.extensions().stream_mode(), Some(StreamMode::OriginalThenReplace));
+    assert_eq!(
+        hub.extensions().stream_mode(),
+        Some(StreamMode::OriginalThenReplace)
+    );
     let id = MessageId::default();
     let stream = hub.observe(id.clone());
     let marker = env::temp_dir().join("cm-first-batch");
@@ -124,7 +143,10 @@ async fn session(home: &Path, mut input: impl FnMut() -> Value, mut emit: impl F
     for delta in second["delta"].as_str().unwrap().chars() {
         stream.push(delta.encode_utf8(&mut buf));
     }
-    let saved = turn.rewrite_content(&id, "assistant", second["answer"].as_str().unwrap(), None).await.unwrap();
+    let saved = turn
+        .rewrite_content(&id, "assistant", second["answer"].as_str().unwrap(), None)
+        .await
+        .unwrap();
     assert_eq!(saved.text, "full answer");
     assert!(start.elapsed() < Duration::from_secs(1));
     emit(json!({"second":second["delta"], "saved":saved.text}));
@@ -159,8 +181,12 @@ async fn exercise(mode: &str, home: &Path) {
     } else {
         assert_eq!(mode, "B1");
         let mut child = Command::new(env::current_exe().unwrap())
-            .arg("worker").arg(home)
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            .arg("worker")
+            .arg(home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let mut reader = child.stdout.take().unwrap();
         let mut writer = child.stdin.take().unwrap();
         record(receive(&mut reader));
@@ -185,10 +211,14 @@ async fn exercise(mode: &str, home: &Path) {
     let report = json!({"mode":mode,"driver":driver,"loader":loader,"inputs":inputs(),
         "replies":replies,"elapsed_us":times,"key_us":times[4]-times[3],
         "history_us":times[7]-times[5],"complete_us":times[8]-times[5]});
-    fs::write(format!("target/m118/{mode}.json"), serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-    assert!(times[4]-times[3] < 500_000);
-    assert!(times[7]-times[5] < 1_000_000);
-    assert!(times[8]-times[5] >= 4_000_000);
+    fs::write(
+        format!("target/m118/{mode}.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    assert!(times[4] - times[3] < 500_000);
+    assert!(times[7] - times[5] < 1_000_000);
+    assert!(times[8] - times[5] >= 4_000_000);
 }
 
 fn main() {
@@ -196,44 +226,87 @@ fn main() {
     if let [mode, home] = &args[..] {
         assert_eq!(env::var("CM_TEST_NATIVE_CHILD").unwrap(), "1");
         let home = Path::new(home);
-        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
-            if mode == "worker" {
-                session(home, || receive(std::io::stdin().lock()), |v| send(std::io::stdout().lock(), &v)).await;
-            } else {
-                exercise(mode, home).await;
-            }
-        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                if mode == "worker" {
+                    session(
+                        home,
+                        || receive(std::io::stdin().lock()),
+                        |v| send(std::io::stdout().lock(), &v),
+                    )
+                    .await;
+                } else {
+                    exercise(mode, home).await;
+                }
+            });
         return;
     }
     assert!(args.is_empty());
     let target = env::var("CM_TARGET").unwrap();
     assert_eq!(target.split('-').next().unwrap(), consts::ARCH);
-    assert!(target.ends_with(if cfg!(windows) {"-pc-windows-msvc"} else {"-apple-darwin"}));
-    let selection: Value = serde_json::from_slice(&fs::read("benchmarks/native/m118-selection.json").unwrap()).unwrap();
-    let allowed = |v: &Value| *v == json!({"stage":"M1-18/1.3","delivery":["B1"],"package_changes":false});
+    assert!(target.ends_with(if cfg!(windows) {
+        "-pc-windows-msvc"
+    } else {
+        "-apple-darwin"
+    }));
+    let selection: Value =
+        serde_json::from_slice(&fs::read("benchmarks/native/m118-selection.json").unwrap())
+            .unwrap();
+    let allowed =
+        |v: &Value| *v == json!({"stage":"M1-18/1.3","delivery":["B1"],"package_changes":false});
     assert!(allowed(&selection));
     for mode in ["A", "B2", "C"] {
         let mut reject = selection.clone();
         reject["delivery"] = json!([mode]);
         assert!(!allowed(&reject));
-        reject["delivery"] = json!(["B1",mode]);
+        reject["delivery"] = json!(["B1", mode]);
         assert!(!allowed(&reject));
     }
     let p = package();
-    install(&p,"consumer",json!([{"id":"call","kind":"service","resource":"consumer/start"}]),"[dependencies]\ntranslate-core='^1'");
-    install(&p,"translate-core",json!([{"id":"echo","kind":"service","resource":"translate-core/translate"}]),"");
-    install(&p,"meter",json!([
-        {"id":"meter","kind":"statusbar_right","resource":"ui.slot.statusbar.right"},
-        {"id":"focus","kind":"key_binding","resource":"ctrl+g","name":"meter"}
-    ]),"");
-    install(&p,"slow",json!([{"id":"slow-display","kind":"display_rewrite","resource":"assistant","stream":"original-then-replace"}]),"");
-    fs::write(p.home.join("cm-runtime.toml"),"format_version=2\nenabled=['translate-core','consumer','meter','slow']\n").unwrap();
+    install(
+        &p,
+        "consumer",
+        json!([{"id":"call","kind":"service","resource":"consumer/start"}]),
+        "[dependencies]\ntranslate-core='^1'",
+    );
+    install(
+        &p,
+        "translate-core",
+        json!([{"id":"echo","kind":"service","resource":"translate-core/translate"}]),
+        "",
+    );
+    install(
+        &p,
+        "meter",
+        json!([
+            {"id":"meter","kind":"statusbar_right","resource":"ui.slot.statusbar.right"},
+            {"id":"focus","kind":"key_binding","resource":"ctrl+g","name":"meter"}
+        ]),
+        "",
+    );
+    install(
+        &p,
+        "slow",
+        json!([{"id":"slow-display","kind":"display_rewrite","resource":"assistant","stream":"original-then-replace"}]),
+        "",
+    );
+    fs::write(
+        p.home.join("cm-runtime.toml"),
+        "format_version=2\nenabled=['translate-core','consumer','meter','slow']\n",
+    )
+    .unwrap();
     let archives = || {
         let mut hashes = json!({});
         for file in fs::read_dir(p.home.join("mods")).unwrap() {
             let file = file.unwrap();
             if file.path().extension().is_some_and(|ext| ext == "cmod") {
-                hashes[file.file_name().to_str().unwrap()] = json!(format!("{:x}",Sha256::digest(fs::read(file.path()).unwrap())));
+                hashes[file.file_name().to_str().unwrap()] = json!(format!(
+                    "{:x}",
+                    Sha256::digest(fs::read(file.path()).unwrap())
+                ));
             }
         }
         assert_eq!(hashes.as_object().unwrap().len(), 4);
@@ -241,16 +314,24 @@ fn main() {
     };
     let original = archives();
     let [direct, shared] = ["A", "B1"].map(|mode| {
-        assert!(fixture::clean_child(&[mode,p.home.to_str().unwrap()]).success());
+        assert!(fixture::clean_child(&[mode, p.home.to_str().unwrap()]).success());
         assert_eq!(original, archives());
-        serde_json::from_slice::<Value>(&fs::read(format!("target/m118/{mode}.json")).unwrap()).unwrap()
+        serde_json::from_slice::<Value>(&fs::read(format!("target/m118/{mode}.json")).unwrap())
+            .unwrap()
     });
     assert_eq!(direct["replies"], shared["replies"]);
-    assert_eq!(direct["driver"]["exe_sha256"], shared["driver"]["exe_sha256"]);
+    assert_eq!(
+        direct["driver"]["exe_sha256"],
+        shared["driver"]["exe_sha256"]
+    );
     let summary = json!({"source":env::var("GITHUB_SHA").unwrap(),"run":env::var("GITHUB_RUN_ID").unwrap(),
         "attempt":env::var("GITHUB_RUN_ATTEMPT").unwrap(),"target":target,"runner":env::var("RUNNER_ARCH").unwrap(),
         "archives":original,"library":fixture::NATIVE.name,"library_sha256":fixture::NATIVE.sha256,
         "selection":selection,"rejected_alone_or_mixed":["A","B2","C"],"equal":true});
     println!("{summary}");
-    fs::write("target/m118/result.json",serde_json::to_vec_pretty(&summary).unwrap()).unwrap();
+    fs::write(
+        "target/m118/result.json",
+        serde_json::to_vec_pretty(&summary).unwrap(),
+    )
+    .unwrap();
 }

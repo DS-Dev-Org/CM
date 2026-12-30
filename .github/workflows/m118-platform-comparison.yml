@@ -49,7 +49,8 @@ jobs:
           src=crates/cm-runtime/examples/m118_platform.rs
           cp "$src" target/m118/formatted.rs
           rustfmt --edition 2024 --config skip_children=true target/m118/formatted.rs
-          cargo build --locked --release --target "$CM_TARGET" --lib --manifest-path tests/mods/example-tool/Cargo.toml --target-dir target/m118-mod
+          # 从测试库目录启动 Cargo，沿用 tests/mods/.cargo 下的 MSVC 静态 CRT 配置。
+          (cd tests/mods/example-tool && cargo build --locked --release --target "$CM_TARGET" --lib --target-dir ../../../target/m118-mod)
           cargo build --locked --release --target "$CM_TARGET" -p cm-runtime --example m118_platform
           exe=m118_platform
           lib=libexample_tool.dylib
