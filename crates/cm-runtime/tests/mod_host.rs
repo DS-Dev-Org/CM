@@ -162,6 +162,11 @@ fn receive(child: &mut Process, expected: [u8; 16]) {
     if let Err(error) = &response {
         let status = child.terminate();
         eprintln!("worker {} receive {error:?} {status:?}", child.0.id());
+        if let Some(stderr) = child.0.stderr.take() {
+            let mut log = Vec::new();
+            stderr.take(4096).read_to_end(&mut log).unwrap();
+            eprint!("{}", String::from_utf8_lossy(&log));
+        }
     }
     reader.join().unwrap();
     let (reply, pipe) = response.expect("missing worker response");

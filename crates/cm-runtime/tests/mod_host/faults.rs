@@ -139,15 +139,27 @@ fn loss(id: &str) {
         .join("effects");
     let located = id == "fault-test";
     if located {
-        use sha2::{Digest, Sha256};
-        // 旧版会按回调名写停用记录。它不能阻止启动，也不能遮蔽之后的真实故障。
-        connect(&home, false).close(0);
-        let name = format!("disabled-{:x}.json", Sha256::digest(b"broken"));
-        let legacy = json!({
-            "address":0, "callback":"legacy", "code":1, "code_range":[0,0],
-            "generation":"1".repeat(64), "in_module":false, "instruction":7, "owner":"broken"
-        });
-        fs::write(home.join("crash").join(name), legacy.to_string()).unwrap();
+        // 从真正的私有记录构造旧数据，保留原文件的身份与访问控制。
+        let mut seed = connect(&home, false);
+        let fault = seed.begin("event", "broken", "fault-test", b"");
+        seed.write(&fault, b"");
+        let (exit, hung, failed) = seed.reap(TIMEOUT);
+        assert!(!hung && !exit.success() && !effects.exists());
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].request, fault);
+        drop(seed);
+        let mut first = connect(&home, false);
+        first.request("event", "broken", "echo", b"", "failed");
+        assert_eq!(first.echo(b"read-count"), b"21/0");
+        assert!(first.diagnostics().contains("cm mod enable broken"));
+        let files = markers(&home);
+        assert_eq!(files.len(), 1);
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(legacy["in_module"], true);
+        legacy["callback"] = json!("legacy");
+        legacy["in_module"] = json!(false);
+        legacy["code_range"] = json!([0, 0]);
+        fs::write(&files[0], legacy.to_string()).unwrap();
     }
     let mut peer = connect(&home, false);
     let pid = peer.child.0.id();
