@@ -1,4 +1,5 @@
 //! 真实的 ABI v1 测试 mod。
+mod ready;
 mod security;
 mod translation;
 use codex_modloader::abi::*;
@@ -54,6 +55,10 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
         host.complete.unwrap()(host.context, handle, status, view(data))
     };
     let ok = |data: &[u8]| finish(request.handle, Status::Ok as u32, data);
+    if request.event == Event::Load as u32 && state.mode.starts_with(b"[") {
+        std::fs::File::create_new("ready-test/loaded").unwrap();
+        return ok(b"");
+    }
     if let Some(directory) = &state.directory {
         if request.event == Event::Load as u32 {
             let count = match std::fs::read_to_string(directory.join("count")) {
@@ -296,7 +301,8 @@ unsafe fn register(host: *const HostApi, init: *const Init, output: *mut *const 
     if mode == b"panic-entry" {
         panic!("test entry panic")
     }
-    if mode == b"init-fail" {
+    let startup = ready::enter(mode);
+    if mode == b"init-fail" || startup.as_deref() == Some("entry-error") {
         return Status::Failed as u32;
     }
     if mode == b"null-table" {
@@ -353,9 +359,9 @@ unsafe fn register(host: *const HostApi, init: *const Init, output: *mut *const 
         } else {
             Some(dispatch)
         },
-        on_load: if mode == b"load-error" {
+        on_load: if mode == b"load-error" || startup.as_deref() == Some("load-error") {
             Some(load_error)
-        } else if mode.starts_with(b"state-") {
+        } else if mode.starts_with(b"state-") || startup.is_some() {
             Some(dispatch)
         } else {
             None
@@ -369,6 +375,7 @@ unsafe fn register(host: *const HostApi, init: *const Init, output: *mut *const 
     let many;
     let declaration;
     let registration = match mode {
+        _ if startup.as_deref() == Some("mismatch") => b"[]".as_slice(),
         [b'[', ..] => mode,
         b"panic-wrap"=>br#"[{"id":"panic-wrap","kind":"tool_around","resource":"view_image","capability":"tool.edit"}]"#,
         b"missing" => b"[]".as_slice(),

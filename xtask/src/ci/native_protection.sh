@@ -41,7 +41,8 @@ if test "$RUNNER_OS" = macOS; then
   grep -F 'fat_headers_must_match_the_actual_native_slice ... ok' "$out/macho.log"
 fi
 cargo test "${args[@]}" --test mod_host -- --test-threads 2 | tee "$out/parent.log"
-grep -F '10 passed; 0 failed; 0 ignored' "$out/parent.log"
+grep -F 'worker_waits_for_successful_dependencies ... ok' "$out/parent.log"
+grep -F '11 passed; 0 failed; 0 ignored' "$out/parent.log"
 grep -F 'worker_rejects_loader_overrides_and_ignores_path ... ok' "$out/parent.log"
 cp "target/$CM_TARGET/debug/$worker" "$out/"
 if test "$RUNNER_OS" = macOS; then

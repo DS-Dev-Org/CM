@@ -5,6 +5,8 @@
 
 //! 实例、Thread、Turn 和 Request 共用一套调度与取消机制。
 mod native;
+#[cfg(feature = "mod-host-prototype")]
+mod ready;
 mod reload;
 pub use reload::Conversation;
 mod worker;
@@ -25,10 +27,18 @@ use tokio::sync::oneshot;
 use crate::{LoadError, config, fs::Directory, loader, mod_lock, plan, profile, state};
 use worker::Instance;
 
+const BLOCKING_THREADS: usize = 4;
+
+enum Startup {
+    Direct,
+    #[cfg(feature = "mod-host-prototype")]
+    Worker(Vec<(String, String)>),
+}
+
 static WORKERS: LazyLock<Runtime> = LazyLock::new(|| {
     Builder::new_multi_thread()
         .worker_threads(2)
-        .max_blocking_threads(4)
+        .max_blocking_threads(BLOCKING_THREADS)
         .thread_name("cm-worker")
         .enable_time()
         .build()
@@ -284,7 +294,7 @@ impl Hub {
             })
             .await
             .map_err(worker_error)??;
-        Self::activate(home, options, prepared).await
+        Self::activate(home, options, prepared, Startup::Direct).await
     }
 
     /// 只加载与父进程计划完全一致的快照。后续重验和原生入口共用正常路径。
@@ -311,7 +321,8 @@ impl Hub {
         }
         validate_load(&prepared)?;
         let snapshot = prepared.plan().clone();
-        let hub = Self::activate(home, &config::Options::default(), prepared).await?;
+        let startup = Startup::Worker(snapshot.dependency_edges.clone());
+        let hub = Self::activate(home, &config::Options::default(), prepared, startup).await?;
         Ok((hub, snapshot))
     }
 
@@ -319,8 +330,9 @@ impl Hub {
         home: &Path,
         options: &config::Options,
         prepared: plan::PreparedPlan,
+        startup: Startup,
     ) -> Result<Self, LoadError> {
-        let live = Live::build(prepared, BTreeMap::new(), Arc::default()).await?;
+        let live = Live::build(prepared, BTreeMap::new(), Arc::default(), startup).await?;
         Ok(Self {
             lifecycle: Arc::new(reload::Lifecycle::new(home, options, live)),
         })
@@ -380,6 +392,7 @@ impl Live {
         prepared: plan::PreparedPlan,
         mut instances: Instances,
         session: Arc<crate::crash::Session>,
+        startup: Startup,
     ) -> Result<Self, LoadError> {
         let guard = session.clone();
         let existing: std::collections::BTreeSet<_> = instances.keys().cloned().collect();
@@ -414,17 +427,10 @@ impl Live {
         let revision = reload::Revision::of(&prepared);
         let choices = plan::Choices::new(&prepared)?.map(Arc::new);
         let extensions = Arc::new(prepared.plan().extensions.clone());
-        for id in prepared.plan().initialization_order.clone() {
-            if instances.contains_key(&id) || session.disabled(&id) {
-                continue;
-            }
+        let order = prepared.plan().initialization_order.clone();
+        let mut initialize = |id: String, instances: &Instances| {
             let candidate = prepared.selected.remove(&id).expect("selected mod");
-            let Some(binary) = &candidate.manifest.binary else {
-                continue;
-            };
-            let path = binary.path.clone();
-            tracing::debug!(owner = %id, "Initializing native mod");
-            let package = candidate.path.clone();
+            let path = candidate.manifest.binary.as_ref()?.path.clone();
             let state_dir = match (
                 &state,
                 prepared
@@ -433,13 +439,13 @@ impl Live {
                     .and_then(|snapshot| snapshot.generation.state.as_ref()),
             ) {
                 (Some(lease), Some(view)) if prepared.state_contracts().contains_key(&id) => {
-                    lease.state_dir(view, &id)?
+                    lease.state_dir(view, &id)
                 }
-                _ => None,
+                _ => Ok(None),
             };
             let config = prepared.config_bytes.remove(&id).unwrap_or_default();
             let home = prepared.home.clone();
-            let lease = state_dir.as_ref().and(state.clone());
+            let lease = state.clone();
             let services = extensions
                 .bindings
                 .iter()
@@ -469,41 +475,68 @@ impl Live {
                 generation: generation.clone(),
                 range: (0, 0),
             };
-            let instance = WORKERS
-                .spawn_blocking(move || {
-                    native::initialize(
-                        context,
-                        &home,
-                        candidate,
-                        &config,
-                        state_dir.as_deref(),
-                        lease,
-                        services,
-                    )
-                })
-                .await
-                .map_err(worker_error)?
-                .map_err(|mut err| {
-                    err.resource = Some(path);
-                    err.already_native_executed |= !instances.is_empty();
-                    err.at(&prepared.home, &package)
-                });
-            if session.disabled(&id) {
-                continue;
-            }
-            let instance = instance?;
-            if instance.has_load() {
-                let result = instance.lifecycle(Event::Load).await;
+            let session = session.clone();
+            let started = !instances.is_empty();
+            Some(async move {
+                tracing::debug!(owner = %id, "Initializing native mod");
+                let package = candidate.path.clone();
+                let root = home.clone();
+                let state_dir = state_dir?;
+                let lease = state_dir.as_ref().and(lease);
+                let instance = WORKERS
+                    .spawn_blocking(move || {
+                        native::initialize(
+                            context,
+                            &home,
+                            candidate,
+                            &config,
+                            state_dir.as_deref(),
+                            lease,
+                            services,
+                        )
+                    })
+                    .await
+                    .map_err(worker_error)?
+                    .map_err(|mut err| {
+                        err.resource = Some(path);
+                        err.already_native_executed |= started;
+                        err.at(&root, &package)
+                    });
                 if session.disabled(&id) {
-                    continue;
+                    return Ok(None);
                 }
-                result.map_err(|error| {
-                    LoadError::new("on_load", true, &format!("on_load: {error:?}"))
-                        .owner(&id, None)
-                        .at(&prepared.home, &package)
-                })?;
+                let instance = instance?;
+                if instance.has_load() {
+                    let result = instance.lifecycle(Event::Load).await;
+                    if session.disabled(&id) {
+                        return Ok(None);
+                    }
+                    result.map_err(|error| {
+                        LoadError::new("on_load", true, &format!("on_load: {error:?}"))
+                            .owner(&id, None)
+                            .at(&root, &package)
+                    })?;
+                }
+                Ok::<_, LoadError>(Some(instance))
+            })
+        };
+        match startup {
+            Startup::Direct => {
+                for id in order {
+                    if instances.contains_key(&id) || session.disabled(&id) {
+                        continue;
+                    }
+                    if let Some(work) = initialize(id.clone(), &instances)
+                        && let Some(instance) = work.await?
+                    {
+                        instances.insert(id, instance);
+                    }
+                }
             }
-            instances.insert(id, instance);
+            #[cfg(feature = "mod-host-prototype")]
+            Startup::Worker(edges) => {
+                ready::activate(order, edges, &session, &mut instances, initialize).await?;
+            }
         }
         prepared.selected.clear();
         Ok(Live {

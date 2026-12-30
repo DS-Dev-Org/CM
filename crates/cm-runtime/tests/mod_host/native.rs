@@ -132,6 +132,74 @@ impl Peer {
 }
 
 #[test]
+fn worker_waits_for_successful_dependencies() {
+    if !inside() {
+        return;
+    }
+    let exe = env::current_exe().unwrap();
+    let root = exe.with_file_name("ready-test");
+    for case in ["success", "entry-error", "mismatch", "load-error", "cycle"] {
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("case"), case).unwrap();
+        let p = extensions::package();
+        let order = ["alpha", "bravo", "charlie", "delta"];
+        for id in order {
+            let extra = match id {
+                "bravo" | "charlie" => "[dependencies]\nalpha='^1'",
+                "alpha" if case == "cycle" => "[dependencies]\nbravo='^1'",
+                _ => "",
+            };
+            extensions::install(
+                &p,
+                id,
+                json!([{"id":"echo","kind":"service","resource":format!("{id}/echo")}]),
+                extra,
+            );
+        }
+        if case == "cycle" {
+            let error = prepare(&p.home).err().expect("cycle accepted");
+            assert_eq!(error.code, "dependency_cycle");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        } else {
+            let mut peer = connect(&p.home, false);
+            assert_eq!(peer.plan.initialization_order, order);
+            assert!(root.join("alpha").exists() && root.join("delta").exists());
+            assert_eq!(root.join("loaded").exists(), case == "success");
+            for id in ["bravo", "charlie"] {
+                assert_eq!(root.join(id).exists(), case == "success");
+            }
+            for id in order {
+                let live = case == "success" || id == "delta";
+                let status = if live { "ok" } else { "failed" };
+                let data = peer.request("event", id, "echo", b"read-count", status);
+                if live {
+                    assert_eq!(data, b"0/0");
+                } else {
+                    assert!(data.is_empty());
+                }
+            }
+            let mut pipe = peer.child.0.stderr.take().unwrap();
+            peer.close(0);
+            let mut log = String::new();
+            pipe.read_to_string(&mut log).unwrap();
+            if case != "success" {
+                let stage = if case == "load-error" {
+                    "on_load"
+                } else {
+                    "registration"
+                };
+                assert!(log.contains(&format!("alpha disabled: {stage}")), "{log}");
+                for id in ["bravo", "charlie"] {
+                    assert!(log.contains(&format!("{id} disabled: dependency alpha")));
+                }
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+    complete();
+}
+
+#[test]
 fn packaged_native_instances() {
     if !inside() {
         return;

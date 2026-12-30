@@ -72,6 +72,15 @@ impl Session {
     pub fn disabled(&self, id: &str) -> bool {
         self.disabled.read().unwrap().contains_key(id)
     }
+    #[cfg(feature = "mod-host-prototype")]
+    pub(crate) fn block_startup(&self, id: &str, cause: &str) {
+        let mut disabled = self.disabled.write().unwrap();
+        disabled.entry(id.to_owned()).or_insert_with(|| {
+            let message = format!("{id} disabled: {cause}");
+            eprintln!("CM: {message}");
+            message
+        });
+    }
     pub fn status(&self) -> Vec<String> {
         self.disabled.read().unwrap().values().cloned().collect()
     }

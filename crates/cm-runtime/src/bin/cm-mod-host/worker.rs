@@ -224,6 +224,10 @@ pub async fn run(mut open: Open, input: &mut impl Read, output: &mut impl Write)
         }
         let bytes = wire::body(input, h.size)?;
         expected = expected.checked_add(1).ok_or("exhausted handles")?;
+        if !hub.extensions().active(&h.owner, &h.contribution) {
+            send(output, &h, "failed", &[])?;
+            continue;
+        }
         match h.op.as_str() {
             "key" => {
                 if bytes != b"ctrl+g" || !hub.ui().route("ctrl+g", true) {
