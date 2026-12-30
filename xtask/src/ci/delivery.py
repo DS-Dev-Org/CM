@@ -5,12 +5,26 @@ import gzip
 import hashlib
 import json
 import re
+import subprocess
 import tarfile
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
 DOCUMENTS = ("LICENSE-APACHE", "LICENSE-MIT", "LICENSE-MPL", "NOTICE")
+
+
+def linux_target(platform):
+    return {"linux-x64": "x86_64", "linux-arm64": "aarch64"}[platform] + "-unknown-linux-musl"
+
+
+def check_linux_program(path, platform):
+    # 验收入口内联这份源码。禁止导入待验提交中的检查程序。
+    machine = {"linux-x64": "Advanced Micro Devices X86-64", "linux-arm64": "AArch64"}[platform]
+    raw = subprocess.check_output(["readelf", "-Whld", path], text=True)
+    if not re.search(rf"Machine:\s+{machine}\s*$", raw, re.M) or re.search(
+            r"\bINTERP\b|\((?:NEEDED|RPATH|RUNPATH)\)|ld-linux|libc\.so\.6", raw):
+        raise ValueError("Linux 交付要求同架构静态程序")
 
 
 def experiment(checkout, platform, host, recipe):
@@ -68,11 +82,15 @@ def check(plan, fixed, contract):
         and plan["carry"] is None
         and plan["cache"]["write"] is False
     )
+    ensure(plan["cache"].get("generation") == "g2")
+    if plan["platform"].startswith("linux-"):
+        ensure(plan["environment"]["target"] == linux_target(plan["platform"]))
     base = dict(plan)
     if plan["pipeline"] == "mbx":
         meta = base.pop("experiment")
         ensure(plan["worker"]["repository"].endswith("-mbx") and plan["sccache_version"] is None
-               and isinstance(plan["mbx"], dict) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", plan["mbx"]["version"])
+               and isinstance(plan["mbx"], dict) and plan["mbx"]["generation"] == plan["cache"]["generation"]
+               and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", plan["mbx"]["version"])
                and set(meta) == {"purpose","platform","version","recipe","host","documents","embedded"}
                and meta["purpose"] == "verification-only" and meta["platform"] == plan["platform"]
                and meta["host"] == plan["origins"][0]["programs"]["host"]["sha256"]
@@ -182,6 +200,8 @@ def package(plan, checkout, verified, output, run, attempt):
         if hashlib.file_digest(handle, "sha256").hexdigest() != metadata["sha256"]:
             raise ValueError("Host 摘要不同")
     target = plan["platform"]
+    if target.startswith("linux-"):
+        check_linux_program(host, target)
     trial = plan["pipeline"] == "mbx"
     if trial and experiment(checkout, target, metadata["sha256"], plan["experiment"]["recipe"]) != plan["experiment"]:
         raise ValueError("实验包输入与计划不符")

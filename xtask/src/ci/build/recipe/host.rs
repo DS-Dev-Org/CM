@@ -26,7 +26,10 @@ pub(in crate::ci::build) fn host(
         build.env("CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO", "packed");
     } else if target.ends_with("-linux-musl") {
         let arch = target.split_once('-').unwrap().0;
-        let linker = format!("CARGO_TARGET_{}_LINKER", target.to_ascii_uppercase().replace('-', "_"));
+        let linker = format!(
+            "CARGO_TARGET_{}_LINKER",
+            target.to_ascii_uppercase().replace('-', "_")
+        );
         build.env(linker, format!("/usr/bin/{arch}-linux-musl-gcc"));
         if arch == "x86_64" {
             build.env("RUSTFLAGS", "-Cllvm-args=--addrsig -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs");

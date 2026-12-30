@@ -212,6 +212,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "cm-runtime",
+ "tokio",
 ]
 
 [[package]]

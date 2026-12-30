@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from hashlib import sha256
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import tarfile
@@ -20,10 +21,19 @@ from review import digest, required_suites
 
 
 class Delivery(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as folder:
+            sample = Path(folder) / "cm"
+            subprocess.run(["cc", "-x", "c", "-nostdlib", "-static", "-", "-o", sample],
+                           input=b"void _start(void){}", check=True)
+            cls.contents = sample.read_bytes()
+
     def setUp(self):
         self.now = datetime(2026, 12, 16, tzinfo=timezone.utc)
-        self.contents = b"non executable input"
         plan = batch(2)["plans"][0]
+        plan["cache"]["generation"] = "g2"
+        plan["environment"]["target"] = delivery.linux_target(plan["platform"])
         plan.update(purpose="push", suites=["cli", "extensions", "model-io"])
         plan["source"].update(
             pr=None, sha=plan["dispatch"]["sha"], head_sha=None, base_ref=None, base_sha=None
@@ -84,7 +94,7 @@ class Delivery(unittest.TestCase):
         base = entry["plan"]
         base.update(pipeline="mbx", sccache_version=None,
                     mbx=dict(version=Path(__file__).with_name("mbx-version.txt").read_text().strip(),
-                             generation="g1", toolchain=base["toolchain"]))
+                             generation="g2", toolchain=base["toolchain"]))
         repo = base["worker"]["repository"] + "-mbx"
         base["worker"]["repository"] = repo
         for row in [entry["programs"]["host"], *entry["choice"]["hits"].values()]:
@@ -174,6 +184,8 @@ class Delivery(unittest.TestCase):
                     entry = deepcopy(self.entry)
                     plan = entry["plan"]
                     plan["platform"] = platform
+                    if system == "linux":
+                        plan["environment"]["target"] = delivery.linux_target(platform)
                     repo = plan["worker"]["repository"] = f"{catalog.CM}-build-{platform}"
                     expected = {"rust"} | required_suites(plan)
                     self.assertEqual(delivery.required(platform), expected)
@@ -192,6 +204,17 @@ class Delivery(unittest.TestCase):
                         partial["request"] = delivery.identity(partial)
                         with self.assertRaisesRegex(ValueError, "正式包"):
                             delivery.check(partial, fixed, contract)
+
+    def test_old_release_and_renamed_gnu_are_rejected(self):
+        for entry in (deepcopy(self.entry), self.experimental()):
+            for key, field, value in (("cache", "generation", "g1"),
+                                      ("environment", "target", "x86_64-unknown-linux-gnu")):
+                changed = deepcopy(entry)
+                changed["plan"][key][field] = value
+                with self.assertRaises(ValueError):
+                    push.packet(changed, self.now, None)
+        with self.assertRaisesRegex(ValueError, "静态程序"):
+            delivery.check_linux_program(Path("/bin/true"), "linux-x64")
 
     def test_package_uses_only_bound_host_and_current_licenses(self):
         plan = self.make()

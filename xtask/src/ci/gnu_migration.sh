@@ -35,15 +35,30 @@ END
 )
 cp -R xtask/src/ci/fixtures/package-cases/ink "$work/"
 (cd "$work/ink" && cargo cm pack)
-cargo build --locked -p cm-cli --example package-case --features gnu-migration \
-  --target "$CM_HOST" --target "$CM_TARGET"
-gnu="$CARGO_TARGET_DIR/$CM_HOST/debug/examples/package-case"
+args=()
+if [[ "${1:-}" == --rollback ]]; then
+  prior=2e52a6c7ebc95b2bb1191831d6b21deb8b658c00
+  git merge-base --is-ancestor "$prior" HEAD
+  echo "$prior" > "$out/prior-source"
+  mkdir "$work/previous"
+  git archive "$prior" | tar -x -C "$work/previous"
+  (cd "$work/previous" && CARGO_TARGET_DIR="$work/prior-build" cargo build --locked \
+    -p cm-cli --example package-case --features gnu-migration --target "$CM_HOST")
+  gnu="$work/prior-build/$CM_HOST/debug/examples/package-case"
+  cargo build --locked -p cm-cli --example package-case --features gnu-migration,shared-host --target "$CM_TARGET"
+  args+=("$root/target/musl/bin")
+else
+  cargo build --locked -p cm-cli --example package-case --features gnu-migration \
+    --target "$CM_HOST" --target "$CM_TARGET"
+  gnu="$CARGO_TARGET_DIR/$CM_HOST/debug/examples/package-case"
+fi
 musl="$CARGO_TARGET_DIR/$CM_TARGET/debug/examples/package-case"
 readelf -Whld "$gnu" > "$out/gnu-elf"
 readelf -Whld "$musl" > "$out/musl-elf"
 grep -F INTERP "$out/gnu-elf"
 if grep -E 'INTERP|NEEDED' "$out/musl-elf"; then exit 1; fi
-python3 xtask/src/ci/gnu_migration.py "$work" "$gnu" "$musl"
+python3 -B xtask/src/ci/gnu_migration.py "$work" "$gnu" "$musl" "${args[@]}"
+if (( ${#args[@]} )); then exit 0; fi
 for name in translate tool-concurrency turn-budget; do
   (
     cd "$root/examples/mods/$name"

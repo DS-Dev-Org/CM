@@ -51,11 +51,20 @@ fn settings(cmd: &Command, source: &Value, platform: &Platform) -> Result<Value>
     }
     if platform.reference.ends_with("-linux-musl") {
         let env = cmd.get_envs().collect::<BTreeMap<_, _>>();
-        let flags = env.get(std::ffi::OsStr::new("RUSTFLAGS")).and_then(|v| (*v)?.to_str())
-            .unwrap_or_default().split_whitespace().collect::<Vec<_>>();
+        let flags = env
+            .get(std::ffi::OsStr::new("RUSTFLAGS"))
+            .and_then(|v| (*v)?.to_str())
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>();
         let arch = platform.reference.split_once('-').unwrap().0;
-        let key = format!("CARGO_TARGET_{}_LINKER", platform.reference.to_ascii_uppercase().replace('-', "_"));
-        let linker = env.get(std::ffi::OsStr::new(&key)).and_then(|v| (*v)?.to_str());
+        let key = format!(
+            "CARGO_TARGET_{}_LINKER",
+            platform.reference.to_ascii_uppercase().replace('-', "_")
+        );
+        let linker = env
+            .get(std::ffi::OsStr::new(&key))
+            .and_then(|v| (*v)?.to_str());
         if reference["platform"]["rustflags"] != json!(flags)
             || linker != Some(format!("/usr/bin/{arch}-linux-musl-gcc").as_str())
         {
@@ -117,8 +126,14 @@ pub(super) fn plan(
         link[*key] = json!(value);
     }
     if platform.reference.ends_with("-linux-musl") {
-        let driver = command["native"]["linker"].as_str().ok_or("缺少 musl 驱动")?;
-        let ld = if platform.name == "linux-x64" { "/usr/bin/ld.lld" } else { "/usr/bin/ld" };
+        let driver = command["native"]["linker"]
+            .as_str()
+            .ok_or("缺少 musl 驱动")?;
+        let ld = if platform.name == "linux-x64" {
+            "/usr/bin/ld.lld"
+        } else {
+            "/usr/bin/ld"
+        };
         link["musl-gcc"] = hash_file(Path::new(driver))?.into();
         link["ld"] = hash_file(Path::new(ld))?.into();
     }
@@ -276,7 +291,11 @@ mod tests {
             let mut native = json!({});
             if p.name.starts_with("linux-") {
                 native["rustflags"] = if p.name == "linux-x64" {
-                    json!(["-Cllvm-args=--addrsig","-Clink-arg=-fuse-ld=lld","-Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs"])
+                    json!([
+                        "-Cllvm-args=--addrsig",
+                        "-Clink-arg=-fuse-ld=lld",
+                        "-Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs"
+                    ])
                 } else {
                     json!([])
                 };

@@ -17,6 +17,30 @@ struct Cli {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = PathBuf::from(std::env::var_os("CM_FIXTURE_HOME").ok_or("missing fixture home")?);
     cm_cli::bind_host("0.175.0", &home)?;
+    #[cfg(feature = "shared-host")]
+    if std::env::var_os("CM_FIXTURE_TRANSLATE").is_some() {
+        use cm_cli::runtime::{ext::content::MessageId, runtime::Hub};
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()?
+            .block_on(async {
+                let hub = Hub::start_shared(&home, &config::Options::default()).await?;
+                let pid = hub.worker_pid().ok_or("missing worker")?;
+                let thread = hub.thread();
+                let turn = thread.turn();
+                let value = turn
+                    .rewrite_content(&MessageId::default(), "user", "你好世界", None)
+                    .await?;
+                assert_eq!(value.text, "Hello world");
+                assert_eq!(hub.worker_pid(), Some(pid));
+                drop(turn);
+                drop(thread);
+                hub.finish().await;
+                assert!(hub.worker_pid().is_none());
+                println!("SWITCH translated and stopped");
+                Ok(())
+            });
+    }
     let command = Cli::parse().command;
     #[cfg(feature = "gnu-migration")]
     if let Some(source) = std::env::var_os("CM_FIXTURE_GNU_HOME") {

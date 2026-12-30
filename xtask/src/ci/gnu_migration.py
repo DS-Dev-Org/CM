@@ -23,7 +23,7 @@ def snapshot(root):
     return sha(json.dumps(records, sort_keys=True).encode())
 
 
-def check(work, gnu_cli, musl_cli):
+def check(work, gnu_cli, musl_cli, bundle=None):
     out = Path("target/gnu-migration")
     old, new = os.environ["CM_HOST"], os.environ["CM_TARGET"]
     assert old == os.uname().machine + "-unknown-linux-gnu"
@@ -47,7 +47,7 @@ def check(work, gnu_cli, musl_cli):
     caps = sorted(set(manifests[0]["compat"]["required_capabilities"]) | {"ui.theme"})
     assert "state.files.v1" in caps
     gnu = packaged_cli(work / "prior", gnu_cli, capabilities=caps)
-    musl = packaged_cli(work / "next", musl_cli, capabilities=caps)
+    musl = packaged_cli(work / "next", musl_cli, capabilities=caps, bundle=bundle)
     evidence["programs"] = {old: sha(gnu.read_bytes()), new: sha(musl.read_bytes())}
     secret, state, setting = (secrets.token_hex(18) for _ in range(3))
     home = work / "private-profile"
@@ -143,6 +143,11 @@ def check(work, gnu_cli, musl_cli):
     shutil.copyfile(musl, duplicate)
     reject("replaced_host", other, "host_identity", "list")
     assert not destination.exists()
+    if bundle is not None:
+        from whole_rollback import rehearse
+        evidence["rollback"] = rehearse(work, gnu, home, musl, rebuilt, theme, mod, snapshot)
+        assert secret in (home / "secrets/translate.toml").read_text()
+        unchanged("rollback")
     assert mod(gnu, home, "list", "--json") == listing
     assert mod(gnu, home, "config", "translate", "--json")["translate"] == settings
     assert notes.read_text() == state

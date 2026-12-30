@@ -108,15 +108,23 @@ def build():
     save(OUT / "reject.json", rejected)
     print("catalogs", SUPPORT, "rejections", [case["case"] for case in rejected])
 
-def packaged_cli(root, program, *, capabilities=("runtime.tool.v1", "ui.theme")):
-    # 沿用 cm-runtime/tests/fixture/managed.rs 的临时清单。只执行管理命令样本。
+def packaged_cli(root, program, *, capabilities=("runtime.tool.v1", "ui.theme"), bundle=None):
+    # 沿用 cm-runtime/tests/fixture/managed.rs 的临时清单。
     suffix = program.suffix
     exe = root / "bin" / ("cm" + suffix)
     exe.parent.mkdir(parents=True)
     shutil.copy2(program, exe)
+    release = "package-cases"
+    executables = {exe}
+    if bundle is not None:
+        release = os.environ["CM_SOURCE"]
+        for name in ("cm-mod-host", f"ld-musl-{os.uname().machine}.so.1", "libgcc_s.so.1"):
+            member = exe.parent / name
+            shutil.copy2(bundle / name, member)
+            executables.add(member)
     save(root / "cm-host.json", {
-        "host_build_id": "package-cases", "host_api_version": "0.1.0", "codex_version": "0.175.0",
-        "host_release_id": "package-cases", "capabilities": capabilities, "abis": [],
+        "host_build_id": release, "host_api_version": "0.1.0", "codex_version": "0.175.0",
+        "host_release_id": release, "capabilities": capabilities, "abis": [],
     })
     files = ["bin/codex-code-mode-host" + suffix, "codex-path/rg" + suffix,
              "dependency-inventory.json", "licenses/test"]
@@ -126,7 +134,7 @@ def packaged_cli(root, program, *, capabilities=("runtime.tool.v1", "ui.theme"))
         path = root / name
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(b"fixture")
-    members = [{"path": f.relative_to(root).as_posix(), "mode": "100755" if f == exe else "100644",
+    members = [{"path": f.relative_to(root).as_posix(), "mode": "100755" if f in executables else "100644",
                 "sha256": sha(f.read_bytes())} for f in root.rglob("*") if f.is_file()]
     save(root / "cm-runtime-files.json", {"schema_version": 1, "files": members, "system_files": []})
     return exe

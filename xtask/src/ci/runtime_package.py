@@ -11,7 +11,7 @@ import time
 import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from delivery import DOCUMENTS, archive
+from delivery import DOCUMENTS, archive, check_linux_program, linux_target
 from symbols import bwrap, record, require
 
 
@@ -22,6 +22,9 @@ def runtime(binary, platform, pair, output, source, version):
     require(re.fullmatch(r"[0-9a-f]{40}", source) and pair["identity"], "构建来源缺失")
     files = [binary, *map(Path, DOCUMENTS)]
     if platform.startswith("linux-"):
+        require(pair["target"] == linux_target(platform), "Linux 发行目标不符")
+        check_linux_program(binary, platform)
+        check_linux_program(binary.with_name("bwrap"), platform)
         files.append(binary.with_name("bwrap"))
         require(bwrap(binary, pair["bwrap"]["sha256"]) == pair["bwrap"], "沙箱版本不符")
     output.mkdir(exist_ok=True, parents=True)
