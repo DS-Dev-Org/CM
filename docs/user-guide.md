@@ -113,4 +113,12 @@ banner = "off"
 
 可用 `cm mod list --json` 查看包清单。只安装可信的原生代码。硬崩溃会终止当前进程，未保存的内存状态可能丢失。
 
+### 独立工作进程的诊断
+
+以下行为适用于 `cm-mod-host` 验证版。正式版仍按上面的步骤排查。
+
+- 出现 `disabled: panic in` 时，只有对应的 mod 在本次会话停用。其他 mod 仍可使用。
+- 出现 `Worker … exited` 或 `Worker … timed out` 时，`Affected mods` 列出同一进程内受影响的实例，`Failed calls` 是未完成的请求数。父会话保留，工作进程内尚未保存的更改可能丢失。重试前先核对文件和工具的执行结果，CM 不会自动重发这些请求。
+- 下次启动若显示 `disabled after crash`，请先更换故障版本，再按提示执行 `cm mod enable <id>` 并重启。若提示 `Unattributed worker crash`，或只有超时和退出记录，CM 不会据此停用任何 mod。可用 `cm --safe-mode` 排查，受影响列表中的其他 mod 也可能只是同时中断。
+
 [架构](architecture.md) · [重构前的用户指南](https://github.com/DSLZL/CM/blob/pre-refactor/docs/mod-user-guide.md)

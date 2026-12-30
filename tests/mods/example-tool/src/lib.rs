@@ -187,6 +187,23 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
         unsafe { host.push_frame.unwrap()(host.context, &frame) };
         return ok(b"null");
     }
+    if bytes == b"worker-fault" && matches!(id, b"fault-test" | b"abort-test" | b"hang-test") {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open("faults-test/effects")
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+        match id {
+            b"abort-test" => std::process::abort(),
+            b"hang-test" => loop {
+                std::thread::park();
+            },
+            _ => {}
+        }
+    }
     if id == b"fault-test" || (state.mode == b"fault-test" && bytes == b"trigger-test-fault") {
         // 仅供崩溃测试的进程使用，访问未映射的页，由操作系统产生真正的同步故障。
         unsafe {

@@ -123,6 +123,11 @@ pub fn worker_process_image() -> std::io::Result<PathBuf> {
 #[cfg(feature = "mod-host-prototype")]
 static WORKER_PARENT: std::sync::OnceLock<ManagedHost> = std::sync::OnceLock::new();
 
+#[cfg(feature = "mod-host-prototype")]
+pub(crate) fn in_worker() -> bool {
+    WORKER_PARENT.get().is_some()
+}
+
 /// 工作程序自身仍按清单核验，原生包的兼容信息使用同包 cm 的身份。
 #[cfg(feature = "mod-host-prototype")]
 pub fn bind_worker(expected_inventory: &[u8; 32]) -> Result<(), LoadError> {

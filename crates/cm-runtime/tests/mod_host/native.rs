@@ -6,6 +6,8 @@
 //! 包内测试父进程只读计划、路由有界消息并检查回执，不能加载原生 mod。
 #[path = "events.rs"]
 mod events;
+#[path = "faults.rs"]
+mod faults;
 #[path = "handoff.rs"]
 mod handoff;
 
@@ -39,6 +41,7 @@ struct Peer {
     timers: u32,
     listeners: Listeners,
     frames: [usize; 2],
+    pending: std::collections::BTreeMap<u64, Header>,
 }
 
 fn connect(home: &Path, wrong: bool) -> Peer {
@@ -66,6 +69,7 @@ fn connect(home: &Path, wrong: bool) -> Peer {
     Peer {
         listeners,
         frames: [0; 2],
+        pending: Default::default(),
         child,
         open,
         plan,
@@ -112,6 +116,14 @@ impl Peer {
         }
     }
 
+    fn write(&mut self, h: &Header, bytes: &[u8]) {
+        let input = self.child.0.stdin.as_mut().unwrap();
+        wire::write(input, h).unwrap();
+        input.write_all(bytes).unwrap();
+        input.flush().unwrap();
+        self.frames[0] += 1;
+    }
+
     fn exchange(
         &mut self,
         h: &Header,
@@ -119,12 +131,9 @@ impl Peer {
         want: &str,
         mut callback: impl FnMut(&Reply, &[u8]) -> (&'static str, Vec<u8>),
     ) -> Vec<u8> {
+        self.write(h, bytes);
         let input = self.child.0.stdin.as_mut().unwrap();
         let output = self.child.0.stdout.as_mut().unwrap();
-        wire::write(input, h).unwrap();
-        input.write_all(bytes).unwrap();
-        input.flush().unwrap();
-        self.frames[0] += 1;
         loop {
             let mut reply: Reply = wire::read(output)
                 .unwrap()
@@ -169,11 +178,32 @@ impl Peer {
         data
     }
 
-    fn request(&mut self, op: &str, owner: &str, id: &str, data: &[u8], status: &str) -> Vec<u8> {
+    fn begin(&mut self, op: &str, owner: &str, id: &str, data: &[u8]) -> Header {
         let mut h = self.header(op, owner, id);
         h.size = data.len() as u64;
         self.handle += 1;
-        self.send(&h, data, status)
+        assert!(self.pending.insert(h.handle, h.clone()).is_none());
+        h
+    }
+
+    fn resolve(&mut self, h: &Header) -> bool {
+        if self.pending.get(&h.handle) != Some(h) {
+            return false;
+        }
+        self.pending.remove(&h.handle);
+        true
+    }
+
+    fn request(&mut self, op: &str, owner: &str, id: &str, data: &[u8], status: &str) -> Vec<u8> {
+        let h = self.begin(op, owner, id, data);
+        let reply = self.send(&h, data, status);
+        if status != "queued" {
+            assert!(self.resolve(&h));
+        }
+        if matches!(op, "wait" | "cancel" | "poll") && status != "pending" {
+            self.pending.remove(&u64::from_le_bytes(data.try_into().unwrap()));
+        }
+        reply
     }
 
     fn echo(&mut self, data: &[u8]) -> Vec<u8> {

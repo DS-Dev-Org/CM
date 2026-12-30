@@ -10,13 +10,13 @@ use cm_runtime::store::{Change, OpenOptions, Store};
 use serde_json::Value;
 use std::path::PathBuf;
 
-fn value(home: &Path) -> String {
+pub(super) fn value(home: &Path) -> String {
     let info = state::run(home, state::Command::Path("example"), &Options::default()).unwrap();
     let dir = Path::new(info["path"].as_str().unwrap());
     fs::read_to_string(dir.join("count")).unwrap()
 }
 
-fn exclusive(home: &Path) {
+pub(super) fn exclusive(home: &Path) {
     let error = state::write(home, "example", "count", b"123").unwrap_err();
     assert_eq!(error.code, "state_busy");
 }

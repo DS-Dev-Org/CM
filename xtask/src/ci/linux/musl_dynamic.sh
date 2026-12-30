@@ -80,7 +80,11 @@ grep -F 'fifty_mods_one_trip_and_early_stop ... ok' "$out/parent.log"
 grep -F 'listeners_reload_and_host_owns_original ... ok' "$out/parent.log"
 grep -F 'worker_checkpoint_and_failed_handoff ... ok' "$out/parent.log"
 grep -F 'worker_respects_restart_only ... ok' "$out/parent.log"
-grep -F '15 passed; 0 failed; 0 ignored' "$out/parent.log"
+grep -F 'panic_stays_local ... ok' "$out/parent.log"
+grep -F 'located_fault_requires_enable ... ok' "$out/parent.log"
+grep -F 'abort_has_no_owner ... ok' "$out/parent.log"
+grep -F 'hung_worker_is_reaped ... ok' "$out/parent.log"
+grep -F '19 passed; 0 failed; 0 ignored' "$out/parent.log"
 cp LICENSE-APACHE LICENSE-MIT LICENSE-MPL NOTICE "$out/licenses/"
 
 # 许可证随验证记录保存，版本取自包含实际二进制的 Alpine 镜像。

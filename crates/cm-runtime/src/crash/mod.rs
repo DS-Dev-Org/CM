@@ -30,6 +30,10 @@ impl Session {
         self.journal
             .get_or_init(|| {
                 breadcrumb::Journal::open(home, |dir, fault| {
+                    if !fault.can_disable() {
+                        eprintln!("CM: Unattributed worker crash. No mod automatically disabled.");
+                        return Ok(());
+                    }
                     let name = marker(&fault.owner);
                     if !dir
                         .path
@@ -132,6 +136,20 @@ impl Context {
     }
 }
 
+impl breadcrumb::Incident {
+    fn can_disable(&self) -> bool {
+        // 共享进程中回调的所属者未必是故障指令的所属者。旧记录也须复核。
+        #[cfg(feature = "mod-host-prototype")]
+        if crate::package::in_worker() {
+            let (start, end) = self.code_range;
+            return self.in_module
+                && self.instruction != 0
+                && (start..end).contains(&self.instruction);
+        }
+        true
+    }
+}
+
 fn marker(id: &str) -> String {
     format!("disabled-{}.json", crate::loader::hash(id.as_bytes()))
 }
@@ -170,6 +188,7 @@ pub(crate) fn disabled_reason(
 ) -> Result<Option<String>, crate::LoadError> {
     Ok(read(home, id)
         .map_err(|e| crate::LoadError::input("crash_record", id, &e))?
+        .filter(|(incident, _)| incident.can_disable())
         .map(|(incident, _)| {
             format!(
                 "{id} disabled after crash in {}. Run cm mod enable {id} to restore.",

@@ -1,0 +1,119 @@
+name: M1-18 工作进程故障隔离与恢复
+on:
+  push:
+    branches: [validation/m1-18-worker-faults]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  check:
+    if: github.repository == 'DS-Dev-Org/CM'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 准备快检
+        run: |
+          sh xtask/src/ci/jobs.sh
+          mkdir -p target/faults
+          git rev-parse HEAD > target/faults/source
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - name: 格式检查
+        run: cargo fmt --all --check | tee target/faults/format.log
+      - name: 工作进程与父进程
+        if: always()
+        run: |
+          (cd tests/mods/example-tool && cargo build --locked --lib --target-dir ../../../target/faults-mod)
+          export CM_TEST_MODS_TARGET_DIR="$PWD/target/faults-mod"
+          cargo test --locked -p cm-runtime --features mod-host-prototype --test mod_host native::faults:: -- --test-threads 2 --nocapture 2>&1 | tee target/faults/worker.log
+          grep -F 'panic_stays_local ... ok' target/faults/worker.log
+          grep -F 'located_fault_requires_enable ... ok' target/faults/worker.log
+          grep -F 'abort_has_no_owner ... ok' target/faults/worker.log
+          grep -F 'hung_worker_is_reaped ... ok' target/faults/worker.log
+          grep -F '4 passed; 0 failed; 0 ignored' target/faults/worker.log
+      - name: 状态、重载与原入口回归
+        if: always()
+        run: |
+          export CM_TEST_MODS_TARGET_DIR="$PWD/target/faults-mod"
+          cargo test --locked -p cm-runtime --lib --test crash --test runtime --test reload --test state --test store --test upgrade --test ext_tools -- --test-threads 2 2>&1 | tee target/faults/direct.log
+          grep -F 'fault_then_two_restarts ... ok' target/faults/direct.log
+          grep -F 'wrapper_panic_falls_back_for_this_session ... ok' target/faults/direct.log
+          grep -F 'save_before_checkpoint_load_in_fresh_instance ... ok' target/faults/direct.log
+          grep -F 'restart_only_survives_manual_reload ... ok' target/faults/direct.log
+          grep -F 'stdio_lease_and_interruption ... ok' target/faults/direct.log
+          grep -F 'scan_and_upgrade_above_fifty_mods ... ok' target/faults/direct.log
+          grep -F 'plan_size_is_bounded_by_bytes_and_selections_cannot_be_empty ... ok' target/faults/direct.log
+      - name: 依赖方向及原型警告
+        if: always()
+        run: |
+          cargo xtask lint
+          cargo clippy --locked -p cm-runtime --features mod-host-prototype --bin cm-mod-host --test mod_host --test store --bench runtime -- -D warnings
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: faults-check-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: target/faults/
+  protect:
+    needs: check
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-26.04, host: x86_64-unknown-linux-gnu, target: x86_64-unknown-linux-musl}
+          - {runner: ubuntu-26.04-arm, host: aarch64-unknown-linux-gnu, target: aarch64-unknown-linux-musl}
+          - {runner: windows-2025, host: x86_64-pc-windows-msvc, target: x86_64-pc-windows-msvc}
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CM_HOST: ${{ matrix.host }}
+      CM_TARGET: ${{ matrix.target }}
+      CM_SOURCE: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 读取逻辑处理器数量
+        run: sh xtask/src/ci/jobs.sh
+      - name: 准备 MSVC 或 Apple 工具链
+        if: runner.os != 'Linux'
+        run: |
+          rustup set default-host "$CM_HOST"
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --target "$CM_TARGET"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "CARGO_HOME=C:/cmc" >> "$GITHUB_ENV"
+            echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
+          fi
+      - name: 运行 musl 封存、拒绝与工作进程检查
+        if: runner.os == 'Linux'
+        run: |
+          test "$CM_TARGET" = "$(uname -m)-unknown-linux-musl"
+          bash xtask/src/ci/linux/musl_dynamic.sh
+      - name: 运行平台加载、拒绝与工作进程检查
+        if: runner.os != 'Linux'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: bash xtask/src/ci/native_protection.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: faults-${{ matrix.target }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/protection/
+            target/musl/
+            !target/musl/parent

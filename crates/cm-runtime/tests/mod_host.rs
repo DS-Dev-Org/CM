@@ -125,7 +125,9 @@ fn spawn(worker: &Path) -> Process {
         .stdin(Stdio::piped());
     if cfg!(feature = "mod-host-prototype") {
         command.stdout(Stdio::piped());
-        if worker.with_file_name("ready-test").is_dir() {
+        if worker.with_file_name("ready-test").is_dir()
+            || worker.with_file_name("faults-test").is_dir()
+        {
             command.stderr(Stdio::piped());
         }
     } else {
