@@ -28,7 +28,10 @@ fn build(root: &Path) -> Result<Vec<u8>> {
     if author::MOD_TARGET.ends_with("-linux-musl") {
         command.args([
             "--config",
-            &format!("target.{}.rustflags=['-C','target-feature=-crt-static']", author::MOD_TARGET),
+            &format!(
+                "target.{}.rustflags=['-C','target-feature=-crt-static']",
+                author::MOD_TARGET
+            ),
         ]);
     }
     let output = command

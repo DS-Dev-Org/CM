@@ -67,7 +67,11 @@ if test "$RUNNER_OS" = Linux; then
   readelf -WhdV "$control" > "$out/gnu-elf"
   python3 xtask/src/ci/author_targets.py "$out" "$control"
 else
-  python3 xtask/src/ci/author_targets.py "$out"
+  if test "$RUNNER_OS" = Windows; then
+    python xtask/src/ci/author_targets.py "$(cygpath -m "$out")"
+  else
+    python3 xtask/src/ci/author_targets.py "$out"
+  fi
 fi
 cargo test --locked -p cargo-cm --test author --target "$author" -- commands_and_portable_package
 if test "$RUNNER_OS" = Linux; then
@@ -76,6 +80,7 @@ if test "$RUNNER_OS" = Linux; then
     -e CARGO_BUILD_JOBS -e CARGO_TARGET_DIR=/tmp/cm-author-test -e CARGO_PROFILE_DEV_DEBUG \
     -e RUSTFLAGS="-C target-feature=-crt-static" -e CM_TARGET "$CM_TOOL_IMAGE" sh -eu -c '
       . ./xtask/src/ci/jobs.sh
+      cargo fetch --locked --target "$CM_TARGET"
       cargo test --locked -p cargo-cm --target "$CM_TARGET" --test author -- new_test_pack_update_and_rejections
     '
 fi

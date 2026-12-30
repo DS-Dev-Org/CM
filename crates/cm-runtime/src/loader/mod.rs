@@ -151,7 +151,10 @@ pub(crate) fn read_manifest(package: &Path) -> Result<(Manifest, InputPin), crat
     read_manifest_for(package, TARGET)
 }
 
-fn read_manifest_for(package: &Path, target: &str) -> Result<(Manifest, InputPin), crate::LoadError> {
+fn read_manifest_for(
+    package: &Path,
+    target: &str,
+) -> Result<(Manifest, InputPin), crate::LoadError> {
     let (bytes, pin) = read_input(&package.join("mod.toml"), MAX_MANIFEST)
         .map_err(|e| crate::LoadError::input("manifest_parse", "", &e))?;
     let manifest = crate::manifest::parse_for(&bytes, target)?;
@@ -467,10 +470,7 @@ pub fn pack_cmod(source: &Path) -> Result<(String, Vec<u8>), crate::LoadError> {
     pack_for(source, TARGET)
 }
 
-pub(crate) fn pack_for(
-    source: &Path,
-    target: &str,
-) -> Result<(String, Vec<u8>), crate::LoadError> {
+pub(crate) fn pack_for(source: &Path, target: &str) -> Result<(String, Vec<u8>), crate::LoadError> {
     let candidate = stored_candidate_for(source, target)?;
     let manifest = &candidate.manifest;
     let invalid = |message: &str| crate::LoadError::input("package_write", &manifest.id, message);

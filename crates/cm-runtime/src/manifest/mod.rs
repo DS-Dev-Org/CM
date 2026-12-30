@@ -329,7 +329,10 @@ pub(crate) fn parse_for(bytes: &[u8], target: &str) -> Result<Manifest, crate::L
         }
     }
     if target.ends_with("-linux-musl")
-        && value.get("binary").and_then(|b| b.get("glibc_min")).is_some()
+        && value
+            .get("binary")
+            .and_then(|b| b.get("glibc_min"))
+            .is_some()
     {
         return Err(invalid(
             &owner,
@@ -344,7 +347,10 @@ pub(crate) fn parse_for(bytes: &[u8], target: &str) -> Result<Manifest, crate::L
     {
         return Err(invalid(
             &owner,
-            &format!("binary.target: package requires {}, host is {target}", binary.target),
+            &format!(
+                "binary.target: package requires {}, host is {target}",
+                binary.target
+            ),
         ));
     }
     manifest.validate().map_err(|e| invalid(&owner, &e))?;

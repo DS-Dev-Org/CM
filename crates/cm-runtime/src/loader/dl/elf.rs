@@ -156,7 +156,11 @@ fn cpu_notes(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn inspect(data: &[u8], declared: Option<&str>, musl: bool) -> Result<(Vec<String>, Vec<u32>), String> {
+fn inspect(
+    data: &[u8],
+    declared: Option<&str>,
+    musl: bool,
+) -> Result<(Vec<String>, Vec<u32>), String> {
     if musl && declared.is_some_and(|s| !s.is_empty()) {
         return Err("glibc_min is invalid on musl".into());
     }
@@ -179,7 +183,11 @@ fn inspect(data: &[u8], declared: Option<&str>, musl: bool) -> Result<(Vec<Strin
     {
         return Err(format!(
             "expected an ELF64 little-endian shared object for {}",
-            if musl { super::MOD_TARGET } else { super::TARGET }
+            if musl {
+                super::MOD_TARGET
+            } else {
+                super::TARGET
+            }
         ));
     }
     if !(1..=256).contains(&header.e_phnum(LE)) {

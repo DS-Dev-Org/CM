@@ -398,7 +398,11 @@ fn new_test_pack_update_and_rejections() {
     assert_eq!(m["binary"]["target"].as_str(), Some(author::MOD_TARGET));
     assert!(m["binary"].get("glibc_min").is_none());
     cm(&dir, &["check"], true);
-    cm(&dir, &["check", file.file_name().unwrap().to_str().unwrap()], true);
+    cm(
+        &dir,
+        &["check", file.file_name().unwrap().to_str().unwrap()],
+        true,
+    );
     assert!(!sentinel.exists());
     let before = fs::read(&file).unwrap();
     let mut damaged = before.clone();

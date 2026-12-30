@@ -33,7 +33,8 @@ pub fn read_payload(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 pub fn binary(bytes: &[u8]) -> Result<toml::Value, String> {
-    toml::Value::try_from(loader::dl::describe_binary(bytes, MOD_TARGET)?).map_err(|e| e.to_string())
+    toml::Value::try_from(loader::dl::describe_binary(bytes, MOD_TARGET)?)
+        .map_err(|e| e.to_string())
 }
 
 pub fn pack(source: &Path) -> Result<(String, Vec<u8>), crate::LoadError> {
