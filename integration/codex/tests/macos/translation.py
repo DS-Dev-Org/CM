@@ -20,6 +20,7 @@ def packages(repo, work, target):
     for key in ("GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"):
         env.pop(key, None)
     assert Path(shutil.which("cargo-cm", path=env["PATH"])).resolve() == author
+    assert target in ("x86_64-apple-darwin", "aarch64-apple-darwin"), target
     suffix = "macos-x64" if target == "x86_64-apple-darwin" else "macos-arm64"
 
     def cargo(cwd, *args):
