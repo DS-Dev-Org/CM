@@ -120,7 +120,7 @@ impl Package {
     }
 }
 
-pub fn handshake(mut input: impl Read) -> Result<(Package, [u8; 16], bool)> {
+pub fn handshake(mut input: impl Read) -> Result<(Package, [u8; 16], u8)> {
     let package = Package::read(None)?;
     if program()? != package.worker {
         return Err("unexpected worker path".into());
@@ -128,8 +128,8 @@ pub fn handshake(mut input: impl Read) -> Result<(Package, [u8; 16], bool)> {
     let expected = package.greeting();
     let mut header = vec![0; expected.len()];
     input.read_exact(&mut header)?;
-    let native = header[3] == 2 && !cfg!(test);
-    if native {
+    let version = header[3];
+    if !cfg!(test) && (version == 2 || (version == 3 && cfg!(feature = "shared-host"))) {
         header[3] = 1;
     }
     if header != expected {
@@ -140,13 +140,13 @@ pub fn handshake(mut input: impl Read) -> Result<(Package, [u8; 16], bool)> {
     if id == [0; 16] {
         return Err("empty session".into());
     }
-    Ok((package, id, native))
+    Ok((package, id, version))
 }
 
 #[cfg(test)]
 pub fn serve(mut input: impl Read, output: impl Write) -> Result<()> {
-    let (_, id, native) = handshake(&mut input)?;
-    if native {
+    let (_, id, version) = handshake(&mut input)?;
+    if version != 1 {
         return Err("native worker required".into());
     }
     probe(input, output, id)

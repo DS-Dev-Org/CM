@@ -76,7 +76,7 @@ impl RuntimePlan {
 /// Opaque, process-owned inputs. A serialized RuntimePlan cannot construct this.
 pub struct PreparedPlan {
     pub(crate) home: PathBuf,
-    overrides: crate::config::Options,
+    pub(crate) overrides: crate::config::Options,
     pub(crate) settings: crate::settings::Inputs,
     pub(crate) verified: BTreeMap<String, loader::Verified>,
     pub(crate) baseline_lock: Option<String>,

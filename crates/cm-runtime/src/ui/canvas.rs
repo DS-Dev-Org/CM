@@ -8,6 +8,7 @@ use super::{Buffer, Color, Modifier, Rect, Style};
 use arc_swap::ArcSwapOption;
 use cm_abi as abi;
 use ratatui_core::buffer::Cell;
+use std::io::Read;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -110,9 +111,113 @@ impl Frame {
     }
 }
 
+fn word(input: &mut &[u8]) -> Option<u32> {
+    let mut bytes = [0; 4];
+    input.read_exact(&mut bytes).ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+pub fn decode(mut data: &[u8], width: u16) -> Option<Frame> {
+    let mut count = [0; 2];
+    data.read_exact(&mut count).ok()?;
+    if !(1..=4096).contains(&width) || u16::from_le_bytes(count) != width {
+        return None;
+    }
+    let mut cells = Vec::with_capacity(usize::from(width));
+    for _ in 0..width {
+        let flags = word(&mut data)?;
+        let style = abi::CellStyle {
+            foreground: word(&mut data)?,
+            background: word(&mut data)?,
+            attributes: word(&mut data)?,
+        };
+        let len = word(&mut data)? as usize;
+        let colors = (style.foreground, style.background, style.attributes);
+        if len > 64 || (flags == abi::CELL_CONTINUATION && colors != (abi::COLOR_DEFAULT, abi::COLOR_DEFAULT, 0)) {
+            return None;
+        }
+        let (glyph, rest) = data.split_at_checked(len)?;
+        data = rest;
+        cells.push(abi::Cell {
+            glyph: abi::Bytes {
+                data: glyph.as_ptr(),
+                len,
+            },
+            style,
+            flags,
+            hyperlink_id: 0,
+        });
+    }
+    if !data.is_empty() {
+        return None;
+    }
+    let raw = abi::CanvasFrame {
+        columns: width.into(),
+        first_row: 0,
+        row_count: 1,
+        cells: cells.as_ptr(),
+        cell_count: cells.len(),
+        cursor: abi::Cursor {
+            column: 0,
+            row: 0,
+            shape: 0,
+            visible: 0,
+        },
+        hyperlinks: std::ptr::null(),
+        hyperlink_count: 0,
+    };
+    // SAFETY: 格子来自本地 Vec，字形只借用已核对长度的输入切片，copy 返回前均有效。
+    unsafe { Frame::copy(&raw) }
+}
+
+#[cfg(feature = "shared-host")]
+impl Frame {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let color = |c| match c {
+            Color::Rgb(r, g, b) => u32::from_be_bytes([0, r, g, b]),
+            _ => abi::COLOR_DEFAULT,
+        };
+        let mut bytes = (self.cells.len() as u16).to_le_bytes().to_vec();
+        for (i, cell) in self.cells.iter().enumerate() {
+            let (flags, glyph) = if self.wide[i] {
+                (abi::CELL_WIDE, cell.symbol())
+            } else if i != 0 && self.wide[i - 1] {
+                (abi::CELL_CONTINUATION, "")
+            } else {
+                (0, cell.symbol())
+            };
+            let mut style = 0;
+            for (mask, attr) in [
+                (abi::STYLE_BOLD, Modifier::BOLD),
+                (abi::STYLE_ITALIC, Modifier::ITALIC),
+                (abi::STYLE_UNDERLINE, Modifier::UNDERLINED),
+                (abi::STYLE_REVERSE, Modifier::REVERSED),
+            ] {
+                if cell.modifier.contains(attr) {
+                    style |= mask;
+                }
+            }
+            for word in [flags, color(cell.fg), color(cell.bg), style, glyph.len() as u32] {
+                bytes.extend(word.to_le_bytes());
+            }
+            bytes.extend(glyph.as_bytes());
+        }
+        bytes
+    }
+}
+
 pub(crate) enum Input {
     Resize,
     Key(String),
+}
+
+impl Input {
+    pub(crate) fn message(self, columns: u16) -> Vec<u8> {
+        match self {
+            Self::Resize => serde_json::json!({"event":"resize","columns":columns,"rows":1}),
+            Self::Key(key) => serde_json::json!({"event":"key","key":key,"columns":columns,"rows":1}),
+        }.to_string().into_bytes()
+    }
 }
 
 pub struct Region {
@@ -149,6 +254,10 @@ impl Region {
     }
 
     pub fn publish(&self, frame: Frame) {
+        #[cfg(feature = "shared-host")]
+        if crate::runtime::push_row(&self.owner, &frame) {
+            return;
+        }
         let view = self.view.load();
         if let Some(v) = view.as_ref()
             && frame.cells.len() == usize::from(v.width)

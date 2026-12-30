@@ -101,19 +101,11 @@ impl Instance {
                     let Some(columns) = instance.canvas.as_ref().and_then(|r| r.width()) else {
                         continue;
                     };
-                    let body = match event {
-                        crate::ui::Input::Resize => {
-                            serde_json::json!({"event":"resize","columns":columns,"rows":1})
-                        }
-                        crate::ui::Input::Key(key) => {
-                            serde_json::json!({"event":"key","key":key,"columns":columns,"rows":1})
-                        }
-                    };
                     if let Ok(request) = instance.submit(
                         None,
                         Event::Canvas,
                         target.clone(),
-                        body.to_string().into_bytes(),
+                        event.message(columns),
                         Duration::from_secs(30),
                     ) {
                         drop(instance);
@@ -218,7 +210,7 @@ impl Instance {
             terminal: done,
         });
         Ok(Request {
-            instance: Arc::downgrade(self),
+            target: super::Target::Local(Arc::downgrade(self)),
             handle,
             reply: receive,
         })

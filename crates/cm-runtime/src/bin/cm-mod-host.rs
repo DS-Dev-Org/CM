@@ -26,8 +26,8 @@ fn run() -> protocol::Result<()> {
     });
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    let (package, id, native) = protocol::handshake(&mut input)?;
-    if !native {
+    let (package, id, version) = protocol::handshake(&mut input)?;
+    if version == 1 {
         ready.send(())?;
         return protocol::probe(input, output, id);
     }
@@ -37,6 +37,11 @@ fn run() -> protocol::Result<()> {
     }
     cm_runtime::package::bind_worker(&package.inventory)?;
     ready.send(())?;
+    #[cfg(feature = "shared-host")]
+    if version == 3 {
+        drop(output);
+        return cm_runtime::runtime::serve_shared(open.home, open.generation, id, input);
+    }
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?

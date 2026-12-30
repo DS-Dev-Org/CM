@@ -24,6 +24,8 @@ pub(crate) use sys::{
 use std::ffi::OsStr;
 
 use sys::write_file;
+#[cfg(feature = "shared-host")]
+pub(crate) use sys::worker_command;
 pub(crate) use sys::{current_executable, executable_hash, random_bytes, sync_directory};
 
 /// 仅由状态层在两个核验过的快照目录之间调用。目标必须不存在。

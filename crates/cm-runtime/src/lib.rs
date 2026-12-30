@@ -16,6 +16,9 @@ compile_error!(
     "CM native runtime requires x86_64 or AArch64 on GNU or musl Linux, MSVC Windows or macOS"
 );
 
+#[cfg(feature = "shared-host")]
+extern crate self as cm_runtime;
+
 use serde::Serialize;
 
 pub use ext::commands;

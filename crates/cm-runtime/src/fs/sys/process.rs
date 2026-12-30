@@ -17,6 +17,30 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "shared-host")]
+pub(crate) fn worker_command(worker: &Path) -> std::io::Result<std::process::Command> {
+    use std::process::{Command, Stdio};
+    let bin = worker.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    if cfg!(all(target_os = "linux", not(target_env = "musl"))) {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    #[cfg(target_env = "musl")]
+    let mut command = {
+        let mut command = Command::new(bin.join(super::MUSL_LOADER));
+        command.arg("--library-path").arg(bin).arg(worker);
+        command
+    };
+    #[cfg(not(target_env = "musl"))]
+    let mut command = Command::new(worker);
+    command
+        .current_dir(bin)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    Ok(command)
+}
+
 pub(crate) fn random_bytes(bytes: &mut [u8]) -> std::io::Result<()> {
     #[cfg(not(windows))]
     {

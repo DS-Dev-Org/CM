@@ -227,7 +227,7 @@ impl Lifecycle {
                 return Err(profile::failure("turn-boundary plan changed"));
             }
         }
-        let mut next = Live::build(plan, keep, old.session.clone(), Startup::Direct).await?;
+        let mut next = Live::build(plan, keep, old.session.clone(), Startup::Host).await?;
         let ext = Arc::make_mut(&mut next.extensions);
         let restart = preserve_startup(&old.extensions, ext);
         *self.notice.write().unwrap() = if restart.is_empty() {
@@ -319,6 +319,10 @@ impl Hub {
         let _gate = self.lifecycle.gate.write().await;
         let live = self.lifecycle.live.read().unwrap().clone();
         let mut result = Ok(());
+        #[cfg(feature = "shared-host")]
+        if let Some(client) = &live.remote {
+            client.stop().await?;
+        }
         for id in live.revision.order.iter().rev() {
             if let Some(instance) = live.instances.get(id)
                 && let Err(e) = instance.retire().await

@@ -5,10 +5,24 @@
 
 //! 实例、Thread、Turn 和 Request 共用一套调度与取消机制。
 mod native;
+#[cfg(feature = "shared-host")]
+#[path = "../bin/cm-mod-host/protocol.rs"]
+#[doc(hidden)]
+pub mod protocol;
 #[cfg(feature = "mod-host-prototype")]
 mod ready;
 mod reload;
+#[cfg(feature = "shared-host")]
+mod shared;
+#[cfg(feature = "shared-host")]
+#[path = "../bin/cm-mod-host/wire.rs"]
+#[doc(hidden)]
+pub mod wire;
 pub use reload::Conversation;
+#[cfg(feature = "shared-host")]
+pub(crate) use shared::push_row;
+#[cfg(feature = "shared-host")]
+pub use shared::serve_shared;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -30,7 +44,7 @@ use worker::Instance;
 const BLOCKING_THREADS: usize = 4;
 
 enum Startup {
-    Direct,
+    Host,
     #[cfg(feature = "mod-host-prototype")]
     Worker(Vec<(String, String)>),
 }
@@ -79,15 +93,31 @@ pub type Response = Result<Vec<u8>, DispatchError>;
 
 /// 一次请求的异步结果。丢弃接收端会取消仍在进行的请求。
 pub struct Request {
-    instance: Weak<Instance>,
+    target: Target,
     handle: u64,
     reply: oneshot::Receiver<Response>,
 }
 
+enum Target {
+    Local(Weak<Instance>),
+    #[cfg(feature = "shared-host")]
+    Remote(Weak<shared::Client>),
+}
+
 impl Request {
     pub fn cancel(&self) {
-        if let Some(instance) = self.instance.upgrade() {
-            instance.finish(self.handle, Err(DispatchError::Cancelled));
+        match &self.target {
+            Target::Local(weak) => {
+                if let Some(instance) = weak.upgrade() {
+                    instance.finish(self.handle, Err(DispatchError::Cancelled));
+                }
+            }
+            #[cfg(feature = "shared-host")]
+            Target::Remote(weak) => {
+                if let Some(client) = weak.upgrade() {
+                    client.cancel(self.handle, DispatchError::Cancelled);
+                }
+            }
         }
     }
 }
@@ -126,6 +156,8 @@ pub struct Hub {
 
 #[derive(Clone)]
 struct Live {
+    #[cfg(feature = "shared-host")]
+    remote: Option<Arc<shared::Client>>,
     session: Arc<crate::crash::Session>,
     revision: reload::Revision,
     inputs: Arc<plan::PreparedPlan>,
@@ -136,6 +168,8 @@ struct Live {
 
 #[derive(Clone)]
 struct Scope {
+    #[cfg(feature = "shared-host")]
+    id: u64,
     thread: Arc<AtomicBool>,
     turn: Arc<AtomicBool>,
 }
@@ -147,6 +181,8 @@ impl Scope {
 }
 
 pub struct Thread {
+    #[cfg(feature = "shared-host")]
+    remote: Weak<shared::Client>,
     session: Arc<crate::crash::Session>,
     extensions: Arc<plan::Extensions>,
     instances: Weak<Instances>,
@@ -154,6 +190,8 @@ pub struct Thread {
 }
 
 pub struct Turn {
+    #[cfg(feature = "shared-host")]
+    remote: Weak<shared::Client>,
     session: Arc<crate::crash::Session>,
     extensions: Arc<plan::Extensions>,
     instances: Weak<Instances>,
@@ -173,10 +211,14 @@ fn cancel_scope(instances: &Weak<Instances>, closed: &AtomicBool) {
 impl Thread {
     pub fn turn(&self) -> Turn {
         Turn {
+            #[cfg(feature = "shared-host")]
+            remote: self.remote.clone(),
             session: self.session.clone(),
             extensions: self.extensions.clone(),
             instances: self.instances.clone(),
             scope: Scope {
+                #[cfg(feature = "shared-host")]
+                id: shared::next_turn(),
                 thread: self.closed.clone(),
                 turn: Arc::new(AtomicBool::new(false)),
             },
@@ -185,6 +227,10 @@ impl Thread {
 
     pub fn cancel(&self) {
         cancel_scope(&self.instances, &self.closed);
+        #[cfg(feature = "shared-host")]
+        if let Some(client) = self.remote.upgrade() {
+            client.cancel_closed();
+        }
     }
 }
 
@@ -231,6 +277,17 @@ impl Turn {
         if !self.extensions.active(owner, contribution) {
             return Err(DispatchError::UnknownTarget);
         }
+        #[cfg(feature = "shared-host")]
+        if let Some(client) = self.remote.upgrade() {
+            return client.submit(
+                self.scope.clone(),
+                owner,
+                contribution,
+                "call",
+                data,
+                timeout,
+            );
+        }
         let instances = self.instances.upgrade().ok_or(DispatchError::Cancelled)?;
         let instance = instances.get(owner).ok_or(DispatchError::UnknownTarget)?;
         let point = instance
@@ -248,6 +305,10 @@ impl Turn {
 
     pub fn cancel(&self) {
         cancel_scope(&self.instances, &self.scope.turn);
+        #[cfg(feature = "shared-host")]
+        if let Some(client) = self.remote.upgrade() {
+            client.cancel_closed();
+        }
     }
 }
 
@@ -294,7 +355,7 @@ impl Hub {
             })
             .await
             .map_err(worker_error)??;
-        Self::activate(home, options, prepared, Startup::Direct).await
+        Self::activate(home, options, prepared, Startup::Host).await
     }
 
     /// 只加载与父进程计划完全一致的快照。后续重验和原生入口共用正常路径。
@@ -303,6 +364,9 @@ impl Hub {
         home: &Path,
         generation: &str,
     ) -> Result<(Self, plan::RuntimePlan), LoadError> {
+        if !crate::package::in_worker() {
+            return Err(profile::failure("worker package is not bound"));
+        }
         crate::init_logging()?;
         profile::validate_environment(home)?;
         let prepared = plan::prepare(home)?;
@@ -367,6 +431,8 @@ impl Hub {
     pub fn thread(&self) -> Thread {
         let live = self.lifecycle.live.read().unwrap();
         Thread {
+            #[cfg(feature = "shared-host")]
+            remote: live.remote.as_ref().map(Arc::downgrade).unwrap_or_default(),
             session: live.session.clone(),
             extensions: live.session.filter(&live.extensions),
             instances: Arc::downgrade(&live.instances),
@@ -381,6 +447,10 @@ impl Live {
         let mut ui = crate::ui::Surface::from_extensions(&ext);
         let region = |point: &str| {
             let b = ext.at(point, point).next()?;
+            #[cfg(feature = "shared-host")]
+            if let Some(client) = &self.remote {
+                return client.regions.get(&b.owner).cloned();
+            }
             self.instances.get(&b.owner)?.canvas.clone()
         };
         ui.right = region("ui.slot.statusbar.right");
@@ -394,6 +464,10 @@ impl Live {
         session: Arc<crate::crash::Session>,
         startup: Startup,
     ) -> Result<Self, LoadError> {
+        #[cfg(feature = "shared-host")]
+        if matches!(startup, Startup::Host) {
+            return shared::parent(prepared).await;
+        }
         let guard = session.clone();
         let existing: std::collections::BTreeSet<_> = instances.keys().cloned().collect();
         let (mut prepared, state) = WORKERS
@@ -529,7 +603,10 @@ impl Live {
             })
         };
         match startup {
-            Startup::Direct => {
+            #[cfg(feature = "shared-host")]
+            Startup::Host => unreachable!(),
+            #[cfg(not(feature = "shared-host"))]
+            Startup::Host => {
                 for id in order {
                     if instances.contains_key(&id) || session.disabled(&id) {
                         continue;
@@ -548,6 +625,8 @@ impl Live {
         }
         prepared.selected.clear();
         Ok(Live {
+            #[cfg(feature = "shared-host")]
+            remote: None,
             session,
             choices,
             extensions,

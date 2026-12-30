@@ -24,6 +24,8 @@ mod unix;
 #[cfg(unix)]
 pub(crate) use platform::reflink;
 mod process;
+#[cfg(feature = "shared-host")]
+pub(crate) use process::worker_command;
 pub(crate) use process::{current_executable, executable_hash, random_bytes};
 #[cfg(windows)]
 mod windows;

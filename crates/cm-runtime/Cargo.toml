@@ -10,6 +10,7 @@ publish = false
 fault-injection = []
 fuzzing = []
 mod-host-prototype = []
+shared-host = ["mod-host-prototype"]
 schema = ["dep:schemars"]
 
 [[bin]]

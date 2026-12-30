@@ -61,6 +61,21 @@ impl Revision {
         resource: &str,
         tool: Option<&str>,
     ) -> Result<(), String> {
+        #[cfg(feature = "shared-host")]
+        if turn.rewrite_shared(self, id, point, resource, tool).await? {
+            return Ok(());
+        }
+        self.apply_local(turn, id, point, resource, tool).await
+    }
+
+    pub(crate) async fn apply_local(
+        &mut self,
+        turn: &Turn,
+        id: &MessageId,
+        point: &str,
+        resource: &str,
+        tool: Option<&str>,
+    ) -> Result<(), String> {
         for binding in turn.extensions().at(point, resource) {
             let msg = self.message(binding, id, tool);
             self.update(binding, turn.invoke(binding, msg).await?);

@@ -38,7 +38,8 @@ pub(crate) struct Contract {
     pub defaults: toml::Value,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Options {
     pub profile: Option<String>,
     pub overrides: Vec<String>,

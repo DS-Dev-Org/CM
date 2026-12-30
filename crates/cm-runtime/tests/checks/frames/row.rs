@@ -6,9 +6,8 @@
 use super::{FAULTS, Header, WAIT};
 use cm_abi as abi;
 use cm_runtime::runtime::Hub;
-use cm_runtime::ui::{Buffer, Frame, Rect, Surface};
+use cm_runtime::ui::{Buffer, Rect, Surface, decode};
 use ratatui_core::style::{Color, Modifier};
-use std::io::Read;
 use std::time::Duration;
 
 const TEXT: &str = "Meter ready";
@@ -43,65 +42,6 @@ pub(super) async fn native(hub: &Hub) -> Vec<u8> {
         cell(&mut row, c.symbol(), 0, DEFAULT, DEFAULT, 0);
     }
     row
-}
-
-fn word(input: &mut &[u8]) -> Option<u32> {
-    let mut bytes = [0; 4];
-    input.read_exact(&mut bytes).ok()?;
-    Some(u32::from_le_bytes(bytes))
-}
-
-fn decode(mut data: &[u8], width: u16) -> Option<Frame> {
-    let mut count = [0; 2];
-    data.read_exact(&mut count).ok()?;
-    if !(1..=4096).contains(&width) || u16::from_le_bytes(count) != width {
-        return None;
-    }
-    let mut cells = Vec::with_capacity(usize::from(width));
-    for _ in 0..width {
-        let flags = word(&mut data)?;
-        let style = abi::CellStyle {
-            foreground: word(&mut data)?,
-            background: word(&mut data)?,
-            attributes: word(&mut data)?,
-        };
-        let len = word(&mut data)? as usize;
-        let colors = (style.foreground, style.background, style.attributes);
-        if len > 64 || (flags == abi::CELL_CONTINUATION && colors != (DEFAULT, DEFAULT, 0)) {
-            return None;
-        }
-        let (glyph, rest) = data.split_at_checked(len)?;
-        data = rest;
-        cells.push(abi::Cell {
-            glyph: abi::Bytes {
-                data: glyph.as_ptr(),
-                len,
-            },
-            style,
-            flags,
-            hyperlink_id: 0,
-        });
-    }
-    if !data.is_empty() {
-        return None;
-    }
-    let raw = abi::CanvasFrame {
-        columns: width.into(),
-        first_row: 0,
-        row_count: 1,
-        cells: cells.as_ptr(),
-        cell_count: cells.len(),
-        cursor: abi::Cursor {
-            column: 0,
-            row: 0,
-            shape: 0,
-            visible: 0,
-        },
-        hyperlinks: std::ptr::null(),
-        hyperlink_count: 0,
-    };
-    // SAFETY: 格子来自本地 Vec，字形只借用已核对长度的输入切片，copy 返回前均有效。
-    unsafe { Frame::copy(&raw) }
 }
 
 pub(super) fn styled() -> Vec<u8> {

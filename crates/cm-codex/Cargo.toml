@@ -16,7 +16,7 @@ crossterm = "0.29"
 codex-history = { path = "../../target/upstream/codex/codex-rs/history" }
 codex-protocol = { path = "../../target/upstream/codex/codex-rs/protocol" }
 codex-tools = { path = "../../target/upstream/codex/codex-rs/tools" }
-cm-cli = { path = "../cm-cli" }
+cm-cli = { path = "../cm-cli", features = ["shared-host"] }
 codex-extension-api = { path = "../../target/upstream/codex/codex-rs/ext/extension-api" }
 
 # manylinux 的系统 OpenSSL 1.1 在新发行版上可能不可用。保留动态 glibc，使用上游锁定的 OpenSSL 源码。
