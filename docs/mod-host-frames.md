@@ -1,6 +1,12 @@
 # 原生工作进程的有界帧原型
 
-M1-18 的 2.2 仅在 [runtime 集成测试](../crates/cm-runtime/tests/checks/frames.rs) 内试验进程边界。现有发行程序、加载路径、ABI 及 2.1 的握手均未接入此协议。
+[独立工作程序](../crates/cm-runtime/src/bin/cm-mod-host/worker.rs)使用第二版握手。[消息头](../crates/cm-runtime/src/bin/cm-mod-host/wire.rs)使用小端 u16 长度和最多 4096 字节的 JSON。接收端先核对版本、会话、进程、计划代次、轮次、顺序号、活动贡献、清单与原生库摘要。正文以原始字节传输，上限为 ABI 的 8 MiB，超长时在分配前拒绝，半帧 EOF 结束会话。
+
+实际用例比较完整 8 MiB 事件回显、通过原生回调读取的 `mode.txt`、状态栏的 32 个字符格及按键后的绘制。替换测试包后在同一工作进程内取消旧请求、结束旧 Hub 并按新计划加载，再核对旧代拒绝和资源变化。这里只验证正常的代次交接。失败回滚、写租约和 checkpoint 属于 4.3。
+
+## 保留的批次用例
+
+下文的 [runtime 集成测试](../crates/cm-runtime/tests/checks/frames.rs)独立覆盖异常批次、宽字形和样式。它使用测试器副本和原有批次格式。
 
 ## 进程和身份
 

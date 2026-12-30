@@ -230,11 +230,6 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result {
             let here=PLATFORMS.iter().find(|p|p.host.starts_with(std::env::consts::ARCH) && p.name.starts_with(std::env::consts::OS)).ok_or("未知原生平台")?;
             rust_tests::quick(root,here,true)
         },
-        [action,platform] if action=="mod-host-tests"=> {
-            let target = Platform::find(platform)?;
-            tools::prepare_nextest(root, target)?;
-            rust_tests::mod_host(root, target)
-        }
         [action,platform] if action=="rust-tests"=> {
             let target = Platform::find(platform)?;
             metrics::quick(root, target.name, "rust-tests", || rust_tests::quick(root, target, false))?;

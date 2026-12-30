@@ -12,8 +12,8 @@ use super::{
 use cm_runtime::plan::{RuntimePlan, prepare};
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Stdio};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -391,7 +391,11 @@ fn lost_parent_releases_worker() {
     let p = fixture::fixture("one", false);
     let mut parent = Process(
         Command::new(env::current_exe().unwrap())
-            .args(["--exact", "native::lost_parent_releases_worker", "--nocapture"])
+            .args([
+                "--exact",
+                "native::lost_parent_releases_worker",
+                "--nocapture",
+            ])
             .env("CM_TEST_ORPHAN", &p.home)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
