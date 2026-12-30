@@ -107,6 +107,39 @@ pub fn preflight() -> Result<(), LoadError> {
     validate(true)
 }
 
+/// 工作程序自身仍按清单核验，原生包的兼容信息使用同包 cm 的身份。
+#[cfg(feature = "mod-host-prototype")]
+pub fn bind_worker(expected_inventory: &[u8; 32]) -> Result<(), LoadError> {
+    use sha2::{Digest, Sha256};
+    let invalid = || LoadError::input("host_identity", "", "unverified worker package");
+    let exe = loader::current_executable().map_err(|_| invalid())?;
+    let root = exe.parent().and_then(Path::parent).ok_or_else(invalid)?;
+    let name = format!("bin/cm-mod-host{}", std::env::consts::EXE_SUFFIX);
+    if exe != root.join(&name) {
+        return Err(invalid());
+    }
+    let stamp = file_identity(&exe)?;
+    let (bytes, pin) = loader::read_input(&root.join("cm-runtime-files.json"), 4 * 1024 * 1024)
+        .map_err(|_| invalid())?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let inventory: Inventory = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if digest != *expected_inventory
+        || !inventory.files.iter().any(|e| e.path == name && e.mode == "100755")
+    {
+        return Err(invalid());
+    }
+    validate_at(&exe, false)?;
+    let parent = root.join(ENTRYPOINT);
+    let hash = loader::executable_hash(&parent).map_err(|_| invalid())?;
+    let identity = launch_record(&parent, &hash)?;
+    pin.revalidate().map_err(|_| invalid())?;
+    if stamp != file_identity(&exe)? {
+        return Err(invalid());
+    }
+    super::bind(identity)?;
+    super::EXECUTABLE.set(stamp).map_err(|_| invalid())
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ManagedHost {

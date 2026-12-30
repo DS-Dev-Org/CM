@@ -186,6 +186,23 @@ unsafe extern "C" fn request(context: *mut c_void, raw: *const Request) {
             if !(1..=86_400_000).contains(&ms) {
                 (Duration::ZERO, Status::InvalidArgument, Vec::new())
             } else {
+                #[cfg(feature = "mod-host-prototype")]
+                if let Some(tx) = super::TIMERS.get() {
+                    let handle = request.handle;
+                    let owner = instance.context.id.clone();
+                    instance.respond(handle, async move {
+                        let (complete, rx) = tokio::sync::oneshot::channel();
+                        let task = super::WorkerTimer { owner, handle, millis: ms, complete };
+                        if tx.try_send(task).is_ok()
+                            && matches!(tokio::time::timeout(Duration::from_millis(ms + 4000), rx).await, Ok(Ok(())))
+                        {
+                            (Status::Ok, Vec::new())
+                        } else {
+                            (Status::Failed, Vec::new())
+                        }
+                    });
+                    return;
+                }
                 (Duration::from_millis(ms), Status::Ok, Vec::new())
             }
         }

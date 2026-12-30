@@ -45,6 +45,25 @@ pub enum DispatchError {
     Mod(Status),
 }
 
+#[cfg(feature = "mod-host-prototype")]
+pub struct WorkerTimer {
+    pub owner: String,
+    pub handle: u64,
+    pub millis: u64,
+    pub complete: oneshot::Sender<()>,
+}
+
+#[cfg(feature = "mod-host-prototype")]
+static TIMERS: std::sync::OnceLock<tokio::sync::mpsc::Sender<WorkerTimer>> = std::sync::OnceLock::new();
+
+/// 仅独立工作进程调用。普通 Hub 沿用原有本地计时器。
+#[cfg(feature = "mod-host-prototype")]
+pub fn worker_timers() -> tokio::sync::mpsc::Receiver<WorkerTimer> {
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    assert!(TIMERS.set(tx).is_ok());
+    rx
+}
+
 pub type Response = Result<Vec<u8>, DispatchError>;
 
 /// 一次请求的异步结果。丢弃接收端会取消仍在进行的请求。
@@ -264,6 +283,31 @@ impl Hub {
             })
             .await
             .map_err(worker_error)??;
+        Self::activate(home, options, prepared).await
+    }
+
+    /// 只加载与父进程计划完全一致的快照。后续重验和原生入口共用正常路径。
+    #[cfg(feature = "mod-host-prototype")]
+    pub async fn load_worker(home: &Path, generation: &str) -> Result<(Self, plan::RuntimePlan), LoadError> {
+        crate::init_logging()?;
+        profile::validate_environment(home)?;
+        let prepared = plan::prepare(home)?;
+        if prepared.plan().sha256() != generation
+            || !prepared.plan().mods.values().any(|m| m.payload_sha256.is_some())
+        {
+            return Err(LoadError::input("worker_plan", "", "stale or empty worker plan"));
+        }
+        validate_load(&prepared)?;
+        let snapshot = prepared.plan().clone();
+        let hub = Self::activate(home, &config::Options::default(), prepared).await?;
+        Ok((hub, snapshot))
+    }
+
+    async fn activate(
+        home: &Path,
+        options: &config::Options,
+        prepared: plan::PreparedPlan,
+    ) -> Result<Self, LoadError> {
         let live = Live::build(prepared, BTreeMap::new(), Arc::default()).await?;
         Ok(Self {
             lifecycle: Arc::new(reload::Lifecycle::new(home, options, live)),

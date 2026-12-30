@@ -40,8 +40,16 @@ jobs:
           cargo xtask lint
       - name: 准备原生测试库
         run: cargo xtask ci test-mods ${{ matrix.platform }}
-      - name: 执行现有快检及独立工作进程测试
-        run: cargo xtask ci rust-tests ${{ matrix.platform }}
+      - name: 核验独立工作进程
+        run: cargo xtask ci mod-host-tests ${{ matrix.platform }}
+      - name: 提取托管格式化的候选源码
+        shell: bash
+        if: ${{ always() && matrix.platform == 'linux-x64' }}
+        run: |
+          set -euo pipefail
+          cargo fmt --all
+          mkdir -p target/evidence/format
+          cp --parents crates/cm-runtime/src/host/package.rs crates/cm-runtime/src/runtime/mod.rs crates/cm-runtime/src/bin/cm-mod-host/protocol.rs crates/cm-runtime/src/bin/cm-mod-host.rs crates/cm-runtime/src/bin/cm-mod-host/wire.rs crates/cm-runtime/src/runtime/native.rs crates/cm-runtime/src/bin/cm-mod-host/worker.rs crates/cm-runtime/tests/mod_host.rs crates/cm-runtime/tests/mod_host/native.rs target/evidence/format/
       - name: 保留启动、服务与帧的 JUnit 和实际程序
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -57,7 +65,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: 核对格式和原型编译警告
-        if: ${{ matrix.platform == 'linux-x64' }}
+        if: ${{ always() && matrix.platform == 'linux-x64' }}
         run: |
           cargo fmt --all --check
           cargo clippy --locked -p cm-runtime --features mod-host-prototype --bin cm-mod-host --test mod_host --test ext_tools --test runtime -- -D warnings

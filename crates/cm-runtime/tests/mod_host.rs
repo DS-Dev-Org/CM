@@ -8,6 +8,16 @@ mod fixture;
 #[allow(dead_code)]
 #[path = "fixture/managed.rs"]
 mod managed;
+#[cfg(feature = "mod-host-prototype")]
+#[path = "../src/bin/cm-mod-host/wire.rs"]
+mod wire;
+#[cfg(feature = "mod-host-prototype")]
+#[path = "fixture/extensions.rs"]
+#[allow(dead_code)]
+mod extensions;
+#[cfg(feature = "mod-host-prototype")]
+#[path = "mod_host/native.rs"]
+mod native;
 #[path = "../src/bin/cm-mod-host/protocol.rs"]
 mod protocol;
 
@@ -148,6 +158,16 @@ fn start(plan: &PreparedPlan, safe: bool) -> Option<(Process, [u8; 16])> {
     }
     let pin = env::var("CM_FIXTURE_INVENTORY_SHA256").unwrap();
     let package = Package::read(Some((&plan.host, &pin))).unwrap();
+    let id = session();
+    let mut child = spawn(&package.worker);
+    let input = child.0.stdin.as_mut().unwrap();
+    input.write_all(&package.greeting()).unwrap();
+    input.write_all(&id).unwrap();
+    receive(&mut child, id);
+    Some((child, id))
+}
+
+fn session() -> [u8; 16] {
     // 测试父进程使用独立的系统随机种子，不继承属性测试的固定种子。
     let mut runner = TestRunner::new(Config {
         rng_seed: RngSeed::Random,
@@ -156,12 +176,7 @@ fn start(plan: &PreparedPlan, safe: bool) -> Option<(Process, [u8; 16])> {
     });
     let id: [u8; 16] = runner.rng().random();
     assert!(id != [0; 16]);
-    let mut child = spawn(&package.worker);
-    let input = child.0.stdin.as_mut().unwrap();
-    input.write_all(&package.greeting()).unwrap();
-    input.write_all(&id).unwrap();
-    receive(&mut child, id);
-    Some((child, id))
+    id
 }
 
 fn install_theme(home: &Path) {
@@ -199,7 +214,7 @@ fg="#123456"
     fs::write(home.join("mods").join(name), data).unwrap();
 }
 
-fn packaged_test() {
+fn packaged_test(test: &str) {
     let h = managed::Harness::new();
     let root = h.exe.parent().unwrap().parent().unwrap();
     let file = root.join("cm-runtime-files.json");
@@ -237,7 +252,7 @@ fn packaged_test() {
     files.push(json!({"path":path,"mode":"100755","sha256":sha}));
     let pinned = serde_json::to_vec(&inventory).unwrap();
     fs::write(file, &pinned).unwrap();
-    assert!(completed(&h, "native_plans_have_separate_workers", &pinned));
+    assert!(completed(&h, test, &pinned));
 }
 
 fn separate_sessions(native: &PreparedPlan) {
@@ -311,7 +326,7 @@ fn rejected_handshakes(package: &Package) {
 #[test]
 fn native_plans_have_separate_workers() {
     if env::var_os("CM_FIXTURE_HOME").is_none() {
-        packaged_test();
+        packaged_test("native_plans_have_separate_workers");
         return;
     }
 

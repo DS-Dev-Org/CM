@@ -1,0 +1,281 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
+
+//! 包内测试父进程只读计划、路由有界消息并检查回执，不能加载原生 mod。
+use super::wire::{self, Header, Open, Reply};
+use super::{Package, Process, TIMEOUT, assert_eof, complete, extensions, fixture, packaged_test, receive, session, spawn};
+use cm_runtime::plan::{RuntimePlan, prepare};
+use serde_json::json;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+
+fn inside() -> bool {
+    if env::var_os("CM_FIXTURE_HOME").is_some() {return true;}
+    packaged_test(thread::current().name().unwrap());
+    false
+}
+
+struct Peer {
+    child: Process,
+    open: Open,
+    plan: RuntimePlan,
+    turn:u64,
+    handle:u64,
+    timers:u32,
+}
+
+fn connect(home:&Path, wrong:bool) -> Peer {
+    let plan=prepare(home).unwrap().plan().clone();
+    let pin=env::var("CM_FIXTURE_INVENTORY_SHA256").unwrap();
+    let pkg=Package::read(Some((&plan.host,&pin))).unwrap();
+    let mut child=spawn(&pkg.worker);
+    let session=session();
+    let generation=if wrong {"f".repeat(64)} else {plan.sha256()};
+    let open=Open{session,home:home.into(),generation};
+    let mut header=pkg.greeting();
+    header[3]=2;
+    let input=child.0.stdin.as_mut().unwrap();
+    input.write_all(&header).unwrap();
+    input.write_all(&session).unwrap();
+    wire::write(input,&open).unwrap();
+    if !wrong {receive(&mut child,session);}
+    Peer{child,open,plan,turn:1,handle:1,timers:0}
+}
+
+impl Peer {
+    fn header(&self,op:&str,owner:&str,id:&str) -> Header {
+        let m=&self.plan.mods[owner];
+        Header{session:self.open.session,generation:self.open.generation.clone(),
+            version:2,worker:self.child.0.id(),turn:self.turn,handle:self.handle,
+            op:op.into(),owner:owner.into(),contribution:id.into(),
+            payload:m.payload_sha256.clone().unwrap(),manifest:m.manifest_sha256.clone(),size:0}
+    }
+
+    fn send(&mut self,h:&Header,bytes:&[u8],want:&str)->Vec<u8>{
+        let input=self.child.0.stdin.as_mut().unwrap();
+        let output=self.child.0.stdout.as_mut().unwrap();
+        wire::write(input,h).unwrap();
+        input.write_all(bytes).unwrap();
+        input.flush().unwrap();
+        loop {
+            let mut reply:Reply=wire::read(output).unwrap().expect("worker closed reply pipe");
+            assert_eq!(reply.request,*h);
+            let data=wire::body(output,reply.size).unwrap();
+            if reply.status!="timer" {
+                assert_eq!(reply.status,want,"{} {} {}",h.op,h.owner,h.handle);
+                return data;
+            }
+            assert_eq!(h.owner,"fast");
+            assert_eq!(h.contribution,"echo");
+            assert_eq!(bytes,b"timer");
+            assert_eq!(data.len(),16);
+            let timer=u64::from_le_bytes(data[..8].try_into().unwrap());
+            let millis=u64::from_le_bytes(data[8..].try_into().unwrap());
+            assert_eq!((timer,millis),(100+u64::from(self.timers),10));
+            self.timers+=1;
+            thread::sleep(Duration::from_millis(millis));
+            reply.status="fired".into();
+            reply.size=8;
+            wire::write(input,&reply).unwrap();
+            input.write_all(&timer.to_le_bytes()).unwrap();
+        }
+    }
+
+    fn request(&mut self,op:&str,owner:&str,id:&str,data:&[u8],status:&str)->Vec<u8>{
+        let mut h=self.header(op,owner,id);
+        h.size=data.len() as u64;
+        self.handle+=1;
+        self.send(&h,data,status)
+    }
+
+    fn echo(&mut self,data:&[u8])->Vec<u8>{
+        self.request("event","example","echo",data,"ok")
+    }
+
+    fn close(mut self,code:i32){
+        assert_eq!(self.child.finish(TIMEOUT).code(),Some(code));
+        assert_eof(&mut self.child);
+    }
+}
+
+#[test]
+fn packaged_native_instances() {
+    if !inside(){return}
+    let one=fixture::fixture("one",false);
+    let two=fixture::fixture("two",false);
+    let mut a=connect(&one.home,false);
+    let mut b=connect(&two.home,false);
+    assert_ne!(a.child.0.id(),b.child.0.id());
+    assert_ne!(a.open.session,b.open.session);
+    assert_ne!(a.open.generation,b.open.generation);
+    assert_eq!(a.echo(b"increment"),b"done");
+    assert_eq!(b.echo(b"read-count"),b"0/0");
+    let mut foreign=a.header("event","example","echo");
+    foreign.session=b.open.session;
+    a.send(&foreign,&[],"rejected");
+    assert_eq!(a.echo(b"read-count"),b"42/9");
+    a.close(0);
+    assert_eq!(b.echo(b"revision"),b"two");
+    b.close(0);
+    connect(&one.home,true).close(1);
+    complete();
+}
+
+#[test]
+fn incomplete_handshake_expires(){
+    if !inside(){return}
+    let pkg=Package::read(None).unwrap();
+    let mut worker=spawn(&pkg.worker);
+    let mut held=worker.0.stdin.take().unwrap();
+    held.write_all(b"CM").unwrap();
+    let start=Instant::now();
+    assert_eq!(worker.finish(Duration::from_secs(40)).code(),Some(2));
+    assert!(start.elapsed()>=Duration::from_secs(14));
+    drop(held);
+    assert_eof(&mut worker);
+    complete();
+}
+
+#[test]
+fn bounded_events_resources_and_reload(){
+    if !inside(){return}
+    let p=fixture::fixture("one",false);
+    let mut peer=connect(&p.home,false);
+    let clean=peer.header("event","example","echo");
+    let faults: [fn(&mut Header);10]=[
+        |h|h.version=9, |h|h.worker=0,|h|h.generation.clear(), |h|h.handle=0,
+        |h|h.handle+=1, |h|h.turn+=1, |h|h.owner="other".into(),
+        |h|h.contribution.clear(),|h|h.manifest.clear(),|h|h.payload.clear(),
+    ];
+    for fault in faults{
+        let mut bad=clean.clone();
+        fault(&mut bad);
+        peer.send(&bad,&[],"rejected");
+    }
+    assert_eq!(peer.echo(b"read-count"),b"0/0");
+    peer.send(&clean,&[],"rejected");
+    let full=vec![0x5a;cm_abi::MAX_RESOURCE_BYTES as usize];
+    assert_eq!(peer.echo(&full),full);
+    assert_eq!(peer.request("resource","example","echo",&[],"ok"),b"one");
+    let old=peer.header("event","example","echo");
+    let replacement=fixture::fixture("two",false);
+    fs::copy(&replacement.archive,&p.archive).unwrap();
+    let next=prepare(&p.home).unwrap().plan().clone();
+    let generation=next.sha256();
+    assert_ne!(generation,peer.open.generation);
+    peer.request("reload","example","echo",generation.as_bytes(),"ok");
+    peer.open.generation=generation;
+    peer.plan=next;
+    peer.turn+=1;
+    let mut stale=old;
+    stale.handle=peer.handle;
+    peer.send(&stale,&[],"rejected");
+    assert_eq!(peer.request("resource","example","echo",&[],"ok"),b"two");
+    peer.close(0);
+    complete();
+}
+
+#[test]
+fn pipes_fail_closed(){
+    if !inside(){return}
+    let p=fixture::fixture("one",false);
+    for cut in 0..4 {
+        let mut peer=connect(&p.home,false);
+        let mut h=peer.header("event","example","echo");
+        let input=peer.child.0.stdin.as_mut().unwrap();
+        match cut{
+            0=>input.write_all(&[10]).unwrap(),
+            1=>input.write_all(&[6,0,b'{']).unwrap(),
+            2=>{h.size=8;wire::write(input,&h).unwrap();input.write_all(b"half").unwrap();}
+            _=>{h.size=cm_abi::MAX_RESOURCE_BYTES+1;wire::write(input,&h).unwrap();}
+        }
+        peer.close(1);
+    }
+    complete();
+}
+
+impl Peer{
+    fn submit(&mut self,owner:&str,body:&[u8])->u64{
+        let id=self.handle;
+        self.request("submit",owner,"echo",body,"queued");
+        id
+    }
+    fn settle(&mut self,op:&str,owner:&str,id:u64,want:&str)->Vec<u8>{
+        self.request(op,owner,"echo",&id.to_le_bytes(),want)
+    }
+    fn frame(&mut self,want:&str){
+        let at=Instant::now();
+        loop{
+            let data=self.request("frame","meter","meter",&[],"ok");
+            let cells:Vec<(String,String,String,u16)>=serde_json::from_slice(&data).unwrap();
+            assert_eq!(cells.len(),32);
+            let text=cells.into_iter().map(|c|c.0).collect::<String>();
+            if text.trim()==want {return}
+            assert!(at.elapsed()<fixture::WAIT,"frame {text:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn services_continue_during_native_block(){
+    if !inside(){return}
+    let p=extensions::package();
+    for (id,extra) in [("slow",""),("fast","reentrant=true")] {
+        extensions::install(&p,id,json!([{"id":"echo","kind":"service","resource":format!("{id}/echo")}]),extra);
+    }
+    extensions::install(&p,"client",json!([
+        {"id":"call","kind":"service","resource":"client/start"},
+        {"id":"echo","kind":"service","resource":"client/echo"}
+    ]),"[dependencies]\nfast='^1'");
+    extensions::install(&p,"meter",json!([
+        {"id":"meter","kind":"statusbar_right","resource":"ui.slot.statusbar.right"},
+        {"id":"focus","kind":"key_binding","resource":"ctrl+g","name":"meter"}
+    ]),"");
+    let mut peer=connect(&p.home,false);
+    peer.frame("Meter ready");
+    let serial=peer.submit("client",b"hold");
+    let held=peer.submit("fast",b"hold");
+    let start=Instant::now();
+    let blocked=peer.submit("slow",b"sleep");
+    let queued:Vec<_>=(0..1022).map(|_|peer.submit("slow",b"increment")).collect();
+    let timed=peer.handle;
+    peer.request("short","slow","echo",b"increment","queued");
+    peer.request("submit","slow","echo",b"increment","busy");
+    let nested=peer.handle;
+    peer.request("submit","client","call",b"fast/echo","queued");
+    peer.settle("wait","slow",timed,"timeout");
+    peer.request("poll","client","call",&nested.to_le_bytes(),"pending");
+    let interaction=Instant::now();
+    peer.settle("cancel","client",serial,"cancelled");
+    assert_eq!(peer.request("wait","client","call",&nested.to_le_bytes(),"ok"),b"\x00\xff\x01");
+    assert_eq!(peer.request("event","client","call",b"slow/echo","ok"),b"unavailable");
+    assert_eq!(peer.request("event","fast","echo",b"timer","ok"),3_u64.to_le_bytes());
+    assert_eq!(peer.timers,3);
+    let key=Instant::now();
+    peer.request("key","meter","focus",b"ctrl+g","ok");
+    assert!(key.elapsed()<Duration::from_millis(500));
+    peer.frame("Meter key received");
+    for item in queued {
+        peer.settle("cancel","slow",item,"cancelled");
+    }
+    peer.settle("cancel","fast",held,"cancelled");
+    peer.settle("wait","fast",held,"expired");
+    let once=peer.submit("slow",b"duplicate");
+    let active=start.elapsed();
+    assert!(active<Duration::from_secs(10));
+    assert_eq!(peer.settle("wait","slow",blocked,"ok"),b"sleep");
+    let elapsed=start.elapsed();
+    assert!(elapsed>=Duration::from_secs(10));
+    assert!(interaction.elapsed()<Duration::from_secs(10));
+    assert_eq!(peer.settle("wait","slow",once,"ok"),b"first");
+    peer.settle("wait","slow",once,"expired");
+    assert_eq!(peer.request("event","slow","echo",b"read-count","ok"),b"0/0");
+    assert_eq!(peer.request("event","fast","echo",b"cancelled","ok"),1_u64.to_le_bytes());
+    peer.close(0);
+    complete();
+}

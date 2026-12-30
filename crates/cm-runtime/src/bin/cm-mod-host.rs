@@ -5,14 +5,49 @@
 
 #[path = "cm-mod-host/protocol.rs"]
 mod protocol;
+#[path = "cm-mod-host/wire.rs"]
+mod wire;
+#[path = "cm-mod-host/worker.rs"]
+mod worker;
+
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
+use std::time::Duration;
+
+fn run() -> protocol::Result<()> {
+    let (ready, waiting) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if matches!(
+            waiting.recv_timeout(Duration::from_secs(15)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            std::process::exit(2);
+        }
+    });
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let (package, id, native) = protocol::handshake(&mut input)?;
+    if !native {
+        ready.send(())?;
+        return protocol::probe(input, output, id);
+    }
+    let open: wire::Open = wire::read(&mut input)?.ok_or("missing plan")?;
+    if open.session != id || !open.home.is_absolute() {
+        return Err("invalid worker plan".into());
+    }
+    cm_runtime::package::bind_worker(&package.inventory)?;
+    ready.send(())?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?
+        .block_on(worker::run(open, &mut input, &mut output))
+}
 
 fn main() -> ExitCode {
     if std::env::args_os().len() != 1
         || io::stdin().is_terminal()
         || io::stdout().is_terminal()
-        || protocol::serve(io::stdin().lock(), io::stdout().lock()).is_err()
+        || run().is_err()
     {
         return ExitCode::FAILURE;
     }

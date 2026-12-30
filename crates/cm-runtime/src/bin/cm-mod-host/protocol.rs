@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-//! 隔离原型仅支持握手和会话探测。没有动态库、服务或工具执行入口。
+//! 包身份、握手和会话探测。第二版握手只在独立工作进程中开放原生请求。
 use cm_runtime::{host::HostIdentity, index::read_transport_file};
 use object::{Architecture, BinaryFormat, Object, ObjectKind};
 use serde_json::Value;
@@ -12,7 +12,7 @@ use std::env;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 // 原型只接受当前系统的单架构程序。HostIdentity 的 target 来自编译配置，
 // 不能代替对工作程序本身的检查。Linux PIE 和共享库使用相同的 ELF 类型。
@@ -103,7 +103,7 @@ impl Package {
     }
 }
 
-pub fn serve(mut input: impl Read, mut output: impl Write) -> Result<()> {
+pub fn handshake(mut input: impl Read) -> Result<(Package, [u8; 16], bool)> {
     let package = Package::read(None)?;
     if env::current_exe()? != package.worker {
         return Err("unexpected worker path".into());
@@ -111,6 +111,10 @@ pub fn serve(mut input: impl Read, mut output: impl Write) -> Result<()> {
     let expected = package.greeting();
     let mut header = vec![0; expected.len()];
     input.read_exact(&mut header)?;
+    let native = header[3] == 2 && !cfg!(test);
+    if native {
+        header[3] = 1;
+    }
     if header != expected {
         return Err("worker handshake mismatch".into());
     }
@@ -119,6 +123,19 @@ pub fn serve(mut input: impl Read, mut output: impl Write) -> Result<()> {
     if id == [0; 16] {
         return Err("empty session".into());
     }
+    Ok((package, id, native))
+}
+
+#[cfg(test)]
+pub fn serve(mut input: impl Read, output: impl Write) -> Result<()> {
+    let (_, id, native) = handshake(&mut input)?;
+    if native {
+        return Err("native worker required".into());
+    }
+    probe(input, output, id)
+}
+
+pub fn probe(mut input: impl Read, mut output: impl Write, id: [u8; 16]) -> Result<()> {
     loop {
         output.write_all(&id)?;
         output.flush()?;
