@@ -54,7 +54,8 @@ pub struct WorkerTimer {
 }
 
 #[cfg(feature = "mod-host-prototype")]
-static TIMERS: std::sync::OnceLock<tokio::sync::mpsc::Sender<WorkerTimer>> = std::sync::OnceLock::new();
+static TIMERS: std::sync::OnceLock<tokio::sync::mpsc::Sender<WorkerTimer>> =
+    std::sync::OnceLock::new();
 
 /// 仅独立工作进程调用。普通 Hub 沿用原有本地计时器。
 #[cfg(feature = "mod-host-prototype")]
@@ -288,14 +289,25 @@ impl Hub {
 
     /// 只加载与父进程计划完全一致的快照。后续重验和原生入口共用正常路径。
     #[cfg(feature = "mod-host-prototype")]
-    pub async fn load_worker(home: &Path, generation: &str) -> Result<(Self, plan::RuntimePlan), LoadError> {
+    pub async fn load_worker(
+        home: &Path,
+        generation: &str,
+    ) -> Result<(Self, plan::RuntimePlan), LoadError> {
         crate::init_logging()?;
         profile::validate_environment(home)?;
         let prepared = plan::prepare(home)?;
         if prepared.plan().sha256() != generation
-            || !prepared.plan().mods.values().any(|m| m.payload_sha256.is_some())
+            || !prepared
+                .plan()
+                .mods
+                .values()
+                .any(|m| m.payload_sha256.is_some())
         {
-            return Err(LoadError::input("worker_plan", "", "stale or empty worker plan"));
+            return Err(LoadError::input(
+                "worker_plan",
+                "",
+                "stale or empty worker plan",
+            ));
         }
         validate_load(&prepared)?;
         let snapshot = prepared.plan().clone();

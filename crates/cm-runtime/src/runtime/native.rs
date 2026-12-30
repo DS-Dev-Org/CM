@@ -192,9 +192,17 @@ unsafe extern "C" fn request(context: *mut c_void, raw: *const Request) {
                     let owner = instance.context.id.clone();
                     instance.respond(handle, async move {
                         let (complete, rx) = tokio::sync::oneshot::channel();
-                        let task = super::WorkerTimer { owner, handle, millis: ms, complete };
+                        let task = super::WorkerTimer {
+                            owner,
+                            handle,
+                            millis: ms,
+                            complete,
+                        };
                         if tx.try_send(task).is_ok()
-                            && matches!(tokio::time::timeout(Duration::from_millis(ms + 4000), rx).await, Ok(Ok(())))
+                            && matches!(
+                                tokio::time::timeout(Duration::from_millis(ms + 4000), rx).await,
+                                Ok(Ok(()))
+                            )
                         {
                             (Status::Ok, Vec::new())
                         } else {

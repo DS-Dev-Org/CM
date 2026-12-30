@@ -124,7 +124,10 @@ pub fn bind_worker(expected_inventory: &[u8; 32]) -> Result<(), LoadError> {
     let digest: [u8; 32] = Sha256::digest(&bytes).into();
     let inventory: Inventory = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if digest != *expected_inventory
-        || !inventory.files.iter().any(|e| e.path == name && e.mode == "100755")
+        || !inventory
+            .files
+            .iter()
+            .any(|e| e.path == name && e.mode == "100755")
     {
         return Err(invalid());
     }

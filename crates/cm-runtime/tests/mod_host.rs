@@ -3,23 +3,23 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
+#[cfg(feature = "mod-host-prototype")]
+#[path = "fixture/extensions.rs"]
+#[allow(dead_code)]
+mod extensions;
 #[allow(dead_code)]
 mod fixture;
 #[allow(dead_code)]
 #[path = "fixture/managed.rs"]
 mod managed;
 #[cfg(feature = "mod-host-prototype")]
-#[path = "../src/bin/cm-mod-host/wire.rs"]
-mod wire;
-#[cfg(feature = "mod-host-prototype")]
-#[path = "fixture/extensions.rs"]
-#[allow(dead_code)]
-mod extensions;
-#[cfg(feature = "mod-host-prototype")]
 #[path = "mod_host/native.rs"]
 mod native;
 #[path = "../src/bin/cm-mod-host/protocol.rs"]
 mod protocol;
+#[cfg(feature = "mod-host-prototype")]
+#[path = "../src/bin/cm-mod-host/wire.rs"]
+mod wire;
 
 use cm_runtime::plan::{PreparedPlan, prepare};
 use proptest::prelude::Rng;
@@ -112,7 +112,10 @@ fn spawn(worker: &Path) -> Process {
         .env_clear()
         .stdin(Stdio::piped());
     if cfg!(feature = "mod-host-prototype") {
-        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        command.stdout(Stdio::piped());
+        if env::var_os("CM_TEST_ORPHAN").is_none() {
+            command.stderr(Stdio::null());
+        }
     } else {
         command
             .args(["--exact", "worker_requires_package", "--nocapture"])
@@ -151,15 +154,18 @@ fn receive(child: &mut Process, expected: [u8; 16]) {
     assert!(reply == expected, "foreign worker response");
 }
 
-fn start(plan: &PreparedPlan, safe: bool) -> Option<(Process, [u8; 16])> {
-    let plan = plan.plan();
+fn launch(plan: &cm_runtime::plan::RuntimePlan, safe: bool) -> Option<(Process, Package)> {
     if safe || !plan.mods.values().any(|m| m.payload_sha256.is_some()) {
         return None;
     }
     let pin = env::var("CM_FIXTURE_INVENTORY_SHA256").unwrap();
     let package = Package::read(Some((&plan.host, &pin))).unwrap();
+    Some((spawn(&package.worker), package))
+}
+
+fn start(plan: &PreparedPlan, safe: bool) -> Option<(Process, [u8; 16])> {
+    let (mut child, package) = launch(plan.plan(), safe)?;
     let id = session();
-    let mut child = spawn(&package.worker);
     let input = child.0.stdin.as_mut().unwrap();
     input.write_all(&package.greeting()).unwrap();
     input.write_all(&id).unwrap();
