@@ -47,7 +47,7 @@ fn main() -> ExitCode {
     if std::env::args_os().len() != 1
         || io::stdin().is_terminal()
         || io::stdout().is_terminal()
-        || run().is_err()
+        || run().inspect_err(|e| eprintln!("worker failed {e}")).is_err()
     {
         return ExitCode::FAILURE;
     }

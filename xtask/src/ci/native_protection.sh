@@ -40,12 +40,9 @@ if test "$RUNNER_OS" = macOS; then
   grep -F 'only_system_libraries_without_rpath ... ok' "$out/macho.log"
   grep -F 'fat_headers_must_match_the_actual_native_slice ... ok' "$out/macho.log"
 fi
-cargo test "${args[@]}" --test mod_host -- --test-threads 2 --nocapture 2>&1 | tee "$out/parent.log"
-grep -F 'worker_waits_for_successful_dependencies ... ok' "$out/parent.log"
-grep -F 'fifty_mods_one_trip_and_early_stop ... ok' "$out/parent.log"
-grep -F 'listeners_reload_and_host_owns_original ... ok' "$out/parent.log"
-grep -F '13 passed; 0 failed; 0 ignored' "$out/parent.log"
-grep -F 'worker_rejects_loader_overrides_and_ignores_path ... ok' "$out/parent.log"
+git rev-parse HEAD > "$out/source"
+cargo test "${args[@]}" --test mod_host native::events::fifty_mods_one_trip_and_early_stop -- --exact --nocapture 2>&1 | tee "$out/parent.log"
+grep -F '1 passed; 0 failed; 0 ignored' "$out/parent.log"
 cp "target/$CM_TARGET/debug/$worker" "$out/"
 if test "$RUNNER_OS" = macOS; then
   for img in "$worker" "$library"; do

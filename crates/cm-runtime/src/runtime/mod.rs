@@ -306,6 +306,7 @@ impl Hub {
         crate::init_logging()?;
         profile::validate_environment(home)?;
         let prepared = plan::prepare(home)?;
+        eprintln!("worker planned {} mods", prepared.plan().mods.len());
         if prepared.plan().sha256() != generation
             || !prepared
                 .plan()
@@ -322,6 +323,7 @@ impl Hub {
         validate_load(&prepared)?;
         let snapshot = prepared.plan().clone();
         let startup = Startup::Worker(snapshot.dependency_edges.clone());
+        eprintln!("worker activating");
         let hub = Self::activate(home, &config::Options::default(), prepared, startup).await?;
         Ok((hub, snapshot))
     }

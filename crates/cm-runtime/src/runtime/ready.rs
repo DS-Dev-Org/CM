@@ -43,6 +43,7 @@ where
             id
         } else if let Some(done) = jobs.join_next().await {
             let (id, result) = done.map_err(super::worker_error)?;
+            eprintln!("activation {} id={} failure={:?}", instances.len(), id, result.as_ref().err().map(|e| e.to_string()));
             match result {
                 Ok(Some(instance)) => {
                     instances.insert(id.clone(), instance);

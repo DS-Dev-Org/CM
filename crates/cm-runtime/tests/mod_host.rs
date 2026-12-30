@@ -127,8 +127,6 @@ fn spawn(worker: &Path) -> Process {
         command.stdout(Stdio::piped());
         if worker.with_file_name("ready-test").is_dir() {
             command.stderr(Stdio::piped());
-        } else if env::var_os("CM_TEST_ORPHAN").is_none() {
-            command.stderr(Stdio::null());
         }
     } else {
         command
@@ -159,8 +157,9 @@ fn receive(child: &mut Process, expected: [u8; 16]) {
         }
     });
     let response = rx.recv_timeout(TIMEOUT);
-    if response.is_err() {
-        let _ = child.terminate();
+    if let Err(e) = &response {
+        let status = child.terminate();
+        eprintln!("worker {} receive {e:?} {status:?}", child.0.id());
     }
     reader.join().unwrap();
     let (reply, pipe) = response.expect("missing worker response");
