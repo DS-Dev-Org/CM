@@ -1,0 +1,60 @@
+name: M1-18 Linux 双路交付候选
+on:
+  push:
+    branches: [validation/m1-18-musl-delivery]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  check:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CM_SOURCE: ${{ github.sha }}
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: 检查工具与实测并行度
+        run: sh xtask/src/ci/jobs.sh -- rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - name: 核对原生工作进程和静态测试父进程
+        run: bash xtask/src/ci/linux/musl_dynamic.sh
+      - name: 渲染两路候选步骤并验证交接拒绝
+        run: python3 -I -B xtask/src/ci/linux/test_musl_delivery.py | tee target/musl/injection.log
+      - name: 回归现行模板、计划、指纹和交付
+        if: always()
+        run: |
+          mkdir -p target/musl
+          cargo test --locked --target-dir target-xtask -p xtask -- ci::workers:: ci::plan:: ci::fingerprint:: | tee target/musl/xtask.log
+          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed' target/musl/xtask.log
+          python3 -I -B xtask/src/ci/test_delivery.py 2>&1 | tee target/musl/delivery.log
+      - name: 依赖方向、格式和警告
+        if: always() && runner.arch == 'X64'
+        run: |
+          cargo fmt --all --check
+          cargo xtask lint
+          cargo clippy --locked --target-dir target-xtask -p xtask -- -D warnings
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: musl-delivery-${{ runner.arch }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/delivery-check/
+            target/musl/*.log
+            target/musl/verified.json
+            target/musl/source
+            target/musl/bin/
+            target/musl/licenses/
+            target/musl-host/verified.json

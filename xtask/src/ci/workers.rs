@@ -59,6 +59,16 @@ pub(super) fn owner(source: &str) -> Result<&str> {
 }
 
 impl Kind {
+    // 现行渲染只取前半段。候选交付步骤只消费本次构建已核验的两份报告。
+    fn templates(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Standard => include_str!("standard.yml"),
+            Self::Mbx => include_str!("mbx.yml"),
+        }
+        .split_once("@MUSL_DELIVERY@\n")
+        .expect("缺少独立 musl 交付模板")
+    }
+
     pub(super) fn worker(self, owner: &str, platform: &Platform) -> String {
         let suffix = if self == Self::Mbx { "-mbx" } else { "" };
         format!("{owner}/CM-build-{}{suffix}", platform.name)
@@ -76,10 +86,11 @@ fn build_timeout(platform: &Platform) -> &'static str {
 
 pub(super) fn render(source: &str, platform: &Platform, kind: Kind) -> Result<String> {
     owner(source)?;
-    let (name, build) = match kind {
-        Kind::Standard => ("sccache", include_str!("standard.yml")),
-        Kind::Mbx => ("mbx", concat!(include_str!("mbx.yml"), "@ADMISSION@\n")),
+    let name = match kind {
+        Kind::Standard => "sccache",
+        Kind::Mbx => "mbx",
     };
+    let (build, _) = kind.templates();
     let container = platform
         .image
         .map_or_else(String::new, |image| format!("    container: {image}\n"));

@@ -21,3 +21,9 @@
           CM_MBX_CACHE_SAVE_REASON: ${{ steps.mbx.outputs.cache-save-reason }}
           CM_MBX_CACHE_KEY: ${{ steps.mbx.outputs.cache-primary-key }}
         run: cargo xtask ci @PLATFORM@ --stage compile --cache mbx
+@ADMISSION@
+@MUSL_DELIVERY@
+      - name: 固定 mbx 的静态程序与动态运行时
+        run: cargo xtask ci dispatch-plan @PLATFORM@ mbx --musl > "$RUNNER_TEMP/musl-mbx.json"
+      - name: 核验 mbx 实验清单
+        run: python3 -I -B xtask/src/ci/linux/musl_delivery.py mbx "$RUNNER_TEMP/musl-mbx.json"

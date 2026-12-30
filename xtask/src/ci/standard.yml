@@ -21,3 +21,8 @@
         with:
           path: ${{ fromJSON(inputs.plan).cache.sccache.dir }}
           key: ${{ fromJSON(inputs.plan).cache.sccache.key_prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+@MUSL_DELIVERY@
+      - name: 固定标准库的静态程序与动态运行时
+        run: cargo xtask ci dispatch-plan @PLATFORM@ standard --musl > "$RUNNER_TEMP/musl-standard.json"
+      - name: 核验标准库候选清单
+        run: python3 -I -B xtask/src/ci/linux/musl_delivery.py standard "$RUNNER_TEMP/musl-standard.json"

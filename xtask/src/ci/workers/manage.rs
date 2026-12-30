@@ -353,6 +353,18 @@ fn maintenance(action: &str, args: &[String], event: Option<&str>) -> Result<Opt
 }
 
 pub(in crate::ci) fn run(root: &Path, action: &str, args: &[String]) -> Result {
+    if action == "render-musl" {
+        let [name, pipeline] = args else {
+            return Err("需要 Linux 平台和构建类型".into());
+        };
+        let platform = Platform::find(name)?;
+        if !platform.reference.ends_with("-linux-musl") {
+            return Err("仅支持 Linux musl 目标".into());
+        }
+        let (_, steps) = pipeline.parse::<Kind>()?.templates();
+        print!("{}", steps.replace("@PLATFORM@", platform.name));
+        return Ok(());
+    }
     let event = env::var("GITHUB_EVENT_NAME").ok();
     let selected = maintenance(action, args, event.as_deref())?;
     let rows = snapshot(root, None)?;

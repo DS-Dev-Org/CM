@@ -418,7 +418,49 @@ fn cache_inputs(
     Ok((toolchain.to_owned(), cache, mbx))
 }
 
+// 只由构建端在交接前固定。接收端不得根据待恢复的文件重建这份计划。
+fn musl(root: &Path, platform: &Platform, kind: Kind) -> Result<serde_json::Value> {
+    use super::fingerprint::{digest, hash_file};
+    use serde_json::json;
+
+    let target = platform.reference;
+    if !target.ends_with("-linux-musl") {
+        return Err("仅支持 Linux musl 目标".into());
+    }
+    let head = capture(command(root, "git").args(["rev-parse", "HEAD"]))?;
+    let source = std::str::from_utf8(&head.stdout)?.trim();
+    if !candidate::is_sha(source) {
+        return Err("交付来源不完整".into());
+    }
+    let worker = kind.worker(super::workers::owner(candidate::REPOSITORY)?, platform);
+    let component = |role: &str, dir: &str| -> Result<serde_json::Value> {
+        let report = hash_file(&root.join("target").join(dir).join("verified.json"))?;
+        let key = digest(
+            "cm.linux.musl.v1",
+            [
+                ("source", source),
+                ("target", target),
+                ("worker", worker.as_str()),
+                ("role", role),
+                ("report", report.as_str()),
+            ],
+        );
+        Ok(json!({"report": report, "fingerprint": key}))
+    };
+    Ok(json!({
+        "schema": "cm.linux.musl.v1", "purpose": "verification-only",
+        "source": source, "platform": platform.name, "target": target,
+        "pipeline": kind, "worker": worker,
+        "host": component("host", "musl-host")?,
+        "dynamic": component("dynamic", "musl")?,
+    }))
+}
+
 pub(super) fn print(root: &Path, platform: &Platform, kind: Kind, args: &[String]) -> Result {
+    if args == ["--musl"] {
+        println!("{}", musl(root, platform, kind)?);
+        return Ok(());
+    }
     if let [flag, file] = args
         && flag == "--test"
     {

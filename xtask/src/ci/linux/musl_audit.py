@@ -66,30 +66,39 @@ def digest(path):
 def static(path):
     raw = subprocess.check_output(["readelf", "-Whld", path], text=True)
     assert re.search(rf"Machine:\s+{machine}\s*$", raw, re.M)
-    assert not re.search(r"\bINTERP\b|\((?:NEEDED|RPATH|RUNPATH)\)|ld-linux|libc\.so\.6", raw)
+    if re.search(r"\bINTERP\b|\((?:NEEDED|RPATH|RUNPATH)\)|ld-linux|libc\.so\.6", raw):
+        raise ValueError(f"dynamic dependency in static ELF: {path.name}")
     return dict(sha256=digest(path), size=path.stat().st_size, interpreter=[], needed=[])
 
 
-def dynamic(root):
+def libraries(root, example=None):
     loader = f"ld-musl-{arch}.so.1"
-    names = [root / "bin" / name for name in (loader, gcc, "cm-mod-host")]
-    names.append(root / "mods/debug/libexample_tool.so")
+    names = [root / name for name in (loader, gcc, "cm-mod-host")]
+    if example is not None:
+        names.append(example)
     raw = {p.name: read(p) for p in names}
     exports = {gcc: symbols(raw[gcc], False), libc: symbols(raw[loader], False)}
     result = {}
     for p in names:
         result[p.name] = check(raw[p.name], p.name == "cm-mod-host", exports)
         result[p.name]["sha256"] = digest(p)
-    for name in ("libexample_tool.so", "cm-mod-host"):
-        assert libc in result[name]["needed"]
+    assert libc in result["cm-mod-host"]["needed"]
+    if example is not None:
+        assert libc in result[example.name]["needed"]
     assert result[loader]["needed"] == []
+    return result
+
+
+def dynamic(root):
+    loader = f"ld-musl-{arch}.so.1"
+    result = libraries(root / "bin", root / "mods/debug/libexample_tool.so")
     result["parent"] = static(root / "parent")
     assert (root / "system-loader").read_text().strip() == "absent"
     # 用运行器本身的 GNU 程序核对拒绝路径。
     system = read("/bin/true")
     assert "libc.so.6" in system
     try:
-        check(system, True, exports)
+        check(system, True, {})
     except ValueError as error:
         assert "libc.so.6" in str(error)
         result["rejected_gnu"] = str(error)
