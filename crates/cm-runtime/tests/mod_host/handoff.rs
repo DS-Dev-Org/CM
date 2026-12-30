@@ -56,6 +56,7 @@ fn switch(peer: &mut Peer, store: &Store<'_>, base: &str, fail: bool) -> Value {
                 assert_eq!(value(&home), "999");
                 let failed = receipt["generation"].as_str().unwrap();
                 let checkpoint = receipt["state_checkpoint"].as_str().unwrap();
+                assert!(store.restore_worker(base, base, checkpoint).is_err());
                 let restored = store.restore_worker(failed, base, checkpoint).unwrap();
                 assert_eq!(restored["rollback_target"], base);
                 assert_eq!(restored["restored_checkpoint"], checkpoint);
@@ -119,7 +120,10 @@ fn worker_checkpoint_and_failed_handoff() {
     let pid = peer.child.0.id();
     assert_eq!(peer.echo(b"revision"), b"state-handoff-one");
     assert_eq!(peer.echo(b"increment"), b"done");
-    assert_eq!(current["installed"]["example"], initial["installed"]["example"]);
+    assert_eq!(
+        current["installed"]["example"],
+        initial["installed"]["example"]
+    );
     for (mode, before, fail) in [
         ("state-handoff-two", "state-handoff-one", false),
         ("state-handoff-bad", "state-handoff-two", true),
@@ -137,11 +141,20 @@ fn worker_checkpoint_and_failed_handoff() {
         assert_eq!(queued["base_generation"], current["generation"]);
         assert_eq!(queued["queued"], true);
         assert_eq!(queued["committed"], false);
+        assert!(store.worker_change(&"0".repeat(64)).is_err());
         assert_eq!(peer.echo(b"revision"), before.as_bytes());
-        assert_eq!(peer.echo(b"read-count"), if fail { b"42/0" } else { b"42/9" });
+        assert_eq!(
+            peer.echo(b"read-count"),
+            if fail { b"42/0" } else { b"42/9" }
+        );
         let held = peer.submit("fast", b"hold");
         let mut stale = peer.header("event", "example", "echo");
-        current = switch(&mut peer, &store, current["generation"].as_str().unwrap(), fail);
+        current = switch(
+            &mut peer,
+            &store,
+            current["generation"].as_str().unwrap(),
+            fail,
+        );
         assert_eq!(pid, peer.child.0.id());
         assert!(!home.join(".cm-pending.json").exists());
         stale.handle = peer.handle;
@@ -159,7 +172,10 @@ fn worker_checkpoint_and_failed_handoff() {
         }
         services(&mut peer);
         assert_eq!(value(&home), "42");
-        eprintln!("handoff worker={pid} turn={} mode={mode} restored={fail} count=42", peer.turn);
+        eprintln!(
+            "handoff worker={pid} turn={} mode={mode} restored={fail} count=42",
+            peer.turn
+        );
     }
     assert_eq!(
         fs::read_to_string(journal.join("order")).unwrap(),
@@ -182,11 +198,39 @@ fn worker_respects_restart_only() {
     fs::copy(&new.archive, &old.archive).unwrap();
     let next = prepare(&old.home).unwrap().plan().sha256();
     assert_ne!(peer.open.generation, next);
-    peer.request("reload", "example", "echo", next.as_bytes(), "restart_required");
+    peer.request(
+        "reload",
+        "example",
+        "echo",
+        next.as_bytes(),
+        "restart_required",
+    );
     assert_eq!(peer.echo(b"revision"), b"restart-one");
     peer.close(0);
     let mut restarted = connect(&old.home, false);
     assert_eq!(restarted.echo(b"revision"), b"restart-two");
+    restarted.close(0);
+
+    let p = fixture::fixture("normal", false);
+    let mut peer = connect(&p.home, false);
+    fs::write(
+        p.home.join("cm-runtime.toml"),
+        "format_version=2\nenabled=['example']\nmodules.startup.banner=false\n",
+    )
+    .unwrap();
+    let next = prepare(&p.home).unwrap().plan().sha256();
+    peer.request(
+        "reload",
+        "example",
+        "echo",
+        next.as_bytes(),
+        "restart_required",
+    );
+    assert!(peer.plan.extensions.disabled_by("banner").is_none());
+    assert_eq!(peer.echo(b"revision"), b"normal");
+    peer.close(0);
+    let restarted = connect(&p.home, false);
+    assert!(restarted.plan.extensions.disabled_by("banner").is_some());
     restarted.close(0);
     complete();
 }

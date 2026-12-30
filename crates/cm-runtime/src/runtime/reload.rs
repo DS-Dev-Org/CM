@@ -243,14 +243,28 @@ impl Lifecycle {
 
 #[cfg(feature = "mod-host-prototype")]
 impl Revision {
-    fn check_reload(&self, plan: &plan::PreparedPlan, pending: bool) -> Result<(), LoadError> {
+    fn check_reload(
+        &self,
+        old: &plan::Extensions,
+        plan: &plan::PreparedPlan,
+        pending: bool,
+    ) -> Result<(), LoadError> {
         validate_load(plan)?;
         let next = Self::of(plan);
         let dirty = self.changed(&next, pending);
         if let Some(id) = self.restart_reason(&next, &dirty) {
             return Err(LoadError::input("restart_required", id, "restart required"));
         }
-        if !plan.plan().mods.values().any(|m| m.payload_sha256.is_some()) {
+        let mut extensions = plan.plan().extensions.clone();
+        if !preserve_startup(old, &mut extensions).is_empty() {
+            return Err(LoadError::input("restart_required", "", "restart required"));
+        }
+        if !plan
+            .plan()
+            .mods
+            .values()
+            .any(|m| m.payload_sha256.is_some())
+        {
             return Err(profile::failure("empty worker plan"));
         }
         Ok(())
@@ -261,7 +275,7 @@ impl Revision {
 impl plan::PreparedPlan {
     pub(crate) fn check_handoff(&self, next: &Self) -> Result<(), LoadError> {
         validate_load(self)?;
-        Revision::of(self).check_reload(next, true)
+        Revision::of(self).check_reload(&self.plan().extensions, next, true)
     }
 }
 
@@ -280,7 +294,7 @@ impl Hub {
         if next.plan().sha256() != expected {
             return Err(profile::failure("worker reload plan changed"));
         }
-        live.revision.check_reload(&next, false)
+        live.revision.check_reload(&live.extensions, &next, false)
     }
 
     #[cfg(feature = "mod-host-prototype")]
