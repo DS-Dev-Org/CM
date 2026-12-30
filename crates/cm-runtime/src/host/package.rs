@@ -468,6 +468,32 @@ impl VerifiedHost {
         Ok(Some(Self { identity, files }))
     }
 
+    // 旧版程序由调用方独立指定。只比对来源，不向调用方返回可绑定的 Host 身份。
+    #[cfg(feature = "mod-host-prototype")]
+    pub(crate) fn verify_source(
+        &self,
+        host: &ManagedHost,
+        program: &Path,
+        target: &str,
+    ) -> Result<(), LoadError> {
+        let invalid = || LoadError::input("host_identity", "", "invalid migration source");
+        if !program.is_absolute() || host.executable != program {
+            return Err(invalid());
+        }
+        let mut pin = PackagePin::capture_for(host, target)?;
+        // from_record 默认使用本进程目标。这里只比较已核对的旧目标。
+        pin.identity.target.clone_from(&host.target);
+        if pin.identity.codex_version.is_none() {
+            pin.identity
+                .codex_version
+                .clone_from(&self.identity.codex_version);
+        }
+        if self.identity != pin.identity || self.files != pin.members {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(crate) fn verify(&self, host: &ManagedHost) -> Result<&super::HostIdentity, LoadError> {
         let invalid = || LoadError::input("host_identity", "", "managed Host verification failed");
         let executable = loader::current_executable().map_err(|_| invalid())?;
@@ -549,9 +575,13 @@ pub(crate) struct PackagePin {
 
 impl PackagePin {
     pub(crate) fn capture(host: &ManagedHost) -> Result<Self, LoadError> {
+        Self::capture_for(host, loader::TARGET)
+    }
+
+    fn capture_for(host: &ManagedHost, target: &str) -> Result<Self, LoadError> {
         let invalid =
             || LoadError::input("upgrade_package", "", "Host identity or package changed");
-        if host.target != loader::TARGET
+        if host.target != target
             || !loader::digest(&host.executable_sha256)
             || !loader::digest(&host.inventory_sha256)
             || host.executable.file_name() != Some(std::ffi::OsStr::new(EXECUTABLE))

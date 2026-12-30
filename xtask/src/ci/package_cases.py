@@ -108,7 +108,7 @@ def build():
     save(OUT / "reject.json", rejected)
     print("catalogs", SUPPORT, "rejections", [case["case"] for case in rejected])
 
-def packaged_cli(root, program):
+def packaged_cli(root, program, *, capabilities=("runtime.tool.v1", "ui.theme")):
     # 沿用 cm-runtime/tests/fixture/managed.rs 的临时清单。只执行管理命令样本。
     suffix = program.suffix
     exe = root / "bin" / ("cm" + suffix)
@@ -116,7 +116,7 @@ def packaged_cli(root, program):
     shutil.copy2(program, exe)
     save(root / "cm-host.json", {
         "host_build_id": "package-cases", "host_api_version": "0.1.0", "codex_version": "0.175.0",
-        "host_release_id": "package-cases", "capabilities": ["runtime.tool.v1", "ui.theme"], "abis": [],
+        "host_release_id": "package-cases", "capabilities": capabilities, "abis": [],
     })
     files = ["bin/codex-code-mode-host" + suffix, "codex-path/rg" + suffix,
              "dependency-inventory.json", "licenses/test"]

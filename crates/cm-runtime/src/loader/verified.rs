@@ -43,6 +43,32 @@ impl Verified {
 
     pub(crate) fn candidate(&self, path: &Path, expected: &str) -> Result<Candidate, LoadError> {
         let manifest = crate::manifest::parse(self.manifest.as_bytes())?;
+        self.candidate_for(path, expected, manifest)
+    }
+
+    #[cfg(feature = "mod-host-prototype")]
+    pub(crate) fn migration_manifest(
+        &self,
+        path: &Path,
+        expected: &str,
+        target: &str,
+        pins: &mut Vec<InputPin>,
+    ) -> Result<(Manifest, BTreeSet<String>), LoadError> {
+        let manifest = crate::manifest::parse_for(self.manifest.as_bytes(), target)?;
+        let candidate = self.candidate_for(path, expected, manifest)?;
+        let tree = candidate
+            .tree
+            .ok_or_else(|| LoadError::input("input_drift", "", "stored files changed"))?;
+        pins.extend(candidate.pins);
+        Ok((candidate.manifest, tree))
+    }
+
+    fn candidate_for(
+        &self,
+        path: &Path,
+        expected: &str,
+        manifest: Manifest,
+    ) -> Result<Candidate, LoadError> {
         let invalid = |why: &str| LoadError::input("input_drift", &manifest.id, why);
         let identities: BTreeMap<_, _> = self
             .files

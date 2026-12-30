@@ -197,6 +197,45 @@ pub fn root_options(
     Ok((options, None))
 }
 
+/// 独立验收入口只接受列表查询。普通管理命令仍须绑定当前目录中的 Host。
+#[cfg(feature = "gnu-migration")]
+pub fn list_gnu(command: ManagementCommand, home: &Path, program: &Path) -> Result<(), LoadError> {
+    let ManagementCommand::Mod { command, json } = command else {
+        return Err(LoadError::input("migration", "", "expected mod list"));
+    };
+    let result = match command {
+        ModCommand::List => Store::open(OpenOptions {
+            home,
+            config: &config::Options::default(),
+        })
+        .and_then(|store| store.list_gnu(program)),
+        _ => Err(LoadError::input("migration", "", "expected mod list")),
+    };
+    let report = result.inspect_err(|error| {
+        if json {
+            println!("{}", error.json());
+        }
+    })?;
+    if json {
+        println!("{report}");
+    } else {
+        for (id, info) in report["mods"].as_object().unwrap() {
+            if info["rebuild_required"] == true {
+                println!(
+                    "{id} {}  binary.target requires {}, found {}. {}",
+                    info["file"].as_str().unwrap(),
+                    info["expected"].as_str().unwrap(),
+                    info["actual"].as_str().unwrap(),
+                    info["next_action"].as_str().unwrap()
+                );
+            } else {
+                println!("{id}  Data only. No native rebuild required.");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn run(
     command: ManagementCommand,
     cm_home: &Path,

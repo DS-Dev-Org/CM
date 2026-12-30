@@ -1,0 +1,88 @@
+name: M1-18 GNU 只读迁移诊断
+on:
+  push:
+    branches: [validation/m1-18-gnu-migration]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  check:
+    if: github.repository == 'DS-Dev-Org/CM'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 准备快检
+        run: |
+          sh xtask/src/ci/jobs.sh
+          mkdir -p target/migration-check
+          git rev-parse HEAD > target/migration-check/source
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - name: 格式检查
+        run: cargo fmt --all --check | tee target/migration-check/format.log
+      - name: 依赖与警告检查
+        if: always()
+        run: |
+          cargo xtask lint
+          cargo clippy --locked -p cm-cli --features gnu-migration --lib --example package-case -- -D warnings
+          cargo clippy --locked -p cm-runtime -p cargo-cm -p cm-cli --lib --examples --tests -- -D warnings
+      - name: 清单、目录、安装及管理命令回归
+        if: always()
+        run: |
+          (cd tests/mods/example-tool && cargo build --locked --lib --target-dir ../../../target/case-mods)
+          export CM_TEST_MODS_TARGET_DIR="$PWD/target/case-mods"
+          cargo test --locked -p cm-runtime --lib --test store --test upgrade -- --test-threads 2 2>&1 | tee target/migration-check/runtime.log
+          cargo test --locked -p cm-cli --lib 2>&1 | tee target/migration-check/cli.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: migration-check-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: target/migration-check/
+  migration:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-26.04, host: x86_64-unknown-linux-gnu, target: x86_64-unknown-linux-musl}
+          - {runner: ubuntu-26.04-arm, host: aarch64-unknown-linux-gnu, target: aarch64-unknown-linux-musl}
+    name: migration-${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CM_HOST: ${{ matrix.host }}
+      CM_TARGET: ${{ matrix.target }}
+      CM_SOURCE: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 20
+      - name: 准备原生与 musl 工具链
+        run: |
+          sh xtask/src/ci/jobs.sh
+          rustup toolchain install 1.95.0 --profile minimal --target "$CM_TARGET"
+      - name: 安装 GNU 包、只读诊断与重建
+        run: |
+          mkdir -p target/gnu-migration
+          bash xtask/src/ci/gnu_migration.sh 2>&1 | tee target/gnu-migration/migration.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: migration-${{ matrix.target }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: target/gnu-migration/

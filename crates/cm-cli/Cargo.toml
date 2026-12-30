@@ -6,6 +6,9 @@ license = "MPL-2.0"
 description = "CM 的命令行接口。This is not an official OpenAI project."
 publish = false
 
+[features]
+gnu-migration = ["cm-runtime/mod-host-prototype"]
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 cm-runtime = { path = "../cm-runtime" }

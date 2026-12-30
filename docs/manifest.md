@@ -48,12 +48,14 @@ release_notes = "Portable theme fixture"
 
 ## 原生包与贡献
 
-每个归档只包含一份与当前目标匹配的动态库，命名为 `<id>-<version>-<平台>.cmod`。`[binary]` 必填 `path`、`size`、`sha256`、`target`、`cpu`、`entry = "cm_mod_entry"`。macOS 使用 `.dylib`，不填写 `glibc_min` 或 `windows_min`。Linux 写 `glibc_min = "主.次"`，Windows 写 `windows_min = "主.次.构建号"`，两者互斥。
+每个原生归档只包含一份与当前目标匹配的动态库，命名为 `<id>-<version>-<平台>.cmod`。`[binary]` 必填 `path`、`size`、`sha256`、`target`、`cpu`、`entry = "cm_mod_entry"`。Windows 写 `windows_min = "主.次.构建号"`。macOS 与 Linux musl 都省略 `glibc_min` 和 `windows_min`。
+
+下表列出本分支作者工具的目标。旧 GNU 版 Linux 使用 `x86_64-unknown-linux-gnu` 或 `aarch64-unknown-linux-gnu`，并带有 `glibc_min`。两代包短名相同，禁止混用。见 [Linux 迁移指南](linux-migration.md)。
 
 | 平台 | target | cpu | 后缀 |
 | --- | --- | --- | --- |
-| linux-x64 | x86_64-unknown-linux-gnu | x86-64 | .so |
-| linux-arm64 | aarch64-unknown-linux-gnu | armv8-a | .so |
+| linux-x64 | x86_64-unknown-linux-musl | x86-64 | .so |
+| linux-arm64 | aarch64-unknown-linux-musl | armv8-a | .so |
 | windows-x64 | x86_64-pc-windows-msvc | x86-64 | .dll |
 | windows-arm64 | aarch64-pc-windows-msvc | armv8-a | .dll |
 | macos-x64 | x86_64-apple-darwin | x86-64 | .dylib |

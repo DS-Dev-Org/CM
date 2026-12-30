@@ -6,4 +6,6 @@
 
 通过标准输入运行 `cm mod config translate --stdin api_key` 交给 CM 存储。请先用 `cm mod doctor` 确认系统钥匙串可用，参阅[设置存储说明](../../../docs/user-guide.md)。切回 `backend=offline` 即停止服务调用。
 
-在本目录运行 `cargo cm test` 和 `cargo cm pack`。安装方法见[作者指南](../../../docs/author-guide.md)。本示例采用 MIT 许可，并非 OpenAI 官方项目。
+在本目录执行 `cargo cm test` 和 `cargo cm pack`。在 Linux x64 上用 `cargo cm check translate-0.1.0-linux-x64.cmod` 核对生成的包。ARM64 使用 `linux-arm64` 后缀。这个版本的作者工具生成 musl 包，旧 GNU 版 CM 用户请先阅读[迁移指南](../../../docs/linux-migration.md)。
+
+其他平台的安装方法见[作者指南](../../../docs/author-guide.md)。本示例采用 MIT 许可，并非 OpenAI 官方项目。

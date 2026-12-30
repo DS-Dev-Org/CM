@@ -6,9 +6,13 @@
 
 | 系统 | x86-64 | ARM64 |
 | --- | --- | --- |
-| Linux（glibc） | `linux-x64` | `linux-arm64` |
+| Linux（按 CM 版本核对 GNU 或 musl） | `linux-x64` | `linux-arm64` |
 | Windows（MSVC） | `windows-x64` | `windows-arm64` |
 | macOS | `macos-x64` | `macos-arm64` |
+
+### Linux 升级前
+
+GNU 旧版与 musl 候选的文件名后缀相同。先向发布方核对完整目标，再按架构取一个匹配的包。使用旧版时继续配套使用旧版的包和目录。遇到 `binary.target` 不匹配时索取对应架构的重建包，保留旧安装和数据。无需另装 libc、修改系统加载器或自行编译。见 [Linux 迁移指南](linux-migration.md)。
 
 ### macOS 安装与已知限制
 
@@ -68,12 +72,11 @@ cm mod remove translate
 
 ## 修改设置
 
-在 TUI 输入 `/cm config` 查看面板，用 `/cm config translate target_lang=en` 编辑普通字段。面板由作者在 `mod.toml` 中声明的类型、默认值、说明和密钥标记生成。命令行也可以查看和修改。
+在 TUI 输入 `/cm config` 查看面板，用 `/cm config translate backend=offline` 编辑普通字段。面板由作者在 `mod.toml` 中声明的类型、默认值、说明和密钥标记生成。命令行也可以查看和修改。
 
 ```sh
 cm mod config translate
-cm mod config translate target_lang=en
-cm mod config translate attempts=3
+cm mod config translate backend=offline
 ```
 
 字符串值直接填写，整数、数字和布尔值按声明输入。类型不匹配时会指出字段。设置从下一轮对话起生效。

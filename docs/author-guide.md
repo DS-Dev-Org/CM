@@ -71,7 +71,7 @@ cm mod install ./hello-0.1.0-linux-x64.cmod
 cm mod list --json
 ```
 
-`cargo cm check` 也可以在项目目录直接运行。它检查清单、ABI、`cm_api`、系统库和 glibc 发布基线。本机生成的包可能要求新版 glibc。若报告高于 2.28，请在 manylinux_2_28 容器重建并复查，再分发给其他 Linux 用户。Windows MSVC 请保留模板的 `.cargo/config.toml`。
+`cargo cm check` 也可以在项目目录直接运行。它检查清单、ABI、`cm_api`、实际载荷和系统库。此候选的 Linux 作者工具按构建机架构生成动态 musl 库，拒绝 GNU 目标、`glibc_min` 和依赖 glibc 的载荷。请按[迁移指南](linux-migration.md)准备目标工具链，分开保存新旧归档。配套的正式 Host 切换前，请勿向 GNU 用户分发新包。Windows MSVC 请保留模板的 `.cargo/config.toml`。
 
 macOS 使用 `__DATA,__cm_meta` 保存声明。只允许系统库路径 `/usr/lib/` 和 `/System/Library/`，不要添加 `LC_RPATH` 或相对加载路径。用目标架构的作者工具分别构建并运行 `cargo cm check`。通用动态库会提取本机切片，两个架构分别发布 `macos-arm64` 和 `macos-x64` 包。
 

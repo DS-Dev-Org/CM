@@ -307,6 +307,70 @@ pub(crate) fn bound_host(home: &Path) -> Result<Option<crate::host::HostIdentity
     Ok(Some(identity))
 }
 
+#[cfg(feature = "mod-host-prototype")]
+impl super::Store<'_> {
+    /// 仅比较旧版安装和当前 musl 目标。不绑定旧 Host，不解析设置或执行原生代码。
+    pub fn list_gnu(&self, program: &Path) -> Result<super::Report, LoadError> {
+        use serde_json::json;
+
+        let home = self.0.home;
+        let current = crate::package::managed_identity()?;
+        let arch = current
+            .target
+            .strip_suffix("-unknown-linux-musl")
+            .ok_or_else(|| failure("migration requires musl"))?;
+        let target = format!("{arch}-unknown-linux-gnu");
+        if program == current.executable || !managed(home)? {
+            return Err(failure("expected an existing managed home"));
+        }
+        let (mut active, pin) = read_active(home)?;
+        let verified = active
+            .verified_host
+            .take()
+            .ok_or_else(|| failure("missing Host verification"))?;
+        verified
+            .verify_source(&active.host, program, &target)
+            .map_err(|_| LoadError::input("host_identity", "", "invalid migration source"))?;
+        let mut source = snapshot_record(home, false, active, pin)?;
+        let mut mods = BTreeMap::new();
+        let mut trees = Vec::new();
+        for (id, path, sha) in source.packages() {
+            let (manifest, tree) = source.generation.verified[&id]
+                .migration_manifest(&path, &sha, &target, &mut source.pins)
+                .map_err(|_| failure("invalid source object"))?;
+            trees.push((path, tree));
+            if manifest.id != id {
+                return Err(failure("source object ID mismatch"));
+            }
+            let info = if let Some(binary) = manifest.binary {
+                // 自定义文件名可能含敏感文本。非标准路径只指出声明文件。
+                let name = if binary.path == "payload.so" {
+                    "payload.so"
+                } else {
+                    "mod.toml"
+                };
+                let action = format!("Rebuild with the {} toolchain.", current.target);
+                json!({"rebuild_required":true, "file":format!("store/{sha}/{name}"),
+                    "field":"binary.target", "actual":binary.target, "expected":current.target,
+                    "next_action":action})
+            } else {
+                json!({"rebuild_required":false})
+            };
+            mods.insert(id, info);
+        }
+        for (path, tree) in trees {
+            if loader::directory_entries(&path).as_ref() != Ok(&tree) {
+                return Err(failure("source inventory changed"));
+            }
+        }
+        source.revalidate()?;
+        Ok(crate::diagnostics::metadata(json!({
+            "command":"list", "generation":source.generation_id, "mods":mods,
+            "already_native_executed":false
+        })))
+    }
+}
+
 fn read_active(home: &Path) -> Result<(Active, InputPin), LoadError> {
     let (bytes, active_pin) =
         loader::read_input(&home.join("current"), LIMIT).map_err(|e| failure(&e))?;
