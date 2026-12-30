@@ -24,12 +24,20 @@ fn build(root: &Path) -> Result<Vec<u8>> {
     }) {
         return Err("cargo cm pack does not run mod build scripts".into());
     }
-    let output = cargo()
+    let mut command = cargo();
+    if author::MOD_TARGET.ends_with("-linux-musl") {
+        command.args([
+            "--config",
+            &format!("target.{}.rustflags=['-C','target-feature=-crt-static']", author::MOD_TARGET),
+        ]);
+    }
+    let output = command
         .args(["build", "--lib", "--message-format=json-render-diagnostics"])
+        .args(["--target", author::MOD_TARGET])
         .stderr(Stdio::inherit())
         .output()?;
     if !output.status.success() {
-        return Err("cargo build failed".into());
+        return Err(format!("cargo build failed for {}", author::MOD_TARGET).into());
     }
     for line in output
         .stdout
@@ -177,7 +185,7 @@ pub(super) fn project(check: bool) -> Result<()> {
     let manifest = toml::to_string(&t)?;
     author::check_manifest(manifest.as_bytes(), check)?;
     fs::File::create_new(stage.join("mod.toml"))?.write_all(manifest.as_bytes())?;
-    let (name, bytes) = cm_runtime::pack_cmod(stage)?;
+    let (name, bytes) = author::pack(stage)?;
     if check {
         println!("Checked {name}");
     } else {

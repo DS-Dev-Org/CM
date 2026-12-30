@@ -9,9 +9,6 @@
         "entry": {
           "type": "string"
         },
-        "glibc_min": {
-          "type": "string"
-        },
         "path": {
           "type": "string"
         },
@@ -24,6 +21,14 @@
           "type": "integer"
         },
         "target": {
+          "enum": [
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin"
+          ],
           "type": "string"
         },
         "windows_min": {

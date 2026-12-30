@@ -35,7 +35,7 @@ fn verified_bytes_survive_replacement_and_source_is_unlocked() {
     let path = home.join("mods").join(fixture.file_name().unwrap());
     std::fs::copy(fixture, &path).unwrap();
     let (bytes, _) = read_input(&path, MAX_PAYLOAD).unwrap();
-    let binary = dl::describe_binary(&bytes).unwrap();
+    let binary = dl::describe_binary(&bytes, dl::TARGET).unwrap();
     let dependencies = native_dependencies(&binary, &bytes).unwrap();
     std::fs::write(&path, b"replacement").unwrap();
     #[cfg(windows)]
@@ -70,7 +70,7 @@ fn native_library_rejects_wrong_machine_before_loading() {
     let file = cm_test_support::build_test_mod("example-tool").unwrap();
     let bytes = std::fs::read(file).unwrap();
     let mut image = dl::native_image(&bytes).unwrap().to_vec();
-    let binary = dl::describe_binary(&image).unwrap();
+    let binary = dl::describe_binary(&image, dl::TARGET).unwrap();
     native_dependencies(&binary, &image).unwrap();
     #[cfg(target_os = "linux")]
     image[18..20].fill(0);

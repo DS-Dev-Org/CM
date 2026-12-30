@@ -22,12 +22,17 @@ mod pe;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
-pub const TARGET: &str = "x86_64-unknown-linux-musl";
+// 作者工具可以运行在 GNU 系统上。打包的目标由架构决定。
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub const MOD_TARGET: &str = "x86_64-unknown-linux-musl";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub const MOD_TARGET: &str = "aarch64-unknown-linux-musl";
+#[cfg(not(target_os = "linux"))]
+pub const MOD_TARGET: &str = TARGET;
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+pub const TARGET: &str = MOD_TARGET;
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
-#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "aarch64"))]
-pub const TARGET: &str = "aarch64-unknown-linux-musl";
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
 pub const TARGET: &str = "aarch64-unknown-linux-gnu";
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -133,6 +138,10 @@ pub(super) fn native_dependencies(
     binary: &crate::manifest::Binary,
     bytes: &[u8],
 ) -> Result<Vec<String>, String> {
+    if binary.target == MOD_TARGET {
+        return elf::check_musl(bytes, &binary.glibc_min)
+            .map_err(|e| format!("{e}. Rebuild for {MOD_TARGET}."));
+    }
     elf::check_declared(bytes, &binary.glibc_min)
 }
 
@@ -164,22 +173,30 @@ pub(crate) fn native_image(bytes: &[u8]) -> Result<&[u8], String> {
     Ok(bytes)
 }
 
-pub(crate) fn describe_binary(bytes: &[u8]) -> Result<crate::manifest::Binary, String> {
+pub(crate) fn describe_binary(
+    bytes: &[u8],
+    target: &str,
+) -> Result<crate::manifest::Binary, String> {
     let binary = crate::manifest::Binary {
         path: format!("payload.{}", std::env::consts::DLL_EXTENSION),
-        target: TARGET.into(),
+        target: target.into(),
         cpu: CPU.into(),
         entry: "cm_mod_entry".into(),
         size: bytes.len() as u64,
         sha256: crate::loader::hash(bytes),
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        glibc_min: elf::glibc_min(bytes)?,
+        glibc_min: if target == TARGET {
+            elf::glibc_min(bytes)?
+        } else {
+            String::new()
+        },
         #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
         glibc_min: String::new(),
         windows_min: cfg!(windows).then(|| "10.0.19041".into()),
     };
-    #[cfg(any(windows, target_os = "macos", target_env = "musl"))]
-    native_dependencies(&binary, bytes)?;
+    if target == MOD_TARGET {
+        native_dependencies(&binary, bytes).map_err(|e| format!("{}: {e}", binary.path))?;
+    }
     Ok(binary)
 }
 

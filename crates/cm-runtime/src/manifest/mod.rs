@@ -32,6 +32,7 @@ pub(crate) struct Binary {
     pub target: String,
     pub entry: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub glibc_min: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_min: Option<String>,
@@ -291,6 +292,10 @@ pub(crate) struct Manifest {
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, crate::LoadError> {
+    parse_for(bytes, loader::TARGET)
+}
+
+pub(crate) fn parse_for(bytes: &[u8], target: &str) -> Result<Manifest, crate::LoadError> {
     let invalid = |owner: &str, message: &str| {
         let mut error = crate::LoadError::input("manifest_parse", owner, message);
         error.resource = Some("mod.toml".into());
@@ -323,16 +328,42 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, crate::LoadError> {
             ));
         }
     }
+    if target.ends_with("-linux-musl")
+        && value.get("binary").and_then(|b| b.get("glibc_min")).is_some()
+    {
+        return Err(invalid(
+            &owner,
+            &format!("binary.glibc_min: remove this field and rebuild for {target}"),
+        ));
+    }
     let manifest: Manifest = value
         .try_into()
         .map_err(|_| invalid(&owner, "manifest: invalid fields"))?;
+    if let Some(binary) = &manifest.binary
+        && binary.target != target
+    {
+        return Err(invalid(
+            &owner,
+            &format!("binary.target: package requires {}, host is {target}", binary.target),
+        ));
+    }
     manifest.validate().map_err(|e| invalid(&owner, &e))?;
     Ok(manifest)
 }
 
 #[cfg(feature = "schema")]
 pub fn schema() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(Manifest)).expect("清单 schema 可序列化")
+    let mut schema =
+        serde_json::to_value(schemars::schema_for!(Manifest)).expect("清单 schema 可序列化");
+    schema["$defs"]["Binary"]["properties"]["target"]["enum"] = serde_json::json!([
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+    ]);
+    schema
 }
 
 pub(crate) fn valid_entry_name(entry: &str) -> bool {
@@ -393,13 +424,6 @@ impl Manifest {
             if !loader::digest(&binary.sha256) || !(1..=loader::MAX_PAYLOAD).contains(&binary.size)
             {
                 return Err("binary: invalid SHA-256 or size".into());
-            }
-            if binary.target != loader::TARGET {
-                return Err(format!(
-                    "binary.target: package requires {}, host is {}",
-                    binary.target,
-                    loader::TARGET
-                ));
             }
             if binary.cpu != loader::CPU {
                 return Err("binary.cpu: unsupported CPU baseline".into());

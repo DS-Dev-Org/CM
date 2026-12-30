@@ -148,9 +148,13 @@ pub(crate) fn digest(value: &str) -> bool {
 }
 
 pub(crate) fn read_manifest(package: &Path) -> Result<(Manifest, InputPin), crate::LoadError> {
+    read_manifest_for(package, TARGET)
+}
+
+fn read_manifest_for(package: &Path, target: &str) -> Result<(Manifest, InputPin), crate::LoadError> {
     let (bytes, pin) = read_input(&package.join("mod.toml"), MAX_MANIFEST)
         .map_err(|e| crate::LoadError::input("manifest_parse", "", &e))?;
-    let manifest = crate::manifest::parse(&bytes)?;
+    let manifest = crate::manifest::parse_for(&bytes, target)?;
     Ok((manifest, pin))
 }
 
@@ -388,6 +392,10 @@ pub(crate) fn directory_entries(package: &Path) -> Result<BTreeSet<String>, Stri
 }
 
 pub(crate) fn candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
+    candidate_for(package, TARGET)
+}
+
+pub(crate) fn candidate_for(package: &Path, target: &str) -> Result<Candidate, crate::LoadError> {
     let invalid = |message: String| crate::LoadError::input("manifest_parse", "", &message);
     if package.extension().is_none_or(|s| s != "cmod") {
         return Err(invalid("package: expected a .cmod archive".into()));
@@ -400,15 +408,19 @@ pub(crate) fn candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
     if raw.len() as u64 > MAX_MANIFEST {
         return Err(invalid("manifest: byte limit".into()));
     }
-    let manifest = crate::manifest::parse(raw)?;
+    let manifest = crate::manifest::parse_for(raw, target)?;
     let manifest_sha256 = hash(raw);
     collect_candidate(package, manifest, manifest_sha256, files, vec![pin], None)
 }
 
 // 托管存储把验证后的归档内容解包到私有内容寻址目录。
 pub(crate) fn stored_candidate(package: &Path) -> Result<Candidate, crate::LoadError> {
+    stored_candidate_for(package, TARGET)
+}
+
+fn stored_candidate_for(package: &Path, target: &str) -> Result<Candidate, crate::LoadError> {
     let invalid = |message: String| crate::LoadError::input("manifest_parse", "", &message);
-    let (manifest, pin) = read_manifest(package)?;
+    let (manifest, pin) = read_manifest_for(package, target)?;
     let manifest_sha256 = pin.sha256().to_owned();
     let tree = directory_entries(package).map_err(invalid)?;
     let mut files = BTreeMap::new();
@@ -452,7 +464,14 @@ fn attachment_limit(manifest: &Manifest, path: &str) -> u64 {
 
 /// 使用受验证的目录快照生成可发布的 .cmod 文件名和 ZIP 字节。
 pub fn pack_cmod(source: &Path) -> Result<(String, Vec<u8>), crate::LoadError> {
-    let candidate = stored_candidate(source)?;
+    pack_for(source, TARGET)
+}
+
+pub(crate) fn pack_for(
+    source: &Path,
+    target: &str,
+) -> Result<(String, Vec<u8>), crate::LoadError> {
+    let candidate = stored_candidate_for(source, target)?;
     let manifest = &candidate.manifest;
     let invalid = |message: &str| crate::LoadError::input("package_write", &manifest.id, message);
     if manifest.format_version != crate::manifest::FORMAT {

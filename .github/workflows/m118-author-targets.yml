@@ -1,0 +1,95 @@
+name: M1-18 作者工具与单目标包
+on:
+  push:
+    branches: [validation/m1-18-author-targets]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  check:
+    if: github.repository == 'DS-Dev-Org/CM'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 读取逻辑处理器数量
+        run: sh xtask/src/ci/jobs.sh
+      - name: 准备快检
+        run: |
+          mkdir -p target/author-check
+          git rev-parse HEAD > target/author-check/source
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - name: 格式检查
+        run: cargo fmt --all --check | tee target/author-check/format.log
+      - name: 生成物与依赖
+        if: always()
+        run: |
+          cargo xtask gen
+          git diff -- schemas/mod.schema.json | tee target/author-check/schema.diff
+          git diff --exit-code
+          cargo xtask gen --check
+          cargo xtask lint
+          cargo clippy --locked -p cm-runtime -p cargo-cm --lib --tests -- -D warnings
+      - name: 当前入口与打包回归
+        if: always()
+        run: |
+          (cd tests/mods/example-tool && cargo build --locked --lib --target-dir ../../../target/author-mod)
+          export CM_TEST_MODS_TARGET_DIR="$PWD/target/author-mod"
+          cargo test --locked -p cm-runtime --lib --test ext_tools --test runtime -- --test-threads 2 2>&1 | tee target/author-check/direct.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: author-check-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: target/author-check/
+  author:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-26.04, host: x86_64-unknown-linux-gnu, target: x86_64-unknown-linux-musl}
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CM_HOST: ${{ matrix.host }}
+      CM_TARGET: ${{ matrix.target }}
+      CM_SOURCE: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 读取逻辑处理器数量
+        run: sh xtask/src/ci/jobs.sh
+      - name: 准备对应目标的工具链
+        run: |
+          rustup set default-host "$CM_HOST"
+          rustup toolchain install 1.95.0 --profile minimal --target "$CM_TARGET"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            echo "CARGO_HOME=C:/cmc" >> "$GITHUB_ENV"
+            echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
+          fi
+      - name: 创建、测试与检查单目标包
+        run: |
+          mkdir -p target/author-targets
+          bash xtask/src/ci/author_targets.sh 2>&1 | tee target/author-targets/author.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: author-${{ matrix.target }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: target/author-targets/

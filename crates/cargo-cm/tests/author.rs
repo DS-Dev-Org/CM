@@ -395,14 +395,10 @@ fn new_test_pack_update_and_rejections() {
         c["parameters"]["properties"]["name"]["type"].as_str(),
         Some("string")
     );
-    let too_new = m["binary"].get("glibc_min").is_some_and(|v| {
-        let (a, b) = v.as_str().unwrap().split_once('.').unwrap();
-        (a.parse::<u32>().unwrap(), b.parse::<u32>().unwrap()) > (2, 28)
-    });
-    let report = cm(&dir, &["check"], !too_new);
-    if too_new {
-        assert!(report.contains("manylinux_2_28"), "{report}");
-    }
+    assert_eq!(m["binary"]["target"].as_str(), Some(author::MOD_TARGET));
+    assert!(m["binary"].get("glibc_min").is_none());
+    cm(&dir, &["check"], true);
+    cm(&dir, &["check", file.file_name().unwrap().to_str().unwrap()], true);
     assert!(!sentinel.exists());
     let before = fs::read(&file).unwrap();
     let mut damaged = before.clone();
@@ -415,8 +411,12 @@ fn new_test_pack_update_and_rejections() {
     let package = home.join("mods").join(file.file_name().unwrap());
     fs::write(&package, &before).unwrap();
     call(&home, "hello, cm");
-    assert!(sentinel.exists());
-    fs::remove_file(&sentinel).unwrap();
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        assert!(!sentinel.exists());
+    } else {
+        assert!(sentinel.exists());
+        fs::remove_file(&sentinel).unwrap();
+    }
     fs::write(src, code.replace("hello, {}", "hi, {}")).unwrap();
     cm(&dir, &["pack"], true);
     assert!(!sentinel.exists());
@@ -490,9 +490,14 @@ fn invoke_native() {
         .build()
         .unwrap()
         .block_on(async {
-            let hub = runtime::Hub::load(home, &config::Options::default())
-                .await
-                .unwrap();
+            let loaded = runtime::Hub::load(home, &config::Options::default()).await;
+            if cfg!(all(target_os = "linux", target_env = "gnu")) {
+                // 现役 GNU 入口不能直载作者生成的 musl 库。动态 musl 作业实跑下面两版。
+                let error = loaded.err().expect("GNU host loaded a musl mod");
+                assert_eq!(error.field.as_deref(), Some("binary.target"), "{error}");
+                return;
+            }
+            let hub = loaded.unwrap();
             let thread = hub.thread();
             let turn = thread.turn();
             let input = br#"{"phase":"call","tool":"greet","arguments":{"name":"cm"}}"#;

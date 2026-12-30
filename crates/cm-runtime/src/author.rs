@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub use cm_abi::{ABI_MAJOR, ABI_MINOR, MAX_RESOURCE_BYTES};
+pub use loader::dl::MOD_TARGET;
 
 pub fn read_payload(path: &Path) -> Result<Vec<u8>, String> {
     // Cargo 可能用硬链接发布编译产物。只从同一个打开的文件读一次，随后验证并打包这份快照。
@@ -32,7 +33,11 @@ pub fn read_payload(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 pub fn binary(bytes: &[u8]) -> Result<toml::Value, String> {
-    toml::Value::try_from(loader::dl::describe_binary(bytes)?).map_err(|e| e.to_string())
+    toml::Value::try_from(loader::dl::describe_binary(bytes, MOD_TARGET)?).map_err(|e| e.to_string())
+}
+
+pub fn pack(source: &Path) -> Result<(String, Vec<u8>), crate::LoadError> {
+    loader::pack_for(source, MOD_TARGET)
 }
 
 pub fn resource(root: &Path, path: &str) -> Result<Vec<u8>, String> {
@@ -54,7 +59,7 @@ pub fn digest(bytes: &[u8]) -> String {
     loader::hash(bytes)
 }
 
-fn validate(m: &manifest::Manifest, baseline: bool) -> Vec<String> {
+fn validate(m: &manifest::Manifest) -> Vec<String> {
     let mut errors = Vec::new();
     let version = semver::Version::new(ABI_MAJOR.into(), ABI_MINOR.into(), 0);
     let compat = &m.compat;
@@ -110,21 +115,12 @@ fn validate(m: &manifest::Manifest, baseline: bool) -> Vec<String> {
             ));
         }
     }
-    if baseline
-        && let Some(b) = &m.binary
-        && manifest::system_version(&b.glibc_min) > Some((2, 28))
-    {
-        errors.push(format!(
-            "GLIBC_{} exceeds the glibc 2.28 baseline. Build in a manylinux_2_28 container.",
-            b.glibc_min
-        ));
-    }
     errors
 }
 
-pub fn check_manifest(bytes: &[u8], baseline: bool) -> Result<(), String> {
-    let m = manifest::parse(bytes).map_err(|e| e.message)?;
-    let errors = validate(&m, baseline);
+pub fn check_manifest(bytes: &[u8], _baseline: bool) -> Result<(), String> {
+    let m = manifest::parse_for(bytes, MOD_TARGET).map_err(|e| e.message)?;
+    let errors = validate(&m);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -133,8 +129,8 @@ pub fn check_manifest(bytes: &[u8], baseline: bool) -> Result<(), String> {
 }
 
 pub fn check_archive(path: &Path) -> Result<(), String> {
-    let candidate = loader::candidate(path).map_err(|e| e.message)?;
-    let mut errors = validate(&candidate.manifest, true);
+    let candidate = loader::candidate_for(path, MOD_TARGET).map_err(|e| e.message)?;
+    let mut errors = validate(&candidate.manifest);
     if let Err(e) = candidate.verify() {
         errors.push(e);
     }
