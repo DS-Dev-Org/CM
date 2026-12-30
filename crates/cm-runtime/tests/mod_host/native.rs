@@ -201,7 +201,8 @@ impl Peer {
             assert!(self.resolve(&h));
         }
         if matches!(op, "wait" | "cancel" | "poll") && status != "pending" {
-            self.pending.remove(&u64::from_le_bytes(data.try_into().unwrap()));
+            self.pending
+                .remove(&u64::from_le_bytes(data.try_into().unwrap()));
         }
         reply
     }

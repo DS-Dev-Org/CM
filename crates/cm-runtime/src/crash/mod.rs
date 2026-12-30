@@ -35,16 +35,27 @@ impl Session {
                         return Ok(());
                     }
                     let name = marker(&fault.owner);
-                    if !dir
-                        .path
-                        .join(&name)
-                        .try_exists()
-                        .map_err(|e| e.to_string())?
+                    #[cfg(feature = "mod-host-prototype")]
+                    let stale = if crate::package::in_worker() {
+                        read(home, &fault.owner)?
+                            .filter(|(old, _)| !old.can_disable())
+                            .map(|(_, identity)| identity)
+                    } else {
+                        None
+                    };
+                    #[cfg(not(feature = "mod-host-prototype"))]
+                    let stale = None;
+                    if stale.is_some()
+                        || !dir
+                            .path
+                            .join(&name)
+                            .try_exists()
+                            .map_err(|e| e.to_string())?
                     {
                         let bytes = crate::profile::canonical(&fault);
                         let temp = crate::profile::temporary("crash");
                         let mut staged = crate::fs::StagedFile::write(&dir.file, &temp, &bytes)?;
-                        if !staged.publish(&name, None)? {
+                        if !staged.publish(&name, stale)? {
                             return Err("crash marker already present".into());
                         }
                         dir.sync()?;

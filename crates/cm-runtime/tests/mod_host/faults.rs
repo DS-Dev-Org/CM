@@ -117,7 +117,10 @@ fn panic_stays_local() {
     assert_eq!(peer.child.0.id(), pid);
     assert!(peer.diagnostics().contains("broken disabled: panic in"));
     let mut next = connect(&home, false);
-    assert_eq!(next.request("event", "broken", "echo", b"back", "ok"), b"back");
+    assert_eq!(
+        next.request("event", "broken", "echo", b"back", "ok"),
+        b"back"
+    );
     assert_eq!(next.echo(b"read-count"), b"21/0");
     next.close(0);
     assert!(markers(&home).is_empty());
@@ -134,6 +137,18 @@ fn loss(id: &str) {
         .unwrap()
         .with_file_name("faults-test")
         .join("effects");
+    let located = id == "fault-test";
+    if located {
+        use sha2::{Digest, Sha256};
+        // 旧版会按回调名写停用记录。它不能阻止启动，也不能遮蔽之后的真实故障。
+        connect(&home, false).close(0);
+        let name = format!("disabled-{:x}.json", Sha256::digest(b"broken"));
+        let legacy = json!({
+            "address":0, "callback":"legacy", "code":1, "code_range":[0,0],
+            "generation":"1".repeat(64), "in_module":false, "instruction":7, "owner":"broken"
+        });
+        fs::write(home.join("crash").join(name), legacy.to_string()).unwrap();
+    }
     let mut peer = connect(&home, false);
     let pid = peer.child.0.id();
     let session = peer.open.session;
@@ -141,7 +156,10 @@ fn loss(id: &str) {
     assert_eq!(peer.echo(b"read-count"), b"42/9");
     let held = peer.submit("example", b"hold");
     peer.settle("poll", "example", held, "pending");
-    assert_eq!(peer.request("event", "broken", "echo", b"live", "ok"), b"live");
+    assert_eq!(
+        peer.request("event", "broken", "echo", b"live", "ok"),
+        b"live"
+    );
     handoff::exclusive(&home);
     let data = b"worker-fault";
     let h = peer.begin("event", "broken", id, data);
@@ -171,7 +189,6 @@ fn loss(id: &str) {
         assert!(!peer.resolve(&reply.request));
     }
     assert!(peer.fail_pending().is_empty());
-    let located = id == "fault-test";
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -209,6 +226,7 @@ fn loss(id: &str) {
         assert_eq!(files.len(), 1);
         let record: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
         assert_eq!(record["owner"], "broken");
+        assert_eq!(record["callback"], "service (broken/fault-test)");
         assert_eq!(record["in_module"], true);
         assert_eq!(record["address"], 0);
         let pc = record["instruction"].as_u64().unwrap();
@@ -230,14 +248,6 @@ fn loss(id: &str) {
         );
         assert_eq!(restored.echo(b"read-count"), b"21/0");
         restored.close(0);
-        // 旧版在无法定位指令时也会按回调名写停用记录。
-        let mut legacy = record;
-        legacy["in_module"] = json!(false);
-        legacy["code_range"] = json!([0, 0]);
-        fs::write(&files[0], serde_json::to_vec(&legacy).unwrap()).unwrap();
-        let mut old = connect(&home, false);
-        assert_eq!(old.request("event", "broken", "echo", b"ok", "ok"), b"ok");
-        old.close(0);
     } else {
         assert!(files.is_empty() && !log.contains("cm mod enable"));
         assert_eq!(answer, b"live");
