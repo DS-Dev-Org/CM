@@ -53,6 +53,10 @@ mod 可在任意 worker 调用 `HostApi.complete`。宿主仅接收同一请求�
 
 周期任务在收到完成事件后用新句柄再次请求定时器。回调遵守实例的重入设置。实例结束后，尚未执行的定时任务失效。
 
+### 工作进程与工具审批
+
+[独立审批用例](mod-host-approvals.md)沿用原生 ABI v1。函数表、原生句柄和借用指针都留在加载进程。工作进程返回工具包装结果或已登记规则的答复，不能以 `Event_Complete`、成功状态或额外字段授予工具权限。父进程依据正在等待的请求、最终参数和本次有效计划关联答复。断连或取消以后，成功回复也不能恢复执行权。
+
 ## Canvas
 
 宿主以 `Event_Canvas` 传入 `CanvasSize`。mod 通过 `push_frame` 提交从 `first_row` 开始的 `row_count` 行，按行排列 `columns × row_count` 个字符格。格子包含 UTF-8 字形、颜色、样式和可选超链接 ID。宽字形用 `CELL_WIDE` 标记，同一行紧随一格 `CELL_CONTINUATION`，续格的字形为空。超链接 ID 为零表示无链接，其余 ID 对应该帧的 `Hyperlink`。

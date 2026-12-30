@@ -1,0 +1,68 @@
+name: M1-18 审批与原工具隔离用例
+on:
+  push:
+    branches: [validation/m1-18-approval-cases]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  review:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-26.04, host: x86_64-unknown-linux-gnu}
+          - {runner: windows-2025, host: x86_64-pc-windows-msvc}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      CM_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 工具链和本机并行度
+        run: |
+          set -euo pipefail
+          sh xtask/src/ci/jobs.sh
+          bash xtask/src/ci/setup.sh "$CM_HOST" rustup component add rustfmt
+      - name: 编译测试库与独立驱动
+        run: |
+          set -euo pipefail
+          mkdir -p target/evidence/fixture/debug
+          rustc -vV | tee target/evidence/rust.txt
+          grep -Fx "host: $CM_HOST" target/evidence/rust.txt
+          cp crates/cm-runtime/examples/m118_approval.rs target/evidence/formatted.rs
+          rustfmt --edition 2024 --config skip_children=true target/evidence/formatted.rs
+          (cd tests/mods/example-tool && cargo build --locked --release --lib --target-dir ../../../target/m118-mod)
+          cargo build --locked --release -p cm-runtime --example m118_approval
+          exe=m118_approval
+          lib=libexample_tool.so
+          if [[ $RUNNER_OS == Windows ]]; then exe=m118_approval.exe; lib=example_tool.dll; fi
+          cp "target/m118-mod/release/$lib" target/evidence/fixture/debug/
+          cp "target/release/examples/$exe" target/evidence/
+      - name: 核对宿主审批、敏感请求拒绝和一次执行
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $private = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'target/evidence-temp')
+          $env:TEMP = $env:TMP = $env:TMPDIR = $private.FullName
+          $env:CM_TEST_MODS_TARGET_DIR = (Get-Item -LiteralPath 'target/evidence/fixture').FullName
+          if ($IsWindows -and [IO.Path]::GetTempPath().TrimEnd('\') -ne $private.FullName) { throw 'Unexpected temp directory' }
+          $env:CM_GIT = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+          & $env:CM_GIT init --quiet target/empty-repo
+          if ($LASTEXITCODE -ne 0) { throw 'Empty repository required' }
+          & ./target/evidence/m118_approval
+      - name: 保留实编程序、动态库与逐项回执
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: approval-${{ matrix.host }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/evidence/
+          if-no-files-found: error
+          retention-days: 14
