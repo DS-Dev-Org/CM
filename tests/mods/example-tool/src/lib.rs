@@ -181,12 +181,11 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
     if id == b"panic-wrap" {
         panic!("test wrapper panic")
     }
-    if bytes
-        .windows(br#""point":"input.submit""#.len())
-        .any(|s| s == br#""point":"input.submit""#)
+    if bytes.first() == Some(&b'{')
+        && let Ok(event) = codex_modloader::from_slice::<codex_modloader::Value>(bytes)
+        && event["point"] == "input.submit"
     {
         state.counter.fetch_add(1, Ordering::Relaxed);
-        let event = codex_modloader::from_slice::<codex_modloader::Value>(bytes).unwrap();
         if id == b"check" {
             if event["text"] == "reject" {
                 return finish(request.handle, Status::Cancelled as u32, b"");

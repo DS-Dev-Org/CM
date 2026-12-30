@@ -17,6 +17,8 @@ mod managed;
 mod native;
 #[path = "../src/bin/cm-mod-host/protocol.rs"]
 mod protocol;
+#[path = "fixture/theme.rs"]
+mod theme;
 #[cfg(feature = "mod-host-prototype")]
 #[path = "../src/bin/cm-mod-host/wire.rs"]
 mod wire;
@@ -348,7 +350,7 @@ fn native_plans_have_separate_workers() {
     fs::remove_file(selection).unwrap();
     fs::remove_file(&p.archive).unwrap();
     assert!(start(&prepare(&p.home).unwrap(), false).is_none());
-    fixture::theme(&p.home, "dawn");
+    theme::install(&p.home, "dawn");
     let data = prepare(&p.home).unwrap();
     assert_eq!(data.plan().mods.len(), 1);
     assert!(start(&data, false).is_none());

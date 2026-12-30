@@ -10,6 +10,8 @@ mod extensions;
 mod fixture;
 #[path = "fixture/managed.rs"]
 mod managed;
+#[path = "fixture/theme.rs"]
+mod theme;
 use cm_runtime::{
     config::Options,
     store::{Change, Inspect, OpenOptions, Store},
@@ -153,10 +155,9 @@ fn scan_and_upgrade_above_fifty_mods() {
     .unwrap();
     store.change(Change::Scan).unwrap();
     let inputs = cm_test_support::TempHome::new().unwrap();
-    fs::create_dir(inputs.path().join("mods")).unwrap();
     let mut variants = Vec::new();
     for n in 0..51 {
-        let file = fixture::theme(inputs.path(), &format!("theme-{n}"));
+        let file = theme::install(inputs.path(), &format!("theme-{n}"));
         fs::copy(&file, home.join("mods").join(file.file_name().unwrap())).unwrap();
         variants.push(file);
     }

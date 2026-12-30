@@ -74,7 +74,9 @@ fn connect(home: &Path, wrong: bool) -> Peer {
 }
 
 fn read_listeners(child: &mut Process, plan: &RuntimePlan) -> Listeners {
-    let mask: Vec<bool> = wire::read(child.0.stdout.as_mut().unwrap()).unwrap().unwrap();
+    let mask: Vec<bool> = wire::read(child.0.stdout.as_mut().unwrap())
+        .unwrap()
+        .unwrap();
     Listeners::new(plan, &mask).unwrap()
 }
 

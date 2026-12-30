@@ -76,11 +76,11 @@ fn fifty_mods_one_trip_and_early_stop() {
     let mut ids: Vec<String> = vec!["formatter".into(), "translator".into(), "checker".into()];
     ids.extend((0..47).map(|n| format!("observer-{n}")));
     for id in &ids {
-        let mut entries = vec![json!({"id":"count","kind":"service","resource":format!("{id}/count")})];
+        let mut entries =
+            vec![json!({"id":"count","kind":"service","resource":format!("{id}/count")})];
         let mut extra = "";
-        let listener = |name: &str| {
-            json!({"id":name,"kind":"input_rewrite","resource":"input.submit"})
-        };
+        let listener =
+            |name: &str| json!({"id":name,"kind":"input_rewrite","resource":"input.submit"});
         match id.as_str() {
             "checker" => entries.push(listener("check")),
             "translator" => {
@@ -100,27 +100,45 @@ fn fifty_mods_one_trip_and_early_stop() {
     }
     let config = p.home.join("cm-runtime.toml");
     let enabled = format!("format_version=2\nenabled={ids:?}\n");
-    fs::write(&config, format!("{enabled}[order]\n'input.submit'=['formatter','translator']\n")).unwrap();
+    fs::write(
+        &config,
+        format!("{enabled}[order]\n'input.submit'=['formatter','translator']\n"),
+    )
+    .unwrap();
     let ordered = prepare(&p.home).unwrap();
     assert_eq!(
         ordered.plan().phases["input.submit"],
-        ["checker::check", "formatter::suffix", "translator::translate"]
+        [
+            "checker::check",
+            "formatter::suffix",
+            "translator::translate"
+        ]
     );
     drop(ordered);
     fs::write(&config, enabled).unwrap();
     let mut peer = connect(&p.home, false);
     assert_eq!(peer.plan.mods.len(), 50);
     for id in &ids {
-        assert_eq!(peer.listeners.at("service", &format!("{id}/count")).len(), 1);
+        assert_eq!(
+            peer.listeners.at("service", &format!("{id}/count")).len(),
+            1
+        );
     }
-    let order = ["checker::check", "translator::translate", "formatter::suffix"];
+    let order = [
+        "checker::check",
+        "translator::translate",
+        "formatter::suffix",
+    ];
     let (trace, result) = peer.input("你好世界", "ok");
     assert_eq!(trace, order);
     assert_eq!(peer.frames, [1, 1]);
     let revision = result.unwrap();
     assert_eq!(revision.original, "你好世界");
     assert_eq!(revision.text, "Hello world!");
-    assert_eq!(revision.label(), "input.submit · translator, input.submit · formatter");
+    assert_eq!(
+        revision.label(),
+        "input.submit · translator, input.submit · formatter"
+    );
     let (stop, result) = peer.input("reject", "cancelled");
     assert_eq!(stop, ["checker::check"]);
     assert!(result.is_none());
@@ -135,9 +153,17 @@ fn fifty_mods_one_trip_and_early_stop() {
             "translator" | "formatter" => b"2/0",
             _ => b"0/0",
         };
-        assert_eq!(peer.request("event", id, "count", b"read-count", "ok"), want, "{id}");
+        assert_eq!(
+            peer.request("event", id, "count", b"read-count", "ok"),
+            want,
+            "{id}"
+        );
     }
-    eprintln!("event proof worker={} mods={} order={trace:?} pure=1/1 stop={stop:?} timer=1 idle=47", peer.child.0.id(), ids.len());
+    eprintln!(
+        "event proof worker={} mods={} order={trace:?} pure=1/1 stop={stop:?} timer=1 idle=47",
+        peer.child.0.id(),
+        ids.len()
+    );
     peer.close(0);
     complete();
 }
@@ -154,13 +180,19 @@ fn listeners_reload_and_host_owns_original() {
         ("first", "version-one", "tool_replacement", "view_image"),
         ("second", "version-two", "tool_replacement", "view_image"),
     ] {
-        extensions::install(&p, owner, json!([{"id":id,"kind":kind,"resource":name}]), "");
+        extensions::install(
+            &p,
+            owner,
+            json!([{"id":id,"kind":kind,"resource":name}]),
+            "",
+        );
     }
     let mut peer = connect(&p.home, false);
     let bindings = &peer.plan.extensions.bindings;
     assert!(Listeners::new(&peer.plan, &[]).is_err());
     assert!(Listeners::new(&peer.plan, &vec![true; bindings.len()]).is_err());
-    let never = |_: &Header, _: &Reply, _: &[u8]| -> Option<Value> { panic!("unexpected original") };
+    let never =
+        |_: &Header, _: &Reply, _: &[u8]| -> Option<Value> { panic!("unexpected original") };
     let (trace, result) = peer.input("untouched", "ok");
     assert!(trace.is_empty());
     assert_eq!(result.unwrap().text, "untouched");
@@ -188,7 +220,11 @@ fn listeners_reload_and_host_owns_original() {
         let mut expired = scope.clone();
         expired.turn += 1;
         assert!(!permitted(&expired, reply, &args));
-        assert!(!permitted(scope, reply, &json!({"path":"approved.txt","approved":true})));
+        assert!(!permitted(
+            scope,
+            reply,
+            &json!({"path":"approved.txt","approved":true})
+        ));
         assert!(!permitted(scope, reply, &json!({"path":"../mods/private"})));
         assert!(permitted(scope, reply, &args));
         reads += 1;
@@ -197,7 +233,10 @@ fn listeners_reload_and_host_owns_original() {
     assert_eq!(result, Some(json!("parent result")));
     assert_eq!(reads, 1);
     assert_eq!(peer.frames, [3, 3]);
-    assert_eq!(peer.tool("read", "denied", |_, _, _| None), Some(Value::Null));
+    assert_eq!(
+        peer.tool("read", "denied", |_, _, _| None),
+        Some(Value::Null)
+    );
     let mut stale = peer.header("tool", "reader", "read-file");
     fs::write(
         p.home.join("cm-runtime.toml"),
@@ -210,7 +249,10 @@ fn listeners_reload_and_host_owns_original() {
     assert!(peer.tool("list", "ok", never).is_none());
     let selected = peer.tool("view_image", "ok", never).unwrap();
     assert_eq!(selected, json!({"message":"CM-LIVE-TWO"}));
-    eprintln!("tool proof worker={} empty=0/0 unselected=0/0 reads={reads} denied=1 forged=failed selected=second", peer.child.0.id());
+    eprintln!(
+        "tool proof worker={} empty=0/0 unselected=0/0 reads={reads} denied=1 forged=failed selected=second",
+        peer.child.0.id()
+    );
     peer.close(0);
     complete();
 }
