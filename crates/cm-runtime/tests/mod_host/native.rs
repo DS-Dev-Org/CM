@@ -4,7 +4,10 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 包内测试父进程只读计划、路由有界消息并检查回执，不能加载原生 mod。
-use super::wire::{self, Header, Open, Reply};
+#[path = "events.rs"]
+mod events;
+
+use super::wire::{self, Header, Listeners, Open, Reply};
 use super::{
     Package, Process, TIMEOUT, assert_eof, complete, extensions, fixture, packaged_test, receive,
     session, spawn,
@@ -32,6 +35,8 @@ struct Peer {
     turn: u64,
     handle: u64,
     timers: u32,
+    listeners: Listeners,
+    frames: [usize; 2],
 }
 
 fn connect(home: &Path, wrong: bool) -> Peer {
@@ -50,10 +55,15 @@ fn connect(home: &Path, wrong: bool) -> Peer {
     input.write_all(&header).unwrap();
     input.write_all(&session).unwrap();
     wire::write(input, &open).unwrap();
-    if !wrong {
+    let listeners = if wrong {
+        Listeners::default()
+    } else {
         receive(&mut child, session);
-    }
+        read_listeners(&mut child, &plan)
+    };
     Peer {
+        listeners,
+        frames: [0; 2],
         child,
         open,
         plan,
@@ -63,7 +73,23 @@ fn connect(home: &Path, wrong: bool) -> Peer {
     }
 }
 
+fn read_listeners(child: &mut Process, plan: &RuntimePlan) -> Listeners {
+    let mask: Vec<bool> = wire::read(child.0.stdout.as_mut().unwrap()).unwrap().unwrap();
+    Listeners::new(plan, &mask).unwrap()
+}
+
 impl Peer {
+    fn reload(&mut self, owner: &str, id: &str) {
+        let plan = prepare(&self.open.home).unwrap().plan().clone();
+        let generation = plan.sha256();
+        assert_ne!(generation, self.open.generation);
+        self.request("reload", owner, id, generation.as_bytes(), "ok");
+        self.listeners = read_listeners(&mut self.child, &plan);
+        self.open.generation = generation;
+        self.plan = plan;
+        self.turn += 1;
+    }
+
     fn header(&self, op: &str, owner: &str, id: &str) -> Header {
         let m = &self.plan.mods[owner];
         Header {
@@ -82,36 +108,58 @@ impl Peer {
         }
     }
 
-    fn send(&mut self, h: &Header, bytes: &[u8], want: &str) -> Vec<u8> {
+    fn exchange(
+        &mut self,
+        h: &Header,
+        bytes: &[u8],
+        want: &str,
+        mut callback: impl FnMut(&Reply, &[u8]) -> (&'static str, Vec<u8>),
+    ) -> Vec<u8> {
         let input = self.child.0.stdin.as_mut().unwrap();
         let output = self.child.0.stdout.as_mut().unwrap();
         wire::write(input, h).unwrap();
         input.write_all(bytes).unwrap();
         input.flush().unwrap();
+        self.frames[0] += 1;
         loop {
             let mut reply: Reply = wire::read(output)
                 .unwrap()
                 .expect("worker closed reply pipe");
-            assert_eq!(reply.request, *h);
             let data = wire::body(output, reply.size).unwrap();
-            if reply.status != "timer" {
+            self.frames[1] += 1;
+            if !matches!(reply.status.as_str(), "timer" | "original") {
+                assert_eq!(reply.request, *h);
                 assert_eq!(reply.status, want, "{} {} {}", h.op, h.owner, h.handle);
                 return data;
             }
+            let (status, answer) = callback(&reply, &data);
+            reply.status = status.into();
+            reply.size = answer.len() as u64;
+            wire::write(input, &reply).unwrap();
+            input.write_all(&answer).unwrap();
+            input.flush().unwrap();
+            self.frames[0] += 1;
+        }
+    }
+
+    fn send(&mut self, h: &Header, bytes: &[u8], want: &str) -> Vec<u8> {
+        let mut timers = self.timers;
+        let data = self.exchange(h, bytes, want, |reply, data| {
+            assert_eq!(reply.request, *h);
+            assert_eq!(reply.status, "timer");
             assert_eq!(h.owner, "fast");
             assert_eq!(h.contribution, "echo");
             assert_eq!(bytes, b"timer");
             assert_eq!(data.len(), 16);
             let timer = u64::from_le_bytes(data[..8].try_into().unwrap());
             let millis = u64::from_le_bytes(data[8..].try_into().unwrap());
-            assert_eq!((timer, millis), (100 + u64::from(self.timers), 10));
-            self.timers += 1;
+            assert_eq!((timer, millis), (100 + u64::from(timers), 10));
+            timers += 1;
             thread::sleep(Duration::from_millis(millis));
-            reply.status = "fired".into();
-            reply.size = 8;
-            wire::write(input, &reply).unwrap();
-            input.write_all(&timer.to_le_bytes()).unwrap();
-        }
+            ("fired", timer.to_le_bytes().to_vec())
+        });
+        self.timers = timers;
+        data
     }
 
     fn request(&mut self, op: &str, owner: &str, id: &str, data: &[u8], status: &str) -> Vec<u8> {
@@ -277,13 +325,7 @@ fn bounded_events_resources_and_reload() {
     let old = peer.header("event", "example", "echo");
     let replacement = fixture::fixture("two", false);
     fs::copy(&replacement.archive, &p.archive).unwrap();
-    let next = prepare(&p.home).unwrap().plan().clone();
-    let generation = next.sha256();
-    assert_ne!(generation, peer.open.generation);
-    peer.request("reload", "example", "echo", generation.as_bytes(), "ok");
-    peer.open.generation = generation;
-    peer.plan = next;
-    peer.turn += 1;
+    peer.reload("example", "echo");
     let mut stale = old;
     stale.handle = peer.handle;
     peer.send(&stale, &[], "rejected");

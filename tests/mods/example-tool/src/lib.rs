@@ -89,6 +89,13 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
         return;
     }
     if request.event == Event::Complete as u32 {
+        if request.handle == 105 {
+            return finish(
+                state.outstanding.swap(0, Ordering::Relaxed),
+                request.status,
+                br#"{"text":"Hello world"}"#,
+            );
+        }
         if request.handle == 104 {
             let data = unsafe { std::slice::from_raw_parts(request.data.data, request.data.len) };
             let handle = state.outstanding.swap(0, Ordering::Relaxed);
@@ -174,6 +181,24 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
     if id == b"panic-wrap" {
         panic!("test wrapper panic")
     }
+    if bytes
+        .windows(br#""point":"input.submit""#.len())
+        .any(|s| s == br#""point":"input.submit""#)
+    {
+        state.counter.fetch_add(1, Ordering::Relaxed);
+        let event = codex_modloader::from_slice::<codex_modloader::Value>(bytes).unwrap();
+        if id == b"check" {
+            if event["text"] == "reject" {
+                return finish(request.handle, Status::Cancelled as u32, b"");
+            }
+            return ok(b"{}");
+        }
+        if id == b"translate" && event["text"] == "timed" {
+            state.outstanding.store(request.handle, Ordering::Relaxed);
+            send(host, 105, b"cm/timer", &10_u64.to_le_bytes());
+            return;
+        }
+    }
     if let Some(value) = translation::handle(id, bytes).or_else(|| security::handle(id, bytes)) {
         return ok(value.to_string().as_bytes());
     }
@@ -195,6 +220,9 @@ unsafe fn dispatch_inner(context: *mut c_void, raw: *const Request) {
         b"filter" if bytes.windows(b"provider-hit".len()).any(|s|s==b"provider-hit")=>
             return ok(br#"{"action":"replace","result":"filtered-hit"}"#),
         b"filter"=>return ok(br#"{"action":"continue"}"#),
+        b"read-file" if after=>return ok(br#"{"action":"continue"}"#),
+        b"read-file"=>return ok(br#"{"action":"rewrite","arguments":{"path":"approved.txt"}}"#),
+        b"forge"=>return ok(br#"{"action":"rewrite","arguments":{"path":"approved.txt"},"approved":true}"#),
         b"wrap" if after=>return ok(br#"{"action":"replace","result":{"message":"wrapped"}}"#),
         b"wrap"=>return ok(br#"{"action":"rewrite","arguments":"updated"}"#),
         b"pass"=>return ok(br#"{"action":"continue"}"#),

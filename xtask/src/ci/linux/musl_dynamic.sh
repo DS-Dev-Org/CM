@@ -76,7 +76,9 @@ export CM_TEST_MUSL_BUNDLE="$out/bin" CM_TEST_MODS_TARGET_DIR="$out/mods"
 "$out/parent" --test-threads 2 --nocapture 2>&1 | tee "$out/parent.log"
 grep -F "worker_rejects_loader_overrides_and_ignores_path ... ok" "$out/parent.log"
 grep -F 'worker_waits_for_successful_dependencies ... ok' "$out/parent.log"
-grep -F '11 passed; 0 failed; 0 ignored' "$out/parent.log"
+grep -F 'fifty_mods_one_trip_and_early_stop ... ok' "$out/parent.log"
+grep -F 'listeners_reload_and_host_owns_original ... ok' "$out/parent.log"
+grep -F '13 passed; 0 failed; 0 ignored' "$out/parent.log"
 cp LICENSE-APACHE LICENSE-MIT LICENSE-MPL NOTICE "$out/licenses/"
 
 # 许可证随验证记录保存，版本取自包含实际二进制的 Alpine 镜像。

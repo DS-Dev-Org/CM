@@ -4,7 +4,9 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 只传计划归属、代次和有界字节。管道读到半条记录必须结束会话。
+use cm_runtime::plan::{Binding, RuntimePlan};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
@@ -33,6 +35,60 @@ pub struct Header {
     pub manifest: String,
     pub payload: String,
     pub size: u64,
+}
+
+impl Header {
+    pub fn for_binding(&self, plan: &RuntimePlan, b: &Binding) -> Self {
+        let owner = &plan.mods[&b.owner];
+        Self {
+            owner: b.owner.clone(),
+            contribution: b.contribution.id.clone(),
+            manifest: owner.manifest_sha256.clone(),
+            payload: owner.payload_sha256.clone().expect("native listener"),
+            ..self.clone()
+        }
+    }
+}
+
+// 两侧从已核对的同一代计划构表。工作进程只能去掉未就绪项，不能新增或重排。
+#[derive(Default)]
+pub struct Listeners(BTreeMap<&'static str, BTreeMap<String, Vec<Binding>>>);
+
+impl Listeners {
+    pub fn new(plan: &RuntimePlan, ready: &[bool]) -> io::Result<Self> {
+        let mut table = Self::default();
+        if ready.len() != plan.extensions.bindings.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        for (b, &live) in plan.extensions.bindings.iter().zip(ready) {
+            if live {
+                if !b.active || plan.mods[&b.owner].payload_sha256.is_none() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                table
+                    .0
+                    .entry(b.point)
+                    .or_default()
+                    .entry(b.resource().into())
+                    .or_default()
+                    .push(b.clone());
+            }
+        }
+        Ok(table)
+    }
+
+    pub fn at(&self, point: &str, resource: &str) -> &[Binding] {
+        self.0
+            .get(point)
+            .and_then(|group| group.get(resource))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn tool(&self, name: &str) -> Option<&Binding> {
+        self.at("tool.wrap", name)
+            .first()
+            .or_else(|| self.at("tool.replace", name).first())
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug)]

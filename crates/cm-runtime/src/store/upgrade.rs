@@ -191,12 +191,6 @@ impl super::Store<'_> {
             home,
             config: options,
         } = self.0;
-        if variants.len() > 32 {
-            return Err(failure(
-                "upgrade_variant",
-                "variant count exceeds installed package limit",
-            ));
-        }
         let target_host = package::managed_identity()?;
         let target_package = package::PackagePin::capture(&target_host)?;
         let executable =

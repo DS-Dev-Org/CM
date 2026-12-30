@@ -197,41 +197,6 @@ fn session() -> [u8; 16] {
     id
 }
 
-fn install_theme(home: &Path) {
-    let dir = home.with_file_name("theme");
-    fs::create_dir(&dir).unwrap();
-    fs::write(
-        dir.join("mod.toml"),
-        r##"format_version=4
-id="dawn"
-kind="sdk"
-version="1.0.0"
-cm_api="^1.0"
-[compat]
-abi_major=1
-abi_minor_min=0
-abi_minor_max=0
-host_api_min="0.0.0"
-required_capabilities=["ui.theme"]
-[provenance]
-repository="https://example.org/test"
-revision="0000000000000000000000000000000000000000"
-license="MIT"
-release_notes="theme"
-[[contributions]]
-kind="theme"
-id="colors"
-capability="ui.theme"
-resource="ui.theme"
-[contributions.styles."diff.added"]
-fg="#123456"
-"##,
-    )
-    .unwrap();
-    let (name, data) = cm_runtime::pack_cmod(&dir).unwrap();
-    fs::write(home.join("mods").join(name), data).unwrap();
-}
-
 fn packaged_test(test: &str) {
     let h = managed::Harness::new();
     let root = h.exe.parent().unwrap().parent().unwrap();
@@ -383,7 +348,7 @@ fn native_plans_have_separate_workers() {
     fs::remove_file(selection).unwrap();
     fs::remove_file(&p.archive).unwrap();
     assert!(start(&prepare(&p.home).unwrap(), false).is_none());
-    install_theme(&p.home);
+    fixture::theme(&p.home, "dawn");
     let data = prepare(&p.home).unwrap();
     assert_eq!(data.plan().mods.len(), 1);
     assert!(start(&data, false).is_none());

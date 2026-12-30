@@ -73,9 +73,6 @@ fn inventory_dir(
         let name = entry?
             .into_string()
             .map_err(|_| "package path is not UTF-8")?;
-        if packages.len() >= 32 {
-            return Err("runtime set exceeds 32 packages".into());
-        }
         let package = open_at(&directory, std::ffi::OsStr::new(&name), false)?;
         let metadata = information(&package)?;
         if !name.ends_with(".cmod") || !metadata.regular || metadata.links != 1 {

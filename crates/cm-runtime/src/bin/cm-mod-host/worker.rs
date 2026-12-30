@@ -5,7 +5,8 @@
 
 //! 仅在显式启用的进程原型中使用。原生函数表和 Request 都不离开本进程。
 use super::protocol::Result;
-use super::wire::{self, Header, Open, Reply};
+use super::wire::{self, Header, Listeners, Open, Reply};
+use cm_runtime::ext::content::{MessageId, Revision};
 use cm_runtime::plan::RuntimePlan;
 use cm_runtime::runtime::{DispatchError, Hub, Request, Turn, WorkerTimer};
 use cm_runtime::ui::{Buffer, Rect};
@@ -17,7 +18,14 @@ use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(20);
 
-fn valid(h: &Header, open: &Open, plan: &RuntimePlan, turn: u64, handle: u64) -> bool {
+fn valid(
+    h: &Header,
+    open: &Open,
+    plan: &RuntimePlan,
+    listeners: &Listeners,
+    turn: u64,
+    handle: u64,
+) -> bool {
     if h.version != 2
         || h.session != open.session
         || h.worker != std::process::id()
@@ -41,7 +49,15 @@ fn valid(h: &Header, open: &Open, plan: &RuntimePlan, turn: u64, handle: u64) ->
     if h.manifest != owner.manifest_sha256 || owner.payload_sha256.as_ref() != Some(&h.payload) {
         return false;
     }
+    let anchor = |first: &cm_runtime::plan::Binding| {
+        first.owner == h.owner && first.contribution.id == h.contribution
+    };
     match h.op.as_str() {
+        "input" => listeners
+            .at("input.submit", "input.submit")
+            .first()
+            .is_some_and(anchor),
+        "tool" => listeners.tool(b.resource()).is_some_and(anchor),
         "key" => b.resource() == "ctrl+g" && h.size <= 32,
         "frame" => b.resource() == "ui.slot.statusbar.right" && h.size == 0,
         "reload" => h.size == 64,
@@ -123,20 +139,128 @@ async fn response(
     }
 }
 
+async fn tool(
+    hub: &Hub,
+    plan: &RuntimePlan,
+    listeners: &Listeners,
+    h: &Header,
+    data: &[u8],
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<()> {
+    let name = plan
+        .extensions
+        .bindings
+        .iter()
+        .find(|b| b.owner == h.owner && b.contribution.id == h.contribution)
+        .ok_or("missing tool")?
+        .resource();
+    let Ok(call) = hub.prepare_tool(name, serde_json::from_slice(data)?).await else {
+        return send(output, h, "failed", &[]);
+    };
+    let original = if call.result.is_none() {
+        let wrapper = listeners
+            .at("tool.wrap", name)
+            .last()
+            .ok_or("missing wrapper")?;
+        let scope = h.for_binding(plan, wrapper);
+        send(
+            output,
+            &scope,
+            "original",
+            &serde_json::to_vec(&call.arguments)?,
+        )?;
+        let reply: Reply = wire::read(input)?.ok_or("missing tool reply")?;
+        if reply.request != scope {
+            return Err("foreign tool reply".into());
+        }
+        if reply.status == "denied" && reply.size == 0 {
+            return send(output, h, "denied", &[]);
+        }
+        if reply.status != "executed" {
+            return Err("invalid tool reply".into());
+        }
+        serde_json::from_slice(&wire::body(input, reply.size)?)?
+    } else {
+        serde_json::Value::Null
+    };
+    match call.finish(original.clone()).await {
+        Ok(value) => send(
+            output,
+            h,
+            "ok",
+            &serde_json::to_vec(&value.unwrap_or(original))?,
+        ),
+        Err(_) => send(output, h, "failed", &[]),
+    }
+}
+
 struct Requests {
+    listeners: Listeners,
     _thread: cm_runtime::runtime::Thread,
     turn: Turn,
     pending: BTreeMap<u64, (Header, Request)>,
 }
 
 impl Requests {
-    fn new(hub: &Hub) -> Self {
+    fn publish(hub: &Hub, plan: &RuntimePlan, output: &mut impl Write) -> Result<Self> {
+        let active = hub.extensions();
+        let ready: Vec<_> = plan
+            .extensions
+            .bindings
+            .iter()
+            .map(|b| {
+                plan.mods[&b.owner].payload_sha256.is_some()
+                    && active.active(&b.owner, &b.contribution.id)
+            })
+            .collect();
+        let listeners = Listeners::new(plan, &ready)?;
+        wire::write(output, &ready)?;
         let thread = hub.thread();
-        Self {
+        Ok(Self {
+            listeners,
             turn: thread.turn(),
             _thread: thread,
             pending: BTreeMap::new(),
+        })
+    }
+
+    async fn submit_input(
+        &self,
+        plan: &RuntimePlan,
+        h: &Header,
+        data: &[u8],
+        timers: &mut Receiver<WorkerTimer>,
+        input: &mut impl Read,
+        output: &mut impl Write,
+    ) -> Result<()> {
+        let (id, text): (MessageId, String) = serde_json::from_slice(data)?;
+        let mut revision = Revision::new("user", &text);
+        let mut trace = Vec::new();
+        let mut status = "ok";
+        for b in self.listeners.at("input.submit", "input.submit") {
+            let bytes = revision.input_message(b, &id);
+            let Ok(mut req) = self
+                .turn
+                .dispatch(&b.owner, &b.contribution.id, bytes, WAIT)
+            else {
+                status = "failed";
+                break;
+            };
+            trace.push(b.key());
+            let scope = h.for_binding(plan, b);
+            status = match response(&mut req, &scope, timers, input, output).await? {
+                Ok(reply) if revision.apply_reply(b, &reply).is_ok() => continue,
+                Err(DispatchError::Cancelled | DispatchError::Mod(cm_abi::Status::Cancelled)) => {
+                    "cancelled"
+                }
+                Err(DispatchError::Timeout) => "timeout",
+                _ => "failed",
+            };
+            break;
         }
+        let result = (trace, (status == "ok").then_some(revision));
+        send(output, h, status, &serde_json::to_vec(&result)?)
     }
 
     async fn event(
@@ -209,13 +333,12 @@ impl Requests {
 pub async fn run(mut open: Open, input: &mut impl Read, output: &mut impl Write) -> Result<()> {
     let mut timers = cm_runtime::runtime::worker_timers();
     let (mut hub, mut plan) = Hub::load_worker(&open.home, &open.generation).await?;
-    let mut calls = Requests::new(&hub);
     let mut turn = 1;
     let mut expected = 1;
     output.write_all(&open.session)?;
-    output.flush()?;
+    let mut calls = Requests::publish(&hub, &plan, output)?;
     while let Some(h) = wire::read::<Header>(input)? {
-        if !valid(&h, &open, &plan, turn, expected) {
+        if !valid(&h, &open, &plan, &calls.listeners, turn, expected) {
             if h.size != 0 {
                 return Err("invalid request".into());
             }
@@ -229,6 +352,12 @@ pub async fn run(mut open: Open, input: &mut impl Read, output: &mut impl Write)
             continue;
         }
         match h.op.as_str() {
+            "input" => {
+                calls
+                    .submit_input(&plan, &h, &bytes, &mut timers, input, output)
+                    .await?
+            }
+            "tool" => tool(&hub, &plan, &calls.listeners, &h, &bytes, input, output).await?,
             "key" => {
                 if bytes != b"ctrl+g" || !hub.ui().route("ctrl+g", true) {
                     return Err("unbound key".into());
@@ -246,10 +375,10 @@ pub async fn run(mut open: Open, input: &mut impl Read, output: &mut impl Write)
                 hub.finish().await;
                 drop(hub);
                 (hub, plan) = Hub::load_worker(&open.home, &next).await?;
-                calls = Requests::new(&hub);
                 open.generation = next;
                 turn += 1;
                 send(output, &h, "ok", &[])?;
+                calls = Requests::publish(&hub, &plan, output)?;
             }
             _ => calls.event(&h, bytes, &mut timers, input, output).await?,
         }

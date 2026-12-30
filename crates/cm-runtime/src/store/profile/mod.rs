@@ -135,12 +135,10 @@ impl Generation {
             _ => false,
         };
         if !format
-            || self.provenance.len() > 32
             || self
                 .provenance
                 .iter()
                 .any(|(id, proof)| self.installed.get(id) != Some(&proof.object_sha256))
-            || self.installed.len() > 32
             || self
                 .installation_order
                 .iter()

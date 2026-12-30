@@ -4,6 +4,7 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 只把内容层的结果交给历史写入端。显示层取得的是独立副本。
+use crate::plan::Binding;
 use crate::runtime::Turn;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -61,19 +62,37 @@ impl Revision {
         tool: Option<&str>,
     ) -> Result<(), String> {
         for binding in turn.extensions().at(point, resource) {
-            let msg = json!({"phase":"final","point":point,"resource":resource,"id":id,
-                "kind":self.kind,"tool":tool,"text":self.text});
-            let patch: Patch = turn.invoke(binding, msg).await?;
-            if let Some(next) = patch.text
-                && next != self.text
-            {
-                self.changes.push(Attribution {
-                    mod_id: binding.owner.clone(),
-                    layer: point.into(),
-                });
-                self.text = next;
-            }
+            let msg = self.message(binding, id, tool);
+            self.update(binding, turn.invoke(binding, msg).await?);
         }
+        Ok(())
+    }
+
+    fn message(&self, b: &Binding, id: &MessageId, tool: Option<&str>) -> serde_json::Value {
+        json!({"phase":"final","point":b.point,"resource":b.resource(),"id":id,
+            "kind":self.kind,"tool":tool,"text":self.text})
+    }
+
+    fn update(&mut self, b: &Binding, patch: Patch) {
+        if let Some(next) = patch.text
+            && next != self.text
+        {
+            self.changes.push(Attribution {
+                mod_id: b.owner.clone(),
+                layer: b.point.into(),
+            });
+            self.text = next;
+        }
+    }
+
+    #[cfg(feature = "mod-host-prototype")]
+    pub fn input_message(&self, b: &Binding, id: &MessageId) -> Vec<u8> {
+        self.message(b, id, None).to_string().into_bytes()
+    }
+
+    #[cfg(feature = "mod-host-prototype")]
+    pub fn apply_reply(&mut self, b: &Binding, data: &[u8]) -> serde_json::Result<()> {
+        self.update(b, serde_json::from_slice(data)?);
         Ok(())
     }
 }

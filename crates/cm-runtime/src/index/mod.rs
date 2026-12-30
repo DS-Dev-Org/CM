@@ -729,7 +729,6 @@ fn read_plan(path: &Path) -> Result<(Plan, loader::InputPin), LoadError> {
         || plan.domain != "cm.index-install-plan.v1"
         || !text(&plan.source, 2048)
         || plan.selections.is_empty()
-        || plan.selections.len() > 32
         || plan
             .profile
             .as_ref()
@@ -767,8 +766,11 @@ fn home_identity(transaction: &Transaction) -> Result<String, LoadError> {
 }
 
 fn select<'a>(index: &'a Index, selections: &[String]) -> Result<Vec<&'a Record>, LoadError> {
-    if selections.is_empty() || selections.len() > 32 {
-        return Err(failure("index_selection", "select 1..32 exact versions"));
+    if selections.is_empty() {
+        return Err(failure(
+            "index_selection",
+            "select at least one exact version",
+        ));
     }
     let mut selected = BTreeMap::new();
     for selection in selections {
@@ -1110,6 +1112,24 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_size_is_bounded_by_bytes_and_selections_cannot_be_empty() {
+        let home = cm_test_support::TempHome::new().unwrap();
+        let path = home.path().join("plan.json");
+        let sha = "a".repeat(64);
+        let mut plan = json!({
+            "schema_version":1, "domain":"cm.index-install-plan.v1", "source":"test",
+            "snapshot":{"index_sha256":sha,"bundle_sha256":sha}, "home_identity":sha,
+            "generation_sha256":sha, "plan_sha256":sha, "lock_sha256":sha,
+            "overrides":[], "host":{}, "selections":[]
+        });
+        std::fs::write(&path, config::json_bytes(&plan)).unwrap();
+        assert!(plan_source(&path).is_err());
+        plan["selections"] = (0..51).map(|n| json!(format!("theme-{n}@1.0.0"))).collect();
+        std::fs::write(&path, config::json_bytes(&plan)).unwrap();
+        assert_eq!(plan_source(&path).unwrap(), "test");
+    }
 
     #[test]
     fn untrusted_json_and_transport_paths_are_closed() {

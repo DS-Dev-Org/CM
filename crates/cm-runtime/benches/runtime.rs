@@ -93,8 +93,8 @@ async fn submit(turns: &[Turn], expected: &Revision) -> u128 {
 
 async fn native_inputs() -> Vec<Value> {
     let library = &*fixture::NATIVE;
-    // 直载每个 Hub 限 32 个包和 256 MiB 快照。给清单与注册数据各留 64 KiB。
-    let width = 25.min((256 * 1024 * 1024) / (library.bytes.len() + 128 * 1024));
+    // 每个 Hub 的快照预算为 256 MiB。给清单与注册数据各留 64 KiB。
+    let width = ((256 * 1024 * 1024) / (library.bytes.len() + 128 * 1024)).max(1);
     let mut rows = Vec::new();
     for count in [0_usize, 1, 10, 50] {
         let mut homes = Vec::new();

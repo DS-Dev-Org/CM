@@ -141,6 +141,37 @@ fn install_replace_toggle_rollback_scan_and_reject() {
 }
 
 #[test]
+fn scan_and_upgrade_above_fifty_mods() {
+    let Some(home) = managed::start("scan_and_upgrade_above_fifty_mods") else {
+        return;
+    };
+    let options = Options::default();
+    let store = Store::open(OpenOptions {
+        home: &home,
+        config: &options,
+    })
+    .unwrap();
+    store.change(Change::Scan).unwrap();
+    let inputs = cm_test_support::TempHome::new().unwrap();
+    fs::create_dir(inputs.path().join("mods")).unwrap();
+    let mut variants = Vec::new();
+    for n in 0..51 {
+        let file = fixture::theme(inputs.path(), &format!("theme-{n}"));
+        fs::copy(&file, home.join("mods").join(file.file_name().unwrap())).unwrap();
+        variants.push(file);
+    }
+    let receipt = store.change(Change::Scan).unwrap();
+    assert_eq!(receipt["installed"].as_object().unwrap().len(), 51);
+    let prepared = cm_runtime::plan::prepare(&home).unwrap();
+    assert_eq!(prepared.plan().mods.len(), 51);
+    drop(prepared);
+    let target = home.with_file_name("candidate");
+    store.upgrade(&target, true, &variants).unwrap();
+    variants.push(variants[0].clone());
+    assert!(store.upgrade(&target, true, &variants).is_err());
+}
+
+#[test]
 fn five_cached_mods_isolate_one_corrupt_library() {
     let Some(home) = managed::start("five_cached_mods_isolate_one_corrupt_library") else {
         return;

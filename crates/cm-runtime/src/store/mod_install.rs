@@ -145,11 +145,6 @@ pub(crate) fn ingest(
             return Ok(());
         }
     }
-    if !transaction.next.installed.contains_key(&snapshot.id)
-        && transaction.next.installed.len() >= 32
-    {
-        return Err(profile::failure("installed set exceeds 32 packages"));
-    }
     let name = profile::temporary("object");
     let stage = transaction
         .objects
@@ -333,9 +328,6 @@ impl super::Store<'_> {
                         || name.ends_with(".partial")
                     {
                         continue;
-                    }
-                    if paths.len() >= 32 {
-                        return Err(profile::failure("inbox exceeds 32 complete entries"));
                     }
                     paths.push(entry.path());
                 }

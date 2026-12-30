@@ -11,6 +11,47 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+pub fn theme(home: &Path, id: &str) -> PathBuf {
+    use std::fs;
+
+    let temp = TempHome::new().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("mod.toml"),
+        format!(
+            r##"format_version=4
+id="{id}"
+kind="sdk"
+version="1.0.0"
+cm_api="^1.0"
+[compat]
+abi_major=1
+abi_minor_min=0
+abi_minor_max=0
+host_api_min="0.0.0"
+required_capabilities=["ui.theme"]
+[provenance]
+repository="https://example.org/test"
+revision="0000000000000000000000000000000000000000"
+license="MIT"
+release_notes="theme"
+[[contributions]]
+kind="theme"
+id="colors"
+capability="ui.theme"
+resource="ui.theme"
+[contributions.styles."diff.added"]
+fg="#123456"
+"##
+        ),
+    )
+    .unwrap();
+    let (name, data) = pack_cmod(dir).unwrap();
+    let path = home.join("mods").join(name);
+    fs::write(&path, data).unwrap();
+    path
+}
+
 // 同一测试进程只读一次已构建的动态库。各场景自行写入资源、清单和归档。
 pub(super) struct NativeBase {
     pub name: String,
