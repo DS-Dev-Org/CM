@@ -162,17 +162,42 @@ def link_intervals(samples, period):
                 observed_wall_ms=round(1000*elapsed, 2) if elapsed > 0 else None)
 
 
-def watch_links(root, period):
+def pressure(selected, group=Path("/sys/fs/cgroup")):
+    row = dict(events=memory_events(group / "memory.events"), rss={}, time_ms=time.time_ns() // 1_000_000)
+    for label in ("current", "peak", "max", "swap.current"):
+        try:
+            row[label] = int((group / ("memory." + label)).read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            row[label] = None
+    for category_name, rss, _ in selected.values():
+        row["rss"][category_name] = row["rss"].get(category_name, 0) + rss
+    row["phase"] = next((name for name in ("linker", "rustc", "mbx", "cargo")
+                         if name in row["rss"]), "other")
+    return row
+
+
+def watch_links(root, period, host=False):
     done = stop_signal()
     def sample():
+        deadline = 0
+        previous = None
         while True:
             # 只采本次编译的后代。collect2 是驱动，和实际链接器不能重复计入。
             rows = list(process_table())
             selected = tree(rows, root, os.getpid())
             links = {p for p,_,name,_,_ in rows
                      if p in selected and selected[p][0] == "linker" and name != "collect2"}
-            yield time.monotonic(), links
+            now = time.monotonic()
+            if host:
+                row = pressure(selected)
+                changed = (row["phase"] == "linker", row["events"])
+                if now >= deadline or previous != changed:
+                    print("CM_HOST_MEMORY", json.dumps(row, separators=(",", ":")), file=sys.stderr, flush=True)
+                    previous, deadline = changed, now + 5
+            yield now, links
             if done.wait(period/1000):
+                if host:
+                    print("CM_HOST_END", json.dumps(pressure({})), file=sys.stderr, flush=True)
                 return
     return link_intervals(sample(), period)
 
@@ -202,5 +227,5 @@ def watch(root):
 
 if __name__ == "__main__":
     root = int(sys.argv[1])
-    result = watch_links(root, int(sys.argv[3])) if sys.argv[2:3] == ["link"] else watch(root)
+    result = watch_links(root, int(sys.argv[3]), sys.argv[4:] == ["host"]) if sys.argv[2:3] == ["link"] else watch(root)
     print(json.dumps(result, allow_nan=False))

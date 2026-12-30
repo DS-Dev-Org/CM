@@ -1,0 +1,42 @@
+name: 发行输入核对
+on:
+  push:
+    branches: [validation/m1-16-host-settings]
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  quick:
+    uses: ./.github/workflows/cm-quick.yml
+    with:
+      base: ${{ github.event.before }}
+  release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: sh xtask/src/ci/jobs.sh
+      - run: rustup component add clippy rustfmt
+      - run: cargo clippy -p xtask --all-targets --locked -- -D warnings
+      - name: 两次同步与真实指纹
+        run: python3 -I -B xtask/src/ci/check_release.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: host-inputs
+          path: target/host-inputs.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: 检查格式并保留补丁
+        if: always()
+        run: |
+          cargo fmt --all
+          git diff --exit-code -- xtask > host-format.patch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: host-format
+          path: host-format.patch
+          retention-days: 7

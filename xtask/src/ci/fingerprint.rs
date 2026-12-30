@@ -385,6 +385,11 @@ impl Sources {
         inputs.insert("owner".into(), dir.into());
         if !host {
             inputs.retain(|key, _| !key.starts_with("upstream/"))
+        } else {
+            inputs.retain(|key, _| {
+                !key.starts_with("env/CARGO_PROFILE_DEV_")
+                    && !key.starts_with("env/CARGO_PROFILE_TEST_")
+            });
         }
         let all = inputs
             .iter()
@@ -514,12 +519,27 @@ pub(super) fn inventory(
     pipeline: &str,
     upstream: Option<&Path>,
 ) -> Result<Vec<Fingerprint>> {
+    inventory_with_host(root, platform, pipeline, upstream, Files::new())
+}
+
+pub(super) fn inventory_with_host(
+    root: &Path,
+    platform: &Platform,
+    pipeline: &str,
+    upstream: Option<&Path>,
+    host_inputs: Files,
+) -> Result<Vec<Fingerprint>> {
     let mut tree = inspect(root)?;
-    let inputs = environment(root, platform, pipeline, upstream)?;
+    let mut inputs = environment(root, platform, pipeline, upstream)?;
+    if host_inputs.is_empty() && root.join("upstream.toml").try_exists()? {
+        tree.unknown.insert("host recipe not prepared".into());
+    }
+    inputs.extend(host_inputs);
     if upstream.is_none() {
         tree.unknown.insert("upstream not prepared".into());
     }
     let host = tree.unit(Unit::Host, "crates/cm-codex", &inputs)?;
+    tree.unknown.remove("host recipe not prepared");
     tree.unknown.remove("upstream not prepared");
     let mut units = vec![host];
     for dir in tree
@@ -584,15 +604,12 @@ pub(super) fn inventory(
 
 pub(super) fn preview(root: &Path, platform: &Platform) -> Result {
     let upstream = root.join("target/upstream/codex/codex-rs");
-    let rows = inventory(
-        root,
-        platform,
-        "none",
-        upstream
-            .join("Cargo.lock")
-            .is_file()
-            .then_some(upstream.as_path()),
-    )?;
+    let rows = if upstream.join("Cargo.lock").is_file() {
+        let inputs = super::build::preview_host(root, &upstream, platform)?;
+        inventory_with_host(root, platform, "none", Some(&upstream), inputs)?
+    } else {
+        inventory(root, platform, "none", None)?
+    };
     println!("{}", serde_json::to_string(&rows)?);
     Ok(())
 }
@@ -683,6 +700,13 @@ mod tests {
         }
         for (field, want) in [
             ("upstream/rustc", [true, false, false]),
+            ("upstream/STABLE_GIT_COMMIT", [true, false, false]),
+            ("upstream/command", [true, false, false]),
+            ("upstream/cargo_home", [true, false, false]),
+            ("upstream/epoch_wrapper", [true, false, false]),
+            ("upstream/link", [true, false, false]),
+            ("upstream/.cargo/config.toml", [true, false, false]),
+            ("env/CARGO_PROFILE_TEST_DEBUG", [false, true, true]),
             ("upstream/Cargo.lock", [true, false, false]),
             ("env/LDFLAGS", [true, true, true]),
             ("triple", [true, true, true]),

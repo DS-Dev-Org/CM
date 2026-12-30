@@ -50,7 +50,9 @@ impl Capture {
         )
         .join("cargo-timings");
         let before = reports(&directory).ok()?;
-        cmd.arg("--timings");
+        if !cmd.get_args().any(|arg| arg == "--timings") {
+            cmd.arg("--timings");
+        }
         Some(Self { directory, before })
     }
 

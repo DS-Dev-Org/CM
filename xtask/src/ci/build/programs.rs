@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -140,11 +140,21 @@ pub(super) fn prepare(
     mode: Cache,
     report: &mut Value,
 ) -> Result {
-    let mut units = fingerprint::inventory(root, platform, mode.name(), Some(upstream))?;
     let plan = env::var("CM_PLAN")
         .ok()
         .map(|s| serde_json::from_str::<Value>(&s))
         .transpose()?;
+    let (mut cmd, mut inputs) = super::host_release::plan(root, upstream, platform, mode, report)?;
+    // 只给 Linux 运行包构建随附的沙箱。日常 GNU 冒烟继续使用系统 bwrap。
+    if platform.image.is_some()
+        && let Some(stages) = plan.as_ref().and_then(|p| p["stages"].as_array())
+        && stages.iter().any(|stage| stage == "package")
+    {
+        let digest = super::host_release::bundle(upstream, platform, &mut cmd, report)?;
+        inputs.insert("upstream/CODEX_BWRAP_SHA256".into(), digest);
+    }
+    let mut units =
+        fingerprint::inventory_with_host(root, platform, mode.name(), Some(upstream), inputs)?;
     if let Some(plan) = plan
         && plan["schema"] == 3
     {
@@ -177,7 +187,7 @@ pub(super) fn prepare(
             *fp = program.fingerprint.clone();
         }
     }
-    assemble(root, upstream, platform, mode, report, &units, available)
+    assemble_with_host(root, cmd, platform, mode, report, &units, available)
 }
 
 // 只约束冷测中 Host 子进程的 Git 传输，避免首次拉取上游或子模块时耗尽整个作业。
@@ -193,6 +203,22 @@ fn host_fetch(cmd: &mut Command, platform: &Platform, cold: bool) {
 pub(super) fn assemble(
     root: &Path,
     upstream: &Path,
+    platform: &Platform,
+    mode: Cache,
+    report: &mut Value,
+    units: &[Fingerprint],
+    programs: Programs,
+) -> Result {
+    if root.join("upstream.toml").try_exists()? {
+        return Err("独立矩阵夹具不能编译 Codex".into());
+    }
+    let cmd = recipe::host(root, upstream, platform, mode)?;
+    assemble_with_host(root, cmd, platform, mode, report, units, programs)
+}
+
+fn assemble_with_host(
+    root: &Path,
+    mut cmd: Command,
     platform: &Platform,
     mode: Cache,
     report: &mut Value,
@@ -255,11 +281,22 @@ pub(super) fn assemble(
         let key = fp.unit.key();
         let path = match &fp.unit {
             Unit::Host => {
-                let mut cmd = recipe::host(root, upstream, platform, mode)?;
                 let cold = env::var("CM_TEST_COLD").as_deref() == Ok("true");
                 host_fetch(&mut cmd, platform, cold);
-                meter::launch(root, report, vec![key.clone()], &mut cmd)?;
-                host_binary(upstream, platform)
+                let observe = report["host_release"].is_object();
+                if observe {
+                    // 原始编译与链接命令只通过管道交给白名单解析器。
+                    cmd.env("RUSTC_LOG", "rustc_codegen_ssa::back::link=info")
+                        .env("CARGO_TERM_VERBOSE", "true")
+                        .env("CARGO_TERM_COLOR", "never")
+                        .stderr(Stdio::piped());
+                }
+                let output = meter::launch(root, report, vec![key.clone()], &mut cmd)?;
+                let binary = host_binary(cmd.get_current_dir().ok_or("缺少 Host 目录")?, platform);
+                if observe {
+                    super::host_release::separate(root, &binary, platform, report, &output.stderr)?;
+                }
+                binary
             }
             Unit::Mod { name } => {
                 meter::launch(

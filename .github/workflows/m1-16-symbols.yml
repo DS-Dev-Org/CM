@@ -1,0 +1,49 @@
+name: Host 符号与沙箱交接
+on:
+  push:
+    branches: [validation/m1-16-integration]
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  quick:
+    uses: ./.github/workflows/cm-quick.yml
+    with:
+      base: 44e10ea8e2da583b6692c12768a3cd35a329f816
+  release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: sh xtask/src/ci/jobs.sh
+      - run: rustup component add clippy rustfmt
+      - run: cargo clippy -p xtask --all-targets --locked -- -D warnings
+      - run: python3 -I -B xtask/src/ci/linux/test_handoff.py
+      - run: python3 -I -B xtask/src/ci/test_performance.py -v
+      - name: 演练配对、缺件和同版补发
+        if: hashFiles('docs/m1-19-release-sample.json') != ''
+        run: python3 -I -B xtask/src/ci/test_release_handoff.py
+      - name: 两次同步与真实指纹
+        run: python3 -I -B xtask/src/ci/check_release.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: host-inputs
+          path: |
+            target/host-inputs.json
+            target/handoff.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: 检查格式并保留补丁
+        if: always()
+        run: |
+          cargo fmt --all
+          git diff --exit-code -- xtask > host-format.patch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
+        with:
+          name: host-format
+          path: host-format.patch
+          retention-days: 7

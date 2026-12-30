@@ -20,17 +20,19 @@ def fixture(work, binding):
     (target / "host-fixtures/example.cmod").write_bytes(b"fixture")
     programs = {}
     for name in ("host", "bwrap"):
-        path = target / "upstream/codex/codex-rs/target/release" / ("cm" if name == "host" else name)
+        path = target / "upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release" / ("cm" if name == "host" else name)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(name.encode())
         programs[name] = dict(sha256=digest(path), file=path.relative_to(work).as_posix(),
                               size=path.stat().st_size)
+    helper = programs.pop("bwrap")
     manifest = target / "ci-programs.json"
     manifest.write_text(json.dumps(programs), encoding="utf-8")
     passed = dict(status="passed")
     plan = binding["plan"]
     data = dict(platform=plan["platform"], tests="passed", programs=programs, manifest_sha256=digest(manifest),
-                sha=plan["source"]["sha"], steps=dict(test=passed, compile=passed))
+                sha=plan["source"]["sha"], steps=dict(test=passed, compile=passed),
+                bwrap=helper, host_symbols={"bwrap": helper})
     (target / "cache-report.json").write_text(json.dumps(data), encoding="utf-8")
 
 
@@ -60,11 +62,16 @@ def check():
         other = deepcopy(binding)
         other["plan"]["source"]["sha"] = "b"*40
         rejected(other)
-        binary = copy / "target/upstream/codex/codex-rs/target/release/cm"
+        binary = copy / "target/upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release/cm"
         binary.write_bytes(b"bad!")
         rejected(binding)
         binary.write_bytes(b"host")
+        helper = binary.with_name("bwrap")
+        helper.write_bytes(b"wrong")
+        rejected(binding)
+        helper.write_bytes(b"bwrap")
         restore(copy, binding)
+        assert os.access(helper, os.X_OK)
         assert (copy.parent / "cm-verified/sources.json").read_bytes() == history.read_bytes()
 
 
@@ -104,7 +111,7 @@ def probe(work, binding):
     machine = {"linux-x64": "x86_64", "linux-arm64": "aarch64"}[binding["plan"]["platform"]]
     assert platform.machine() == machine and not Path("/.dockerenv").exists()
     assert (work / "target/host-fixtures/example.cmod").read_bytes() == b"fixture"
-    assert os.access(work / "target/upstream/codex/codex-rs/target/release/cm", os.X_OK)
+    assert os.access(work / "target/upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release/cm", os.X_OK)
     with tempfile.TemporaryDirectory(dir=work / "target") as folder:
         root = Path(folder)
         private = root / "runtime"

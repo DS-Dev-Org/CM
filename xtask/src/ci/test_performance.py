@@ -136,6 +136,23 @@ class Performance(unittest.TestCase):
         self.assertEqual(list(resources.parse_table(damaged+b"32 10 12 1:02.50 /usr/bin/ld\n",False)),
                          [(32,10,"/usr/bin/ld",12288,62.5)])
 
+    def test_host_pressure_separates_oom_from_last_sample(self):
+        with tempfile.TemporaryDirectory() as d:
+            group = Path(d)
+            (group / "memory.max").write_text("max")
+            (group / "memory.current").write_text("150")
+            (group / "memory.events").write_text("oom 2\noom_kill 1\n")
+            selected = resources.tree([(1,0,"cargo",5,0), (2,1,"secret",2,1),
+                                       (3,1,"rust-lld",4,1), (4,0,"cargo",100,1)], 1, 0)
+            row = resources.pressure(selected, group)
+            self.assertEqual(row["phase"], "linker")
+            self.assertEqual(row["rss"], {"cargo":5, "other":2, "linker":4})
+            self.assertEqual(row["events"], {"oom":2, "oom_kill":1})
+            self.assertEqual(row["current"], 150)
+            self.assertIsNone(row["max"])
+            self.assertIsNone(row["peak"])
+            self.assertNotIn("secret", json.dumps(row))
+
     def test_archive_transfer_needs_both_receipts(self):
         sample = (b"time Received 123 of 123 (100.0%), 91.7 MBs/sec\n"
                   b"time Cache Size: ~1 MB (123 B)\ntime Cache restored successfully\n")
