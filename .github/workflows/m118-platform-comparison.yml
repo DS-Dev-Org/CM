@@ -1,7 +1,7 @@
-name: M1-18 Windows 与 macOS 原生进程对照
+name: M1-18 Windows 原生进程对照
 on:
   push:
-    branches: [validation/m1-18-platform-comparison]
+    branches: [validation/m1-18-windows-paths]
 permissions:
   contents: read
 cache-mode: none
@@ -14,8 +14,6 @@ jobs:
         include:
           - {runner: windows-2025, host: x86_64-pc-windows-msvc, target: x86_64-pc-windows-msvc}
           - {runner: windows-11-arm, host: aarch64-pc-windows-msvc, target: aarch64-pc-windows-msvc}
-          - {runner: macos-26, host: aarch64-apple-darwin, target: aarch64-apple-darwin}
-          - {runner: macos-26, host: aarch64-apple-darwin, target: x86_64-apple-darwin}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     defaults:
@@ -37,12 +35,6 @@ jobs:
           rustup component add rustfmt
           rustc -vV | tee target/m118/rust.txt
           grep -Fx "host: $CM_HOST" target/m118/rust.txt
-          if [[ $CM_TARGET == x86_64-apple-darwin ]]; then
-            arch -x86_64 /usr/bin/uname -m | tee target/m118/arch.txt
-            grep -Fx x86_64 target/m118/arch.txt
-            arch -x86_64 /usr/sbin/sysctl -in sysctl.proc_translated | tee target/m118/translated.txt
-            grep -Fx 1 target/m118/translated.txt
-          fi
       - name: 构建对照程序与原生测试库
         run: |
           set -euo pipefail
@@ -52,26 +44,19 @@ jobs:
           # 从测试库目录启动 Cargo，沿用 tests/mods/.cargo 下的 MSVC 静态 CRT 配置。
           (cd tests/mods/example-tool && cargo build --locked --release --target "$CM_TARGET" --lib --target-dir ../../../target/m118-mod)
           cargo build --locked --release --target "$CM_TARGET" -p cm-runtime --example m118_platform
-          exe=m118_platform
-          lib=libexample_tool.dylib
-          if [[ $RUNNER_OS == Windows ]]; then exe=m118_platform.exe; lib=example_tool.dll; fi
           mkdir -p target/m118/fixture/debug
-          cp "target/m118-mod/$CM_TARGET/release/$lib" target/m118/fixture/debug/
-          cp "target/$CM_TARGET/release/examples/$exe" target/m118/
-          if [[ $RUNNER_OS == macOS ]]; then
-            file "target/m118/$exe" "target/m118/fixture/debug/$lib" | tee target/m118/macho.txt
-          fi
+          cp "target/m118-mod/$CM_TARGET/release/example_tool.dll" target/m118/fixture/debug/
+          cp "target/$CM_TARGET/release/examples/m118_platform.exe" target/m118/
       - name: 对照服务、画布与流式输出并核对交付选型
         timeout-minutes: 5
-        env:
-          CM_TEST_MODS_TARGET_DIR: ${{ github.workspace }}/target/m118/fixture
+        shell: pwsh
         run: |
-          set -euo pipefail
-          if [[ $CM_TARGET == x86_64-apple-darwin ]]; then
-            arch -x86_64 target/m118/m118_platform
-          else
-            target/m118/m118_platform
-          fi
+          $ErrorActionPreference = 'Stop'
+          $private = New-Item -ItemType Directory -Path (Join-Path $env:GITHUB_WORKSPACE 'target\m118-temp')
+          $env:TEMP = $env:TMP = $env:TMPDIR = $private.FullName
+          $env:CM_TEST_MODS_TARGET_DIR = (Get-Item -LiteralPath 'target\m118\fixture').FullName
+          if ([IO.Path]::GetTempPath().TrimEnd('\') -ne $private.FullName) { throw 'Unexpected temp directory' }
+          & .\target\m118\m118_platform.exe
       - name: 保存程序、原生库与逐次应答
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
