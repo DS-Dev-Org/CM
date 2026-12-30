@@ -75,7 +75,10 @@ impl Package {
             .ok_or("missing worker")?;
         if cfg!(target_env = "musl") {
             for member in ["bin/ld-musl-x86_64.so.1", "bin/libgcc_s.so.1"] {
-                if !files["files"].as_array().ok_or("missing inventory")?.iter()
+                if !files["files"]
+                    .as_array()
+                    .ok_or("missing inventory")?
+                    .iter()
                     .any(|item| item["path"] == member && item["mode"] == "100755")
                 {
                     return Err("missing musl runtime member".into());

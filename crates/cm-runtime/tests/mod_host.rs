@@ -111,7 +111,10 @@ fn spawn(worker: &Path) -> Process {
     #[cfg(target_env = "musl")]
     let mut command = {
         let mut command = Command::new(worker.with_file_name("ld-musl-x86_64.so.1"));
-        command.arg("--library-path").arg(worker.parent().unwrap()).arg(worker);
+        command
+            .arg("--library-path")
+            .arg(worker.parent().unwrap())
+            .arg(worker);
         command
     };
     command

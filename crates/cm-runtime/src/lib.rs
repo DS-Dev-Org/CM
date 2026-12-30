@@ -13,7 +13,9 @@
     ),
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-compile_error!("CM native runtime requires x86_64 or AArch64 on GNU Linux, MSVC Windows or macOS, or x86_64 on musl Linux");
+compile_error!(
+    "CM native runtime requires x86_64 or AArch64 on GNU Linux, MSVC Windows or macOS, or x86_64 on musl Linux"
+);
 
 use serde::Serialize;
 

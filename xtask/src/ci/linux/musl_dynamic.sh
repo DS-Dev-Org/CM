@@ -35,6 +35,10 @@ docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
     set -- "$CARGO_TARGET_DIR/$target"/debug/deps/mod_host-*
     for f in "$@"; do if test -f "$f" && test -x "$f"; then cp "$f" /out/parent; fi; done
     test -x /out/parent
+    cargo test --locked --target "$target" -p cm-runtime --features mod-host-prototype --lib musl_ > /out/guards.log
+    cat /out/guards.log
+    grep -F "musl_rename_preserves_exclusive_publication ... ok" /out/guards.log
+    grep -F "musl_static_host_refuses_direct_load_and_glibc ... ok" /out/guards.log
   '
 if test -e /lib/ld-musl-x86_64.so.1; then echo present; else echo absent; fi > "$out/system-loader"
 "$out/bin/ld-musl-x86_64.so.1" --library-path "$out/bin" --list "$out/bin/cm-mod-host" | tee "$out/loaded"

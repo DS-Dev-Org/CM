@@ -84,3 +84,12 @@ pub(crate) fn encode_path(path: &std::path::Path) -> Vec<u8> {
     use std::os::unix::ffi::OsStrExt;
     path.as_os_str().as_bytes().to_vec()
 }
+
+#[cfg(all(test, target_env = "musl", target_feature = "crt-static"))]
+#[test]
+fn musl_static_host_refuses_direct_load_and_glibc() {
+    let result = load_entry(std::path::Path::new("."), &[], &[]);
+    assert!(matches!(result, Err(msg) if msg.contains("cm-mod-host")));
+    let error = super::elf::check_declared(&[], "2.17").unwrap_err();
+    assert!(error.contains("glibc_min"));
+}

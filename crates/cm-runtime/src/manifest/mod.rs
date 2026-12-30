@@ -53,9 +53,10 @@ impl Binary {
 
     pub(crate) fn valid_platform(&self) -> bool {
         let cpu = match self.target.as_str() {
-            "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl" | "x86_64-pc-windows-msvc" | "x86_64-apple-darwin" => {
-                "x86-64"
-            }
+            "x86_64-unknown-linux-gnu"
+            | "x86_64-unknown-linux-musl"
+            | "x86_64-pc-windows-msvc"
+            | "x86_64-apple-darwin" => "x86-64",
             "aarch64-unknown-linux-gnu" | "aarch64-pc-windows-msvc" | "aarch64-apple-darwin" => {
                 "armv8-a"
             }
