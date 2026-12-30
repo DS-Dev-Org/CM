@@ -42,7 +42,7 @@ pub(super) fn author_helper(
             "fetch",
             "--locked",
             "--target",
-            platform.target().unwrap_or(platform.host),
+            platform.workspace_target(),
         ]))?;
     }
     Ok(Some(path))
@@ -245,7 +245,7 @@ pub(super) fn compile(
         .is_none_or(|v| v.len() != selected.len())
         || Path::new(meta["target-directory"].as_str().ok_or("无目标目录")?) != target
         || meta["platforms"]["host"]["platform"]["triple"]
-            != platform.target().unwrap_or(platform.host)
+            != platform.workspace_target()
         || meta["non-test-binaries"] != extra
     {
         return Err("编译清单与选择的测试目标、架构或辅助程序不符".into());
@@ -291,7 +291,7 @@ pub(super) fn compose(
     }
     let target = root.join(TARGET);
     let triple =
-        json!({"triple":platform.target().unwrap_or(platform.host),"target-features":"unknown"});
+        json!({"triple":platform.workspace_target(),"target-features":"unknown"});
     let mut rustc = command(root, "rustc");
     tools::test_environment(root, platform, &mut rustc)?;
     let libdir = capture(rustc.args(["--print", "target-libdir"]))?;

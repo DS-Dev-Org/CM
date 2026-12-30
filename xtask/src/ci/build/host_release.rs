@@ -21,7 +21,7 @@ fn settings(cmd: &Command, source: &Value, platform: &Platform) -> Result<Value>
     }
     if profile != reference["profile"]
         || recorded["rustup_channel"] != source["toolchain"]["channel"]
-        || recorded["explicit_target"] != platform.target().unwrap_or(platform.host)
+        || recorded["explicit_target"] != platform.reference
         || reference["STABLE_GIT_COMMIT"] != "$(git rev-parse HEAD)"
     {
         return Err(format!("{} 的命令与锁定发行设置不符", platform.name).into());
@@ -48,6 +48,21 @@ fn settings(cmd: &Command, source: &Value, platform: &Platform) -> Result<Value>
         if platform.host.ends_with("-windows-msvc") && reference["platform"][key] != native[key] {
             return Err(format!("Windows 平台缺少 {key}").into());
         }
+    }
+    if platform.reference.ends_with("-linux-musl") {
+        let env = cmd.get_envs().collect::<BTreeMap<_, _>>();
+        let flags = env.get(std::ffi::OsStr::new("RUSTFLAGS")).and_then(|v| (*v)?.to_str())
+            .unwrap_or_default().split_whitespace().collect::<Vec<_>>();
+        let arch = platform.reference.split_once('-').unwrap().0;
+        let key = format!("CARGO_TARGET_{}_LINKER", platform.reference.to_ascii_uppercase().replace('-', "_"));
+        let linker = env.get(std::ffi::OsStr::new(&key)).and_then(|v| (*v)?.to_str());
+        if reference["platform"]["rustflags"] != json!(flags)
+            || linker != Some(format!("/usr/bin/{arch}-linux-musl-gcc").as_str())
+        {
+            return Err("musl 链接器或发行参数不一致".into());
+        }
+        native["linker"] = json!(linker);
+        native["rustflags"] = json!(flags);
     }
     recorded["effective_profile"] = profile;
     recorded["native"] = native;
@@ -92,7 +107,7 @@ pub(super) fn plan(
     } else if platform.host.ends_with("-apple-darwin") {
         &["clang", "linker", "apple_sdk", "xcode", "deployment"]
     } else {
-        &["cc", "linker", "glibc"]
+        &["cc", "linker"]
     };
     let mut link = json!({});
     for key in keys {
@@ -101,19 +116,11 @@ pub(super) fn plan(
             .ok_or_else(|| format!("缺少 {key}"))?;
         link[*key] = json!(value);
     }
-    if platform.host == "x86_64-unknown-linux-gnu" {
-        // cargo xtask 继承的是 CM 工具链。查询时须与实际 Host 命令一致。
-        let channel = command["rustup_channel"]
-            .as_str()
-            .ok_or("缺少 Host 工具链")?;
-        let lib = crate::ci::capture(
-            crate::ci::command(upstream, "rustc")
-                .env("RUSTUP_TOOLCHAIN", channel)
-                .args(["--print", "target-libdir"]),
-        )?;
-        let lib = String::from_utf8(lib.stdout)?;
-        let lld = Path::new(lib.trim()).join("../bin/rust-lld");
-        link["rust-lld"] = hash_file(&lld)?.into();
+    if platform.reference.ends_with("-linux-musl") {
+        let driver = command["native"]["linker"].as_str().ok_or("缺少 musl 驱动")?;
+        let ld = if platform.name == "linux-x64" { "/usr/bin/ld.lld" } else { "/usr/bin/ld" };
+        link["musl-gcc"] = hash_file(Path::new(driver))?.into();
+        link["ld"] = hash_file(Path::new(ld))?.into();
     }
     // rustc 会把依赖源码路径写入程序，冷构建与常规构建的 Cargo 目录不同。
     let home = std::env::var_os("CARGO_HOME")
@@ -129,7 +136,7 @@ pub(super) fn plan(
         "command":command, "tools":link, "cargo_home_sha256":cargo_home,
     });
     let mut inputs = BTreeMap::from([
-        ("upstream/runtime".into(), "paired-symbols-v1".into()),
+        ("upstream/runtime".into(), "shared-mod-host-v3".into()),
         ("upstream/cargo_home".into(), cargo_home),
         ("upstream/command".into(), command.to_string()),
         ("upstream/link".into(), link.to_string()),
@@ -140,7 +147,7 @@ pub(super) fn plan(
             source["tree"].as_str().ok_or("缺少补丁树")?.into(),
         ),
     ]);
-    if mode == Cache::Sccache && platform.host.ends_with("-linux-gnu") {
+    if mode == Cache::Sccache && platform.reference.ends_with("-linux-musl") {
         let wrapper = root.join("xtask/src/ci/build/recipe/host-sccache.sh");
         let digest = hash_file(&wrapper)?;
         cmd.env("CM_HOST_SCCACHE", super::tools::sccache(root, platform))
@@ -171,7 +178,7 @@ pub(super) fn bundle(
         "build",
         "--locked",
         "--target",
-        platform.host,
+        platform.reference,
         "--release",
         "--timings",
         "--bin",
@@ -189,7 +196,7 @@ pub(super) fn bundle(
     let digest = hash_file(&path)?;
     cmd.env("CODEX_BWRAP_SHA256", &digest);
     report["bwrap"] = json!({"sha256":digest,"size":path.metadata()?.len(),
-        "duration_us":start.elapsed().as_micros(),"target":platform.host});
+        "duration_us":start.elapsed().as_micros(),"target":platform.reference});
     Ok(digest)
 }
 
@@ -201,7 +208,7 @@ pub(super) fn separate(
     trace: &[u8],
 ) -> Result {
     let python = if cfg!(windows) { "python" } else { "python3" };
-    let target = platform.target().unwrap_or(platform.host);
+    let target = platform.reference;
     let output = root.join("target/ci-symbols");
     let mut cmd = super::command(root, python);
     let channel = report["host_release"]["command"]["rustup_channel"]
@@ -227,11 +234,11 @@ pub(super) fn separate(
         .and_then(|p| p.remove("host_link"))
         .ok_or("缺少链接记录")?;
     let link = &report["host_link"]["link"];
-    if target == "x86_64-unknown-linux-gnu"
-        && (link["backend"] != "rust-lld"
-            || link["ld"]["sha256"] != report["host_release"]["tools"]["rust-lld"])
+    if target.ends_with("-linux-musl")
+        && (link["gcc"]["sha256"] != report["host_release"]["tools"]["musl-gcc"]
+            || link["ld"]["sha256"] != report["host_release"]["tools"]["ld"])
     {
-        return Err("实际链接器与 Host 指纹登记的 rust-lld 不匹配".into());
+        return Err("实际 musl 驱动或链接器与 Host 指纹不匹配".into());
     }
     let archive = output.join(format!("cm-{}-symbols.tar.gz", platform.name));
     if pair["target"] != target
@@ -267,6 +274,13 @@ mod tests {
             }
             let mut reference = json!({"toolchain":{"channel":"1.99.1"}, "release":profile});
             let mut native = json!({});
+            if p.name.starts_with("linux-") {
+                native["rustflags"] = if p.name == "linux-x64" {
+                    json!(["-Cllvm-args=--addrsig","-Clink-arg=-fuse-ld=lld","-Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs"])
+                } else {
+                    json!([])
+                };
+            }
             if p.name.starts_with("windows") {
                 native["CFLAGS"] = json!("-DCURL_ENABLE_NTLM");
                 if p.name == "windows-x64" {
@@ -275,6 +289,11 @@ mod tests {
             }
             reference["targets"][p.reference] = json!({"STABLE_GIT_COMMIT":"$(git rev-parse HEAD)",
                 "profile":expected, "platform":native});
+            if p.name.starts_with("linux-") {
+                let mut wrong = host(root, root, p, Cache::Sccache)?;
+                wrong.env("RUSTFLAGS", "-C target-feature=-crt-static");
+                assert!(settings(&wrong, &reference, p).is_err());
+            }
             let mut standard = settings(&host(root, root, p, Cache::Sccache)?, &reference, p)?;
             let mut mbx = settings(&host(root, root, p, Cache::Mbx)?, &reference, p)?;
             assert_eq!(standard["program"].take(), "cargo");

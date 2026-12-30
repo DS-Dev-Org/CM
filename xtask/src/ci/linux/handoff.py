@@ -1,10 +1,13 @@
-"""仅在同一次运行的 manylinux 编译作业和原生 Ubuntu 验收作业间传递测试输入。"""
+"""只在同一次运行的 Linux 编译和原生验收作业之间传递已核对的程序。"""
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import musl_audit as elf
 
 
 def require(condition, label):
@@ -42,6 +45,11 @@ def inventory(root, binding):
             and data["manifest_sha256"] == digest(manifest), "编译和测试记录不匹配")
     programs = json.loads(manifest.read_bytes())
     require("host" in programs and programs.keys() == data["programs"].keys(), "程序清单不完整")
+    target = f"{elf.arch}-unknown-linux-musl"
+    require(__debug__ and plan["platform"] == {"x86_64": "linux-x64", "aarch64": "linux-arm64"}[elf.arch]
+            and programs["host"]["file"] == f"target/upstream/codex/codex-rs/target/{target}/release/cm"
+            and data.get("bwrap", {}).get("target") == target
+            and data.get("host_symbols", {}).get("target") == target, "发行目标不符")
     files = [manifest, report]
     for key, item in programs.items():
         rel = Path(item["file"])
@@ -52,12 +60,14 @@ def inventory(root, binding):
         require(item["size"] == path.stat().st_size and
                 digest(path) == item["sha256"] == data["programs"][key]["sha256"], key)
         files.append(path)
-    if "bwrap" in data:
-        helper = (root / Path(programs["host"]["file"]).relative_to("target")).with_name("bwrap")
-        regular(root, helper)
-        require(digest(helper) == data["bwrap"]["sha256"] == data["host_symbols"]["bwrap"]["sha256"]
-                and helper.stat().st_size == data["bwrap"]["size"], "bwrap 与 Host 摘要不符")
-        files.append(helper)
+    binary = root / Path(programs["host"]["file"]).relative_to("target")
+    helper = binary.with_name("bwrap")
+    regular(root, helper)
+    require(digest(helper) == data["bwrap"]["sha256"] == data["host_symbols"]["bwrap"]["sha256"]
+            and helper.stat().st_size == data["bwrap"]["size"], "bwrap 与 Host 摘要不符")
+    elf.static(binary)
+    elf.static(helper)
+    files.append(helper)
     fixtures = root / "host-fixtures"
     # 单独执行 CLI 且继承 Rust 时没有夹具，文件归档不会保留空目录。
     carry = plan.get("carry")
@@ -99,8 +109,7 @@ def restore(work, binding):
     for key in ("host", "bwrap"):
         if key in programs:
             (work / programs[key]["file"]).chmod(0o755)
-    if "bwrap" in json.loads((target / "cache-report.json").read_bytes()):
-        (work / programs["host"]["file"]).with_name("bwrap").chmod(0o755)
+    (work / programs["host"]["file"]).with_name("bwrap").chmod(0o755)
     history = target / "sources.json"
     if history.exists():
         regular(target, history)

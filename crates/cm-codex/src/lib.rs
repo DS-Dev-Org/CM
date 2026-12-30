@@ -5,6 +5,9 @@
 
 //! Codex 与 CM 命令、启动和扩展 API 的接线。
 
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+compile_error!("Linux cm requires the static musl distribution target");
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

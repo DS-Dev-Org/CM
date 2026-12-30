@@ -81,7 +81,9 @@ pub(super) fn prepare(root: &Path, platform: &Platform) -> Result {
         "minimal",
     ]))?;
     if let Some(target) = platform.target() {
-        run_command(command(root, "arch").args(["-x86_64", "/usr/bin/true"]))?;
+        if target.ends_with("-apple-darwin") {
+            run_command(command(root, "arch").args(["-x86_64", "/usr/bin/true"]))?;
+        }
         run_command(command(&upstream, "rustup").args([
             "target",
             "add",
@@ -684,7 +686,7 @@ pub(super) fn windows_temp(platform: &Platform) -> Result<Option<tempfile::TempD
 fn host_binary(upstream: &Path, platform: &Platform) -> PathBuf {
     upstream
         .join("target")
-        .join(platform.target().unwrap_or(platform.host))
+        .join(platform.reference)
         .join("release")
         .join(if platform.host.contains("windows") {
             "cm.exe"
@@ -717,12 +719,12 @@ fn smoke(
     let windows = platform.host.contains("windows");
     let scratch = windows_temp(platform)?;
     let programs = programs::load(root)?;
-    let binary = programs["host"].path(root)?;
+    let binary = programs["host"].verify(root)?;
     if binary != host_binary(upstream, platform) {
         return Err("Host 清单与目标架构不一致".into());
     }
     if platform.image.is_some() {
-        verify_glibc(root, &binary)?;
+        verify_static(root, &binary)?;
     }
 
     let mut smoke = command(root, if windows { "python" } else { "python3" });
@@ -767,9 +769,13 @@ fn smoke(
 }
 
 fn package(root: &Path, upstream: &Path, platform: &Platform, report: &mut Value) -> Result {
-    let binary = programs::load(root)?["host"].path(root)?;
+    let binary = programs::load(root)?["host"].verify(root)?;
     if binary != host_binary(upstream, platform) {
         return Err("打包的 Host 路径不符".into());
+    }
+    if platform.reference.ends_with("-linux-musl") {
+        verify_static(root, &binary)?;
+        verify_static(root, &binary.with_file_name("bwrap"))?;
     }
     let python = if cfg!(windows) { "python" } else { "python3" };
     let result = capture(
@@ -798,43 +804,18 @@ fn local_id(root: &Path, flag: &str) -> Result<u32> {
     Ok(std::str::from_utf8(&output.stdout)?.trim().parse()?)
 }
 
-fn verify_glibc(root: &Path, binary: &Path) -> Result {
-    let dynamic = capture(command(root, "objdump").arg("-p").arg(binary))?;
-    if !std::str::from_utf8(&dynamic.stdout)?
-        .lines()
-        .any(|line| line.split_whitespace().eq(["NEEDED", "libc.so.6"]))
-    {
-        return Err("cm 必须动态链接 glibc".into());
-    }
-
-    let symbols = capture(command(root, "objdump").arg("-T").arg(binary))?;
-    glibc_symbols(std::str::from_utf8(&symbols.stdout)?)
-}
-
-fn glibc_symbols(symbols: &str) -> Result {
-    let mut seen = false;
-    for field in symbols.split_whitespace() {
-        let Some(version) = field.trim_matches(['(', ')']).strip_prefix("GLIBC_") else {
-            continue;
-        };
-        seen = true;
-        let parts = version
-            .split('.')
-            .map(str::parse::<u16>)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        if !(2..=3).contains(&parts.len()) || parts.as_slice() > &[2, 28, 0] {
-            return Err(format!("不符合 glibc 2.28 基线的版本 GLIBC_{version}").into());
-        }
-    }
-    if !seen {
-        return Err("未找到 glibc 动态符号版本".into());
-    }
+fn verify_static(root: &Path, binary: &Path) -> Result {
+    capture(
+        command(root, "python3")
+            .args(["-I", "-B", "xtask/src/ci/linux/musl_audit.py", "static"])
+            .arg(binary),
+    )?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cache, Path, REPORT, Stage, Value, begin_stage, fs, glibc_symbols};
+    use super::{Cache, Path, REPORT, Stage, Value, begin_stage, fs, host_binary};
     use crate::ci::PLATFORMS;
     use serde_json::json;
 
@@ -973,11 +954,18 @@ mod tests {
     }
 
     #[test]
-    fn glibc_symbol_limit() {
-        assert!(glibc_symbols("DF *UND* (GLIBC_2.28) statx\nDF *UND* (GLIBC_2.2.5) free").is_ok());
-        assert!(glibc_symbols("DF *UND* (GLIBC_2.34) pthread_create").is_err());
-        assert!(glibc_symbols("DF *UND* (GLIBC_PRIVATE) symbol").is_err());
-        assert!(glibc_symbols("no version").is_err());
+    fn release_paths_never_use_the_gnu_compiler_target() {
+        for platform in PLATFORMS {
+            let binary = host_binary(Path::new("upstream"), platform);
+            let target = platform.reference;
+            assert!(binary.starts_with(Path::new("upstream/target").join(target)));
+            assert_eq!(platform.test_environment()["target"], target);
+            if platform.name.starts_with("linux-") {
+                assert!(target.ends_with("-linux-musl"));
+                assert_eq!(platform.workspace_target(), platform.host);
+                assert!(!binary.starts_with(Path::new("upstream/target").join(platform.host)));
+            }
+        }
     }
 
     #[test]

@@ -12,6 +12,10 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from handoff import digest, identity, prepare, restore
 
+machine_target = platform.machine() + "-unknown-linux-musl"
+directory = Path("target/upstream/codex/codex-rs/target") / machine_target / "release"
+native = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}[platform.machine()]
+
 
 def fixture(work, binding):
     target = work / "target"
@@ -20,9 +24,10 @@ def fixture(work, binding):
     (target / "host-fixtures/example.cmod").write_bytes(b"fixture")
     programs = {}
     for name in ("host", "bwrap"):
-        path = target / "upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release" / ("cm" if name == "host" else name)
+        path = work / directory / ("cm" if name == "host" else name)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(name.encode())
+        subprocess.run(["cc", "-x", "c", "-nostdlib", "-static", "-", "-o", path],
+                       input=f"void _start(void){{}} int {name};".encode(), check=True)
         programs[name] = dict(sha256=digest(path), file=path.relative_to(work).as_posix(),
                               size=path.stat().st_size)
     helper = programs.pop("bwrap")
@@ -32,14 +37,14 @@ def fixture(work, binding):
     plan = binding["plan"]
     data = dict(platform=plan["platform"], tests="passed", programs=programs, manifest_sha256=digest(manifest),
                 sha=plan["source"]["sha"], steps=dict(test=passed, compile=passed),
-                bwrap=helper, host_symbols={"bwrap": helper})
+                bwrap=dict(helper, target=machine_target), host_symbols={"target": machine_target, "bwrap": helper})
     (target / "cache-report.json").write_text(json.dumps(data), encoding="utf-8")
 
 
 def check():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "producer/cm"
-        binding = dict(attempt=1, run=40, plan=dict(schema=2, source=dict(sha="a"*40), platform="linux-x64"))
+        binding = dict(attempt=1, run=40, plan=dict(schema=2, source=dict(sha="a"*40), platform=native))
         fixture(work, binding)
         (work / "target/omit.txt").write_bytes(b"unrelated")
         history = work.parent / "cm-verified/sources.json"
@@ -62,14 +67,29 @@ def check():
         other = deepcopy(binding)
         other["plan"]["source"]["sha"] = "b"*40
         rejected(other)
-        binary = copy / "target/upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release/cm"
-        binary.write_bytes(b"bad!")
-        rejected(binding)
-        binary.write_bytes(b"host")
+        binary = copy / directory / "cm"
         helper = binary.with_name("bwrap")
-        helper.write_bytes(b"wrong")
+        for file in (binary, helper):
+            original = file.read_bytes()
+            file.write_bytes(b"bad!")
+            rejected(binding)
+            file.write_bytes(original)
+        report = copy / "target/cache-report.json"
+        manifest = copy / "target/ci-programs.json"
+        saved = [p.read_bytes() for p in (report, manifest, binary)]
+        data, programs = map(json.loads, saved[:2])
+        data["host_symbols"]["target"] = machine_target.replace("musl", "gnu")
+        report.write_text(json.dumps(data))
         rejected(binding)
-        helper.write_bytes(b"bwrap")
+        data["host_symbols"]["target"] = machine_target
+        shutil.copyfile("/bin/true", binary)
+        programs["host"].update(sha256=digest(binary), size=binary.stat().st_size)
+        manifest.write_text(json.dumps(programs))
+        data.update(programs=programs, manifest_sha256=digest(manifest))
+        report.write_text(json.dumps(data))
+        rejected(binding)
+        for path, content in zip((report, manifest, binary), saved, strict=True):
+            path.write_bytes(content)
         restore(copy, binding)
         assert os.access(helper, os.X_OK)
         assert (copy.parent / "cm-verified/sources.json").read_bytes() == history.read_bytes()
@@ -80,7 +100,7 @@ def cli_only():
         work = Path(tmp) / "producer/cm"
         carry = dict(report=89, fingerprint="a"*64, fixture=None)
         plan = dict(schema=3, role="accept", suites=["cli"], carry=carry,
-                    source=dict(sha="b"*40), platform="linux-x64")
+                    source=dict(sha="b"*40), platform=native)
         binding = dict(attempt=1, run=47, plan=plan)
         fixture(work, binding)
         report = work / "target/cache-report.json"
@@ -111,7 +131,7 @@ def probe(work, binding):
     machine = {"linux-x64": "x86_64", "linux-arm64": "aarch64"}[binding["plan"]["platform"]]
     assert platform.machine() == machine and not Path("/.dockerenv").exists()
     assert (work / "target/host-fixtures/example.cmod").read_bytes() == b"fixture"
-    assert os.access(work / "target/upstream/codex/codex-rs/target/x86_64-unknown-linux-gnu/release/cm", os.X_OK)
+    assert os.access(work / directory / "cm", os.X_OK)
     with tempfile.TemporaryDirectory(dir=work / "target") as folder:
         root = Path(folder)
         private = root / "runtime"

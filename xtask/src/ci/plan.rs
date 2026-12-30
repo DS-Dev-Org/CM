@@ -503,7 +503,7 @@ mod tests {
             assert_eq!(cache.size, platform.sccache_size);
             assert_eq!(
                 cache.key_prefix,
-                format!("cm-g1-sccache-{}-1.95.0-main-", platform.name)
+                format!("cm-g2-sccache-{}-1.95.0-main-", platform.name)
             );
             assert_eq!(cache.restore_keys, cache.key_prefix);
         }
@@ -533,13 +533,13 @@ mod tests {
         let cache = sccache(&PLATFORMS[0], "release/0.175", "1.95.0");
         assert_eq!(
             cache.key_prefix,
-            "cm-g1-sccache-linux-x64-1.95.0-release-0.175-"
+            "cm-g2-sccache-linux-x64-1.95.0-release-0.175-"
         );
         assert_eq!(
             cache.restore_keys.lines().collect::<Vec<_>>(),
             [
                 cache.key_prefix.as_str(),
-                "cm-g1-sccache-linux-x64-1.95.0-main-"
+                "cm-g2-sccache-linux-x64-1.95.0-main-"
             ],
         );
         assert!(branch("refs/pull/1/merge").is_none());

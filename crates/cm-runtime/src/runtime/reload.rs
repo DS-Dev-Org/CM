@@ -221,7 +221,8 @@ impl Lifecycle {
                         continue;
                     }
                     result.map_err(|e| {
-                        LoadError::new("on_unload", true, &format!("on_unload: {e:?}")).owner(id, None)
+                        LoadError::new("on_unload", true, &format!("on_unload: {e:?}"))
+                            .owner(id, None)
                     })?;
                 }
             }
@@ -232,7 +233,10 @@ impl Lifecycle {
                     return Err(profile::failure("turn-boundary plan changed"));
                 }
             }
-            (Live::build(plan, keep, old.session.clone(), Startup::Host).await?, false)
+            (
+                Live::build(plan, keep, old.session.clone(), Startup::Host).await?,
+                false,
+            )
         };
         let ext = Arc::make_mut(&mut next.extensions);
         let restart = preserve_startup(&old.extensions, ext);
@@ -296,14 +300,21 @@ impl Lifecycle {
                 return Err(profile::failure("worker activation incomplete"));
             }
             Ok(next)
-        }.await;
+        }
+        .await;
         match (result, receipt) {
             (Ok(next), _) => Ok((next, false)),
             (Err(error), None) => Err(error),
             (Err(error), Some(receipt)) => {
-                let Some(base) = &old.inputs.managed else { return Err(error) };
-                let Some(failed) = receipt["generation"].as_str() else { return Err(error) };
-                let Some(checkpoint) = receipt["state_checkpoint"].as_str() else { return Err(error) };
+                let Some(base) = &old.inputs.managed else {
+                    return Err(error);
+                };
+                let Some(failed) = receipt["generation"].as_str() else {
+                    return Err(error);
+                };
+                let Some(checkpoint) = receipt["state_checkpoint"].as_str() else {
+                    return Err(error);
+                };
                 store.restore_worker(failed, &base.generation_id, checkpoint)?;
                 let restored = self.prepare(false).await?.0;
                 if restored.plan().sha256() != before {
@@ -333,11 +344,12 @@ impl Revision {
         if !preserve_startup(old, &mut extensions).is_empty() {
             return Err(LoadError::input("restart_required", "", "restart required"));
         }
-        if !cfg!(feature = "shared-host") && !plan
-            .plan()
-            .mods
-            .values()
-            .any(|m| m.payload_sha256.is_some())
+        if !cfg!(feature = "shared-host")
+            && !plan
+                .plan()
+                .mods
+                .values()
+                .any(|m| m.payload_sha256.is_some())
         {
             return Err(profile::failure("empty worker plan"));
         }

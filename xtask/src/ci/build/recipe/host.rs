@@ -18,13 +18,19 @@ pub(in crate::ci::build) fn host(
     build.env("RUSTUP_TOOLCHAIN", toolchain);
     build.env_remove("CARGO_PROFILE_DEV_DEBUG");
     build.env_remove("CARGO_PROFILE_TEST_DEBUG");
-    let target = platform.target().unwrap_or(platform.host);
+    let target = platform.reference;
     // macOS 上 libgit2 的 SecureTransport 在拉取 V8 的 Chromium 子模块时会中断。
     // 与 Windows 一样走系统 Git，保留 Cargo.lock 固定的修订和 HTTPS 校验。
     if platform.host.ends_with("-apple-darwin") {
         build.env("CARGO_NET_GIT_FETCH_WITH_CLI", "true");
         build.env("CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO", "packed");
-    } else if platform.host.ends_with("-linux-gnu") {
+    } else if target.ends_with("-linux-musl") {
+        let arch = target.split_once('-').unwrap().0;
+        let linker = format!("CARGO_TARGET_{}_LINKER", target.to_ascii_uppercase().replace('-', "_"));
+        build.env(linker, format!("/usr/bin/{arch}-linux-musl-gcc"));
+        if arch == "x86_64" {
+            build.env("RUSTFLAGS", "-Cllvm-args=--addrsig -Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,--icf=safe,-z,pack-relative-relocs");
+        }
         if let Some(epoch) = crate::upstream::pinned_epoch(root)? {
             build.env("SOURCE_DATE_EPOCH", epoch.to_string());
         }

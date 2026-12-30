@@ -109,22 +109,23 @@ def observe(output, target, binary, dependency=None, channel=None):
         return dict(driver="Apple clang", clang=driver, backend="Apple ld",
                     ld=dict(version=version[1], sha256=sha(ld), source=source),
                     dsym=Path(str(binary) + ".dSYM").is_dir())
-    if target.endswith("-linux-gnu"):
-        require('"cc"' in command and "--ld-path" not in command, "GNU 驱动")
-        cc = shutil.which("cc")
-        gcc = tool(cc, r"([\d.]+)", "-dumpfullversion")
-        if "-fuse-ld=lld" in command:
-            require(channel and re.fullmatch(r"\d+\.\d+\.\d+", channel), "未锁定工具链")
-            libdir = run(["rustc", "+" + channel, "--print", "target-libdir"]).strip()
-            backend = Path(libdir).parent / "bin/rust-lld"
-            require(str(backend.parent / "gcc-ld") in command, "Rust LLD 驱动目录")
-            ld = tool(backend, r"LLD ([\d.]+)", "-flavor", "gnu", "--version")
+    require(target in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"), "非发行目标")
+    if channel and "execve(" not in output:
+        driver = Path("/usr/bin") / (target.split("-")[0] + "-linux-musl-gcc")
+        require(f'"{driver}"' in command and "--ld-path" not in command, "musl 驱动")
+        name = "ld.lld" if target.startswith("x86_64") else "ld"
+        backend = Path("/usr/bin") / name
+        selected = run([driver, "-print-prog-name=" + name]).strip()
+        require(backend.samefile(shutil.which(selected)), "musl 链接器路径")
+        gcc = tool(driver, r"([\d.]+)", "-dumpfullversion")
+        if name == "ld.lld":
+            require("-fuse-ld=lld" in command, "缺少 LLD")
+            ld = tool(backend, r"LLD ([\d.]+)", "--version")
             require("LLD " + ld["version"] in run(["readelf", "-p", ".comment", binary]), "ELF LLD 标记")
         else:
             require("-fuse-ld" not in command, "非默认 GNU ld")
-            backend = Path(shutil.which(run([cc, "-print-prog-name=ld"]).strip()))
             ld = tool(backend, r"^GNU ld(?: \([^\n)]*\))?(?: version)? (\d+(?:\.\d+)+)(?=[\s-]|$)", "--version")
-        return dict(driver="cc", gcc=gcc, backend=backend.name, ld=ld,
+        return dict(driver=driver.name, gcc=gcc, backend=backend.name, ld=ld,
                     icf="--icf=safe" in command, relr="pack-relative-relocs" in command)
     paths = re.findall(r'execve\("([^"]+)",.+\)\s+= 0', output)
     drivers = [Path(p) for p in paths if p.endswith("musl-gcc")]
@@ -151,7 +152,11 @@ def host(output, target, binary, channel):
     elif "darwin" in target:
         require("split-debuginfo=packed" in flags and link["dsym"], "Host dSYM")
     else:
-        require(not link["icf"] and not link["relr"] and "llvm-args=--addrsig" not in flags, "GNU 混入 musl 参数")
+        enabled = target.startswith("x86_64")
+        require(link["icf"] == link["relr"] == ("llvm-args=--addrsig" in flags) == enabled
+                and ("link-arg=-fuse-ld=lld" in flags) == enabled
+                and ("link-arg=-Wl,--icf=safe,-z,pack-relative-relocs" in flags) == enabled
+                and "split-debuginfo=off" in flags, "Host musl 参数")
     return dict(flags=flags, link=link)
 
 

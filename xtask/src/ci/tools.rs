@@ -97,7 +97,7 @@ pub(super) fn test_environment(
     platform: &Platform,
     cmd: &mut std::process::Command,
 ) -> Result {
-    if platform.target().is_none() {
+    if platform.workspace_target() == platform.host {
         return Ok(());
     }
     let toolchain = rosetta_toolchain(root, platform)?;

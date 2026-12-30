@@ -31,7 +31,7 @@ mod workers;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
-const CACHE_GENERATION: &str = "g1";
+const CACHE_GENERATION: &str = "g2";
 const SCCACHE_VERSION: &str = "0.21.0";
 const SCCACHE_DIR: &str = "target/ci-sccache";
 const XTASK_TARGET_DIR: &str = "target-xtask";
@@ -129,8 +129,16 @@ impl Platform {
     }
 
     fn target(&self) -> Option<&str> {
-        (self.reference.ends_with("-apple-darwin") && self.host != self.reference)
-            .then_some(self.reference)
+        (self.host != self.reference).then_some(self.reference)
+    }
+
+    // Linux 的工作区测试随编译器运行。只有发行程序使用 musl 编译目标。
+    fn workspace_target(&self) -> &str {
+        if self.reference.ends_with("-linux-musl") {
+            self.host
+        } else {
+            self.reference
+        }
     }
 
     fn test_environment(&self) -> serde_json::Value {
@@ -138,7 +146,7 @@ impl Platform {
             "runner": self.runner,
             "container": self.image,
             "host": self.host,
-            "target": self.target().unwrap_or(self.host),
+            "target": self.reference,
         })
     }
 

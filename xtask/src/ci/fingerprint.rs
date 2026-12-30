@@ -438,10 +438,7 @@ fn environment(
         ("rustc".into(), tool(root, "rustc", "-vV", None)?),
         ("cargo".into(), tool(root, "cargo", "-V", None)?),
         ("features".into(), "default".into()),
-        (
-            "triple".into(),
-            platform.target().unwrap_or(platform.host).into(),
-        ),
+        ("triple".into(), platform.workspace_target().into()),
     ]);
     if pipeline == "mbx" {
         envs.insert("mbx".into(), tool(root, "mbx", "--version", None)?);
@@ -530,15 +527,18 @@ pub(super) fn inventory_with_host(
     host_inputs: Files,
 ) -> Result<Vec<Fingerprint>> {
     let mut tree = inspect(root)?;
-    let mut inputs = environment(root, platform, pipeline, upstream)?;
+    let inputs = environment(root, platform, pipeline, upstream)?;
     if host_inputs.is_empty() && root.join("upstream.toml").try_exists()? {
         tree.unknown.insert("host recipe not prepared".into());
     }
-    inputs.extend(host_inputs);
     if upstream.is_none() {
         tree.unknown.insert("upstream not prepared".into());
     }
-    let host = tree.unit(Unit::Host, "crates/cm-codex", &inputs)?;
+    let mut release = inputs.clone();
+    release.extend(host_inputs);
+    release.insert("triple".into(), platform.reference.into());
+    release.insert("features".into(), "shared-host".into());
+    let host = tree.unit(Unit::Host, "crates/cm-codex", &release)?;
     tree.unknown.remove("host recipe not prepared");
     tree.unknown.remove("upstream not prepared");
     let mut units = vec![host];

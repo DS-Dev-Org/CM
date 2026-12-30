@@ -28,8 +28,16 @@ jobs:
       - name: 格式检查
         run: |
           cargo fmt --all
-          git diff -- crates > target/switch/format.patch
-          git diff --exit-code -- crates
+          git diff -- crates xtask > target/switch/format.patch
+          git diff --exit-code -- crates xtask
+      - name: 发行指纹及跨作业恢复
+        if: always()
+        run: |
+          python3 -I -B xtask/src/ci/linux/test_handoff.py
+          cargo test --locked -p xtask --bin xtask -- ci::plan:: ci::build:: ci::fingerprint:: ci::workers:: 2>&1 | tee target/switch/release.log
+          grep -F 'release_paths_never_use_the_gnu_compiler_target ... ok' target/switch/release.log
+          grep -F 'pinned_profile_and_commands_agree_across_pipelines ... ok' target/switch/release.log
+          cargo clippy --locked -p xtask --bin xtask --tests -- -D warnings
       - name: 状态、重载与原入口回归
         if: always()
         run: |
@@ -80,6 +88,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: 读取机器资源
         run: sh xtask/src/ci/jobs.sh
       - name: 核对主程序入口与工作进程
@@ -91,6 +100,9 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             bash xtask/src/ci/linux/musl_dynamic.sh 2>&1 | tee "$out/shared.log"
             cp target/musl/{verified.json,parent.elf,cm-mod-host.elf} "$out/"
+            python3 -I -B xtask/src/ci/linux/musl_audit.py static target/musl/parent
+            python3 -I -B xtask/src/ci/linux/test_musl_delivery.py 2>&1 | tee "$out/delivery.log"
+            cp target/delivery-check/{standard,mbx}.json "$out/"
           else
             bash xtask/src/ci/native_protection.sh 2>&1 | tee "$out/shared.log"
             cp target/protection/sha256 "$out/"

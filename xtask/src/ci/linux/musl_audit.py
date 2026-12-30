@@ -113,7 +113,7 @@ def dynamic(root):
         result[name].update(version=fields["V"], license=fields["L"], origin=fields["o"])
     result["flags"] = (root / "dynamic-flags").read_text().strip()
     result["test_parent_flags"] = (root / "test-parent-flags").read_text().strip()
-    assert "19 passed; 0 failed; 0 ignored" in (root / "parent.log").read_text()
+    assert "22 passed; 0 failed; 0 ignored" in (root / "parent.log").read_text()
     for name, marker in (("musl", "Copyright"), ("COPYING3", "GNU GENERAL PUBLIC LICENSE"),
                          ("COPYING.RUNTIME", "GCC RUNTIME LIBRARY EXCEPTION")):
         assert marker in (root / "licenses" / name).read_text()
@@ -167,9 +167,12 @@ def host(root):
 
 
 if __name__ == "__main__":
-    if not __debug__ or sys.argv[1] not in ("dynamic", "host"):
+    if not __debug__ or sys.argv[1] not in ("dynamic", "host", "static"):
         raise SystemExit("checks must be enabled")
     path = Path(sys.argv[2]).resolve(strict=True)
+    if sys.argv[1] == "static":
+        print(json.dumps(static(path)))
+        sys.exit(0)
     result = dynamic(path) if sys.argv[1] == "dynamic" else host(path)
     result["source"] = os.environ["CM_SOURCE"]
     result["machine"] = arch

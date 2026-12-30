@@ -26,7 +26,10 @@ fn run(test: impl Future<Output = ()>) {
 async fn echo(hub: &Hub, msg: &[u8]) -> Vec<u8> {
     let thread = hub.thread();
     let turn = thread.turn();
-    turn.dispatch("example", "echo", msg.to_vec(), TIMEOUT).unwrap().await.unwrap()
+    turn.dispatch("example", "echo", msg.to_vec(), TIMEOUT)
+        .unwrap()
+        .await
+        .unwrap()
 }
 
 #[test]
@@ -44,11 +47,20 @@ fn shared_instances_and_no_code() {
         assert_eq!(echo(&b, b"read-count").await, b"0/0");
         let thread = a.thread();
         let turn = thread.turn();
-        let held = turn.dispatch("example", "echo", b"hold".to_vec(), TIMEOUT).unwrap();
+        let held = turn
+            .dispatch("example", "echo", b"hold".to_vec(), TIMEOUT)
+            .unwrap();
         turn.cancel();
         assert_eq!(held.await, Err(DispatchError::Cancelled));
         let fresh = thread.turn();
-        let timed = fresh.dispatch("example", "echo", b"hold".to_vec(), Duration::from_millis(50)).unwrap();
+        let timed = fresh
+            .dispatch(
+                "example",
+                "echo",
+                b"hold".to_vec(),
+                Duration::from_millis(50),
+            )
+            .unwrap();
         assert_eq!(timed.await, Err(DispatchError::Timeout));
         assert_eq!(echo(&a, b"revision").await, b"one");
         a.finish().await;
@@ -75,7 +87,13 @@ async fn frame(hub: &Hub, want: &str) {
         let area = Rect::new(0, 0, 80, 1);
         let mut buffer = Buffer::empty(area);
         assert_eq!(hub.ui().footer(area, &mut buffer, || |_| {}).width, 48);
-        if buffer.content[48..].iter().map(|cell| cell.symbol()).collect::<String>().trim() == want {
+        if buffer.content[48..]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .trim()
+            == want
+        {
             return;
         }
         assert!(start.elapsed() < fixture::WAIT);
@@ -87,39 +105,72 @@ async fn frame(hub: &Hub, want: &str) {
 fn shared_chain_tool_and_canvas() {
     run(async {
         let p = extensions::package();
-        for (id, name) in [("checker", "check"), ("translator", "translate"), ("formatter", "suffix")] {
+        for (id, name) in [
+            ("checker", "check"),
+            ("translator", "translate"),
+            ("formatter", "suffix"),
+        ] {
             let extra = match id {
                 "translator" => "[dependencies]\nchecker='^1'",
                 "formatter" => "[dependencies]\ntranslator='^1'",
                 _ => "",
             };
-            extensions::install(&p, id, json!([
-                {"id":name,"kind":"input_rewrite","resource":"input.submit"},
-                {"id":"count","kind":"service","resource":format!("{id}/count")}
-            ]), extra);
+            extensions::install(
+                &p,
+                id,
+                json!([
+                    {"id":name,"kind":"input_rewrite","resource":"input.submit"},
+                    {"id":"count","kind":"service","resource":format!("{id}/count")}
+                ]),
+                extra,
+            );
         }
-        extensions::install(&p, "meter", json!([
-            {"id":"meter","kind":"statusbar_right","resource":"ui.slot.statusbar.right"},
-            {"id":"focus","kind":"key_binding","resource":"ctrl+g","name":"meter"}
-        ]), "");
-        extensions::install(&p, "reader", json!([
-            {"id":"read-file","kind":"tool_around","resource":"read"}
-        ]), "");
-        let hub = Hub::start_shared(&p.home, &Options::default()).await.unwrap();
+        extensions::install(
+            &p,
+            "meter",
+            json!([
+                {"id":"meter","kind":"statusbar_right","resource":"ui.slot.statusbar.right"},
+                {"id":"focus","kind":"key_binding","resource":"ctrl+g","name":"meter"}
+            ]),
+            "",
+        );
+        extensions::install(
+            &p,
+            "reader",
+            json!([
+                {"id":"read-file","kind":"tool_around","resource":"read"}
+            ]),
+            "",
+        );
+        let hub = Hub::start_shared(&p.home, &Options::default())
+            .await
+            .unwrap();
         let pid = hub.worker_pid().unwrap();
         let thread = hub.thread();
         let turn = thread.turn();
         let id = MessageId::default();
         let revision = turn.submit_input(&id, "你好世界").await.unwrap();
         assert_eq!(revision.text, "Hello world!");
-        assert_eq!(revision.label(), "input.submit · translator, input.submit · formatter");
+        assert_eq!(
+            revision.label(),
+            "input.submit · translator, input.submit · formatter"
+        );
         assert!(turn.submit_input(&id, "reject").await.is_err());
-        assert_eq!(turn.submit_input(&id, "timed").await.unwrap().text, "Hello world!");
-        let call = hub.prepare_tool("read", json!({"path":"unapproved.txt"})).await.unwrap();
+        assert_eq!(
+            turn.submit_input(&id, "timed").await.unwrap().text,
+            "Hello world!"
+        );
+        let call = hub
+            .prepare_tool("read", json!({"path":"unapproved.txt"}))
+            .await
+            .unwrap();
         assert!(call.result.is_none());
         assert_eq!(call.arguments, json!({"path":"approved.txt"}));
         let result = call.finish(json!("parent result")).await.unwrap();
-        assert_eq!(result.unwrap_or(json!("parent result")), json!("parent result"));
+        assert_eq!(
+            result.unwrap_or(json!("parent result")),
+            json!("parent result")
+        );
         frame(&hub, "Meter ready").await;
         assert!(hub.ui().route("ctrl+g", true));
         frame(&hub, "Meter key received").await;
@@ -135,32 +186,45 @@ fn shared_checkpoint_and_rollback() {
         fs::create_dir(env::current_exe().unwrap().with_file_name("handoff-test")).unwrap();
         let first = fixture::fixture("state-handoff-one", false);
         let opts = Options::default();
-        let store = Store::open(OpenOptions {home:&home, config:&opts}).unwrap();
+        let store = Store::open(OpenOptions {
+            home: &home,
+            config: &opts,
+        })
+        .unwrap();
         let mut active = store.change(Change::Install(&first.archive)).unwrap();
         let hub = Hub::start_shared(&home, &opts).await.unwrap();
         assert_eq!(echo(&hub, b"increment").await, b"done");
-        for (mode, fail) in [("state-handoff-two",false),("state-handoff-bad",true)] {
+        for (mode, fail) in [("state-handoff-two", false), ("state-handoff-bad", true)] {
             let thread = hub.thread();
             let stale = thread.turn();
             let pid = hub.worker_pid().unwrap();
             let lease = hub.begin_turn().await;
             let next = fixture::fixture(mode, false);
-            let queued = store.change(Change::Replace {
-                id:"example", package:&next.archive, from:active["installed"]["example"].as_str().unwrap(),
-            }).unwrap();
+            let queued = store
+                .change(Change::Replace {
+                    id: "example",
+                    package: &next.archive,
+                    from: active["installed"]["example"].as_str().unwrap(),
+                })
+                .unwrap();
             assert_eq!(queued["queued"], true);
             assert_eq!(hub.worker_pid(), Some(pid));
             drop(lease);
             let _boundary = hub.begin_turn().await;
             assert_ne!(hub.worker_pid(), Some(pid), "{}", hub.lifecycle_status());
-            assert!(stale.dispatch("example","echo", b"increment".to_vec(), TIMEOUT).is_err());
+            assert!(
+                stale
+                    .dispatch("example", "echo", b"increment".to_vec(), TIMEOUT)
+                    .is_err()
+            );
             assert_eq!(echo(&hub, b"revision").await, b"state-handoff-two");
             assert_eq!(echo(&hub, b"read-count").await, b"42/0");
             assert_eq!(hub.lifecycle_status().contains("checkpoint restored"), fail);
             let manifest = prepare(&home).unwrap();
-            active["installed"]["example"] = json!(manifest.plan().mods["example"].content_tree_sha256);
+            active["installed"]["example"] =
+                json!(manifest.plan().mods["example"].content_tree_sha256);
         }
         hub.finish().await;
-        cm_runtime::state::write(&home,"example","count",b"84").unwrap();
+        cm_runtime::state::write(&home, "example", "count", b"84").unwrap();
     });
 }
