@@ -47,7 +47,9 @@ fn verified_bytes_survive_replacement_and_source_is_unlocked() {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ,
+        };
 
         // 另一个 DLL 尚在核对快照时，其父目录只共享读取权限。
         let _pinned = std::fs::OpenOptions::new()
