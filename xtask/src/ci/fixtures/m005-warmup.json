@@ -1,0 +1,656 @@
+{
+  "base": "271b476b9fd194f3cf88adf6024bb7ce9abd0c80",
+  "at": "2026-12-30T05:02:43Z",
+  "reference": {
+    "run": 52283041215,
+    "attempt": 1,
+    "artifacts": [
+      [
+        18045690463,
+        "sha256:9b7edd7b82d572e9c9f990aa1264d6950fd7c79101cb9745d05af115cf1f45e7"
+      ],
+      [
+        18043599839,
+        "sha256:bec8e67443c405b5e87605383348d753779eccc1993ef7a5f579e06f762e9f33"
+      ]
+    ]
+  },
+  "mac_archive_examples": [
+    {
+      "platform": "macos-x64",
+      "report": 17843875057,
+      "source": "7500f4a7f0c45b3df1e75f431d944ee08a580744",
+      "deps": 2899711572,
+      "compiler": 1198637187
+    },
+    {
+      "platform": "macos-arm64",
+      "report": 17842884853,
+      "source": "7500f4a7f0c45b3df1e75f431d944ee08a580744",
+      "deps": 2899693086,
+      "compiler": 1200835093
+    }
+  ],
+  "workers": [
+    {
+      "repo": 1492132909,
+      "name": "DS-Dev-Org/CM-build-linux-x64",
+      "owner": 367657478,
+      "plan": "899167d54f5c88a6c359ec0dbf30a74effdbf89b8a794d19e3f7fffac8da3cb9",
+      "inputs": "86fb7eb924027aa46ce05d5ab7936cf8e0d0aba15ac2cecd5ebf0b80d66bd63f",
+      "protected": [
+        12071863224,
+        12182266504,
+        12289925922,
+        12289943406
+      ],
+      "reported": 4,
+      "objects": [
+        {
+          "id": 12071863224,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-x64-4c468b6c764390ed16eb1e05abdbbc1ffe86644f0130b600608147146953d791",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-15T17:31:31.174251Z",
+          "created_at": "2026-12-14T01:32:02.708119Z",
+          "size_in_bytes": 2920596765
+        },
+        {
+          "id": 12182266504,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-x64-a8518f40f4c0499281a6ac2f34f5b6c98f39b61380776aad63cdc1ae832ddfa0",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-17T09:40:25.130557Z",
+          "created_at": "2026-12-15T17:32:46.283088Z",
+          "size_in_bytes": 2939901626
+        },
+        {
+          "id": 12289925922,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-sccache-linux-x64-1.95.0-main-50022755260-1",
+          "version": "0a8e36eb0aad7153c671b25a948f7a37c30901cde8d489f2537b102cf3d5c91c",
+          "last_accessed_at": "2026-12-28T17:07:04.70624Z",
+          "created_at": "2026-12-17T10:00:19.362272Z",
+          "size_in_bytes": 1568383871
+        },
+        {
+          "id": 12289943406,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-x64-f5e9cfe7f46976a8567a5d7921492210cc238e3662c2d6e1080b40bd1016c605",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-28T17:06:42.684696Z",
+          "created_at": "2026-12-17T10:00:44.341728Z",
+          "size_in_bytes": 2938533041
+        }
+      ]
+    },
+    {
+      "repo": 1492135635,
+      "name": "DS-Dev-Org/CM-build-linux-x64-mbx",
+      "owner": 367657478,
+      "plan": "4b85df9d30bdb3e7ec1230148b51a449fc2aaf3281c5c51fc5877f06bbb6e93a",
+      "inputs": "e7696ec17d4bccbb2a10151614ff2131965beef4bbf3126343533c957ec16fc1",
+      "protected": [
+        12324995929,
+        12347453344,
+        12347462715,
+        12409412754,
+        12418266696,
+        12421637020,
+        12421687903,
+        12421688856
+      ],
+      "reported": 8,
+      "objects": [
+        {
+          "id": 12324995929,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-x64-aeb0fe4dabea8c6ae6ef71ff7745433b185890c0422e6c7fc97cab42c473fc40",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-19T21:16:37.411439Z",
+          "created_at": "2026-12-17T21:11:24.691763Z",
+          "size_in_bytes": 2843328471
+        },
+        {
+          "id": 12347453344,
+          "ref": "refs/heads/main",
+          "key": "linux-x64-mbx-g1-target-rust-0f1e5974425d-deps-21f1a909f3e614e8",
+          "version": "72e1743ed99acb3ff36403d316f6825e2b3c330f7ee6c66a3bd95d9b5affa123",
+          "last_accessed_at": "2026-12-28T16:00:46.917716Z",
+          "created_at": "2026-12-18T07:58:40.895433Z",
+          "size_in_bytes": 4389099835
+        },
+        {
+          "id": 12347462715,
+          "ref": "refs/heads/main",
+          "key": "linux-x64-mbx-g1-target-rust-0f1e5974425d-deps-21f1a909f3e614e8-source-times",
+          "version": "262a1496640109587eb24a0653b88c409a481cea43c3bab68e8e2816f88fcb4f",
+          "last_accessed_at": "2026-12-28T16:00:45.512452Z",
+          "created_at": "2026-12-18T07:58:45.955832Z",
+          "size_in_bytes": 580345
+        },
+        {
+          "id": 12409412754,
+          "ref": "refs/heads/main",
+          "key": "mbx-compiler-pages-v1-linux-x64-rust-0f1e5974425d-eb30d3759d700ca0",
+          "version": "4a287543c3359402291cc3e0a8f0904e9f9869f3ddd9ed9e41530fe612dc50e9",
+          "last_accessed_at": "2026-12-19T21:17:19.650073Z",
+          "created_at": "2026-12-19T13:45:14.642244Z",
+          "size_in_bytes": 3372
+        },
+        {
+          "id": 12418266696,
+          "ref": "refs/heads/main",
+          "key": "linux-x64-mbx-g1-target-rust-0f1e5974425d-deps-21f1a909f3e614e8-incremental-11b2e23e5b31c481f3896e099a23eddcdc31044b-run-50526506428-1",
+          "version": "929aa3b66046efda09390c834cbd49e41adb24142bf767c4e23717d75b360201",
+          "last_accessed_at": "2026-12-19T21:18:18.519424Z",
+          "created_at": "2026-12-19T19:22:35.715169Z",
+          "size_in_bytes": 362699481
+        },
+        {
+          "id": 12421637020,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-x64-6bd0c981e908acd36b5cd9b978a82b85a15e670d3f4c95e0a7b141224bbf1308",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-28T15:59:52.410808Z",
+          "created_at": "2026-12-19T21:35:45.538903Z",
+          "size_in_bytes": 2863577550
+        },
+        {
+          "id": 12421687903,
+          "ref": "refs/heads/main",
+          "key": "mbx-compiler-pages-v1-linux-x64-rust-0f1e5974425d-3b1f1edfcbaff003",
+          "version": "4a287543c3359402291cc3e0a8f0904e9f9869f3ddd9ed9e41530fe612dc50e9",
+          "last_accessed_at": "2026-12-28T16:00:45.506644Z",
+          "created_at": "2026-12-19T21:37:30.257682Z",
+          "size_in_bytes": 3185
+        },
+        {
+          "id": 12421688856,
+          "ref": "refs/heads/main",
+          "key": "linux-x64-mbx-g1-target-rust-0f1e5974425d-deps-21f1a909f3e614e8-incremental-11b2e23e5b31c481f3896e099a23eddcdc31044b-run-50540644128-1",
+          "version": "929aa3b66046efda09390c834cbd49e41adb24142bf767c4e23717d75b360201",
+          "last_accessed_at": "2026-12-28T16:01:40.050245Z",
+          "created_at": "2026-12-19T21:37:33.791248Z",
+          "size_in_bytes": 362526655
+        }
+      ]
+    },
+    {
+      "repo": 1492135103,
+      "name": "DS-Dev-Org/CM-build-linux-arm64",
+      "owner": 367657478,
+      "plan": "2454e6c408fd8df0a0bbb71cab13b31dda61ea2b9cb85006d74d77b33efd318a",
+      "inputs": "2d5260608bb39859511f2388dd12e1ffcbf601b0906674c12b91a31b747badda",
+      "protected": [
+        12071996727,
+        12181578832,
+        12290113701,
+        12290134002
+      ],
+      "reported": 4,
+      "objects": [
+        {
+          "id": 12071996727,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-arm64-292543ef85200213d7917147115185704ed2e6b115ec2c7fb9977f8782c1b4bb",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-15T17:07:07.917607Z",
+          "created_at": "2026-12-14T01:36:20.498208Z",
+          "size_in_bytes": 2913152506
+        },
+        {
+          "id": 12181578832,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-arm64-2e2f22d41c6ce9ed95f1432db65ebe874275b925451d814fc690b175d5386aaa",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-17T09:40:40.074299Z",
+          "created_at": "2026-12-15T17:20:11.934341Z",
+          "size_in_bytes": 2931324692
+        },
+        {
+          "id": 12290113701,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-sccache-linux-arm64-1.95.0-main-50022761250-1",
+          "version": "0a8e36eb0aad7153c671b25a948f7a37c30901cde8d489f2537b102cf3d5c91c",
+          "last_accessed_at": "2026-12-27T22:02:59.827652Z",
+          "created_at": "2026-12-17T10:04:07.820278Z",
+          "size_in_bytes": 1565827682
+        },
+        {
+          "id": 12290134002,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-arm64-5f605ab6ada0bf650cd24343fb2493b6b4e96f4733a91315eab103036d3cc758",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-27T22:02:33.5587Z",
+          "created_at": "2026-12-17T10:04:37.172161Z",
+          "size_in_bytes": 2929842668
+        }
+      ]
+    },
+    {
+      "repo": 1492135730,
+      "name": "DS-Dev-Org/CM-build-linux-arm64-mbx",
+      "owner": 367657478,
+      "plan": "6a151c63330f04e4ed8d894e30afabb2c2b397cb306382f4203ce536c83d536f",
+      "inputs": "7efbda29ceaa86c3049f2dc140993ef04cfbda3897e8525ab8074fef5872130a",
+      "protected": [
+        12347230810,
+        12347243069,
+        12409423258,
+        12418306723,
+        12421740051,
+        12421838127
+      ],
+      "reported": 6,
+      "objects": [
+        {
+          "id": 12347230810,
+          "ref": "refs/heads/main",
+          "key": "linux-arm64-mbx-g1-target-rust-ed4e39786d81-deps-21f1a909f3e614e8",
+          "version": "cf0e6af71c55caa3102da601e59dc8821fafa816d8dd2649e483591c5f479064",
+          "last_accessed_at": "2026-12-28T12:31:29.785567Z",
+          "created_at": "2026-12-18T07:52:38.411561Z",
+          "size_in_bytes": 4367227847
+        },
+        {
+          "id": 12347243069,
+          "ref": "refs/heads/main",
+          "key": "linux-arm64-mbx-g1-target-rust-ed4e39786d81-deps-21f1a909f3e614e8-source-times",
+          "version": "262a1496640109587eb24a0653b88c409a481cea43c3bab68e8e2816f88fcb4f",
+          "last_accessed_at": "2026-12-28T12:31:27.388226Z",
+          "created_at": "2026-12-18T07:52:44.36462Z",
+          "size_in_bytes": 580343
+        },
+        {
+          "id": 12409423258,
+          "ref": "refs/heads/main",
+          "key": "mbx-compiler-pages-v1-linux-arm64-rust-ed4e39786d81-de3d55dbb6d6060b",
+          "version": "4a287543c3359402291cc3e0a8f0904e9f9869f3ddd9ed9e41530fe612dc50e9",
+          "last_accessed_at": "2026-12-28T12:31:27.386723Z",
+          "created_at": "2026-12-19T13:45:39.6214Z",
+          "size_in_bytes": 2227
+        },
+        {
+          "id": 12418306723,
+          "ref": "refs/heads/main",
+          "key": "linux-arm64-mbx-g1-target-rust-ed4e39786d81-deps-21f1a909f3e614e8-incremental-d7a560e81110649d72272b2654f1ae64b5265859-run-50526509009-1",
+          "version": "929aa3b66046efda09390c834cbd49e41adb24142bf767c4e23717d75b360201",
+          "last_accessed_at": "2026-12-19T21:18:04.737812Z",
+          "created_at": "2026-12-19T19:24:10.506875Z",
+          "size_in_bytes": 360472494
+        },
+        {
+          "id": 12421740051,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-linux-arm64-6bd0c981e908acd36b5cd9b978a82b85a15e670d3f4c95e0a7b141224bbf1308",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-28T12:30:26.808973Z",
+          "created_at": "2026-12-19T21:39:38.484168Z",
+          "size_in_bytes": 2858366316
+        },
+        {
+          "id": 12421838127,
+          "ref": "refs/heads/main",
+          "key": "linux-arm64-mbx-g1-target-rust-ed4e39786d81-deps-21f1a909f3e614e8-incremental-d7a560e81110649d72272b2654f1ae64b5265859-run-50540646706-1",
+          "version": "929aa3b66046efda09390c834cbd49e41adb24142bf767c4e23717d75b360201",
+          "last_accessed_at": "2026-12-28T12:32:35.462241Z",
+          "created_at": "2026-12-19T21:42:55.924183Z",
+          "size_in_bytes": 360367369
+        }
+      ]
+    },
+    {
+      "repo": 1492135209,
+      "name": "DS-Dev-Org/CM-build-windows-x64",
+      "owner": 367657478,
+      "plan": "42e32f4abfbc3c8c8514208583a6d7dea8522fcba06020b77dd9cdc6b1a63c6b",
+      "inputs": "9cedfd738a5d902a273e1a1cf790284a4fc53e79b3a23dd11e9e37a070b1d25f",
+      "protected": [
+        12183674837,
+        12291436631,
+        12291552446
+      ],
+      "reported": 3,
+      "objects": [
+        {
+          "id": 12183674837,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-windows-x64-74e2cdddae95762b9c7c3af53481b119a75098896d1436ff359bcd60cb97ccb8",
+          "version": "064fb799db1619871c2442247dbffb7f6509b0c3810fa81624901fabdb796799",
+          "last_accessed_at": "2026-12-17T09:39:46.476138Z",
+          "created_at": "2026-12-15T17:58:22.643901Z",
+          "size_in_bytes": 2928759672
+        },
+        {
+          "id": 12291436631,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-sccache-windows-x64-1.95.0-main-50022767129-1",
+          "version": "a088d989c4bfc38af65a5c3a0f2281cc19f5a219339d9c29357fafe60b2e733a",
+          "last_accessed_at": "2026-12-28T20:13:13.739251Z",
+          "created_at": "2026-12-17T10:30:32.35498Z",
+          "size_in_bytes": 1597325191
+        },
+        {
+          "id": 12291552446,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-windows-x64-27ea36b42e52b7b5876f5ecc6da0297c0216881e038a674b37712de44645b73a",
+          "version": "064fb799db1619871c2442247dbffb7f6509b0c3810fa81624901fabdb796799",
+          "last_accessed_at": "2026-12-28T20:12:35.308397Z",
+          "created_at": "2026-12-17T10:33:04.861385Z",
+          "size_in_bytes": 2927824725
+        }
+      ]
+    },
+    {
+      "repo": 1492135845,
+      "name": "DS-Dev-Org/CM-build-windows-x64-mbx",
+      "owner": 367657478,
+      "plan": "500c653155e2872e15a226420d43397deb98861f18124ff5a6a26b6575f1dbad",
+      "inputs": "1a4b82210847d2b5927e2c03a36be0fa4bd94aee6ec34e06872aae4d617ec339",
+      "protected": [
+        12327166610,
+        12327185913,
+        12418415820,
+        12422021081,
+        12422081936
+      ],
+      "reported": 5,
+      "objects": [
+        {
+          "id": 12327166610,
+          "ref": "refs/heads/main",
+          "key": "win32-x64-mbx-g1-target-rust-12259b894fa2-deps-621b80bf0e1137b3",
+          "version": "5e871722277f4d8f3a5a208af862ac780a16262e12480744706af5fad9f512f0",
+          "last_accessed_at": "2026-12-28T16:35:42.435585Z",
+          "created_at": "2026-12-17T21:58:11.524973Z",
+          "size_in_bytes": 7050349658
+        },
+        {
+          "id": 12327185913,
+          "ref": "refs/heads/main",
+          "key": "win32-x64-mbx-g1-target-rust-12259b894fa2-deps-621b80bf0e1137b3-source-times",
+          "version": "407bee296a24ce10cab7adc8d820107889b37ee9514f6349286767647c46075c",
+          "last_accessed_at": "2026-12-28T16:35:39.001168Z",
+          "created_at": "2026-12-17T21:58:19.24365Z",
+          "size_in_bytes": 577854
+        },
+        {
+          "id": 12418415820,
+          "ref": "refs/heads/main",
+          "key": "win32-x64-mbx-g1-target-rust-12259b894fa2-deps-621b80bf0e1137b3-incremental-6df5a94ea9fd9239db9feac3952f7b17c4e5e8d7-run-50526511551-1",
+          "version": "602f3f7fea2abcfa939f1b1d00b5229977391980311be20d04863d7768a9a986",
+          "last_accessed_at": "2026-12-19T21:21:24.386839Z",
+          "created_at": "2026-12-19T19:28:28.625064Z",
+          "size_in_bytes": 276937910
+        },
+        {
+          "id": 12422021081,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-windows-x64-6bd0c981e908acd36b5cd9b978a82b85a15e670d3f4c95e0a7b141224bbf1308",
+          "version": "064fb799db1619871c2442247dbffb7f6509b0c3810fa81624901fabdb796799",
+          "last_accessed_at": "2026-12-28T16:34:00.378093Z",
+          "created_at": "2026-12-19T21:49:27.163785Z",
+          "size_in_bytes": 2870502464
+        },
+        {
+          "id": 12422081936,
+          "ref": "refs/heads/main",
+          "key": "win32-x64-mbx-g1-target-rust-12259b894fa2-deps-621b80bf0e1137b3-incremental-6df5a94ea9fd9239db9feac3952f7b17c4e5e8d7-run-50540649552-1",
+          "version": "602f3f7fea2abcfa939f1b1d00b5229977391980311be20d04863d7768a9a986",
+          "last_accessed_at": "2026-12-28T16:41:12.014419Z",
+          "created_at": "2026-12-19T21:51:33.622885Z",
+          "size_in_bytes": 276770226
+        }
+      ]
+    },
+    {
+      "repo": 1492135306,
+      "name": "DS-Dev-Org/CM-build-windows-arm64",
+      "owner": 367657478,
+      "plan": "99d9d60d15e8a1978d1f723dafc903948be3e4a0109bf61046082a2484554ccb",
+      "inputs": "a409520631a5d09eb86500c7966ede243ac77fff167af5323108ae8a65eeb513",
+      "protected": [
+        12182927852,
+        12290988066,
+        12291065194
+      ],
+      "reported": 3,
+      "objects": [
+        {
+          "id": 12182927852,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-windows-arm64-2fd3dad90b1f4de412bba2d773de8e6c9b53d9584f0da90e1693e17ad935d68d",
+          "version": "064fb799db1619871c2442247dbffb7f6509b0c3810fa81624901fabdb796799",
+          "last_accessed_at": "2026-12-17T09:39:49.384931Z",
+          "created_at": "2026-12-15T17:45:05.913661Z",
+          "size_in_bytes": 2925825311
+        },
+        {
+          "id": 12290988066,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-sccache-windows-arm64-1.95.0-main-50022772435-1",
+          "version": "a088d989c4bfc38af65a5c3a0f2281cc19f5a219339d9c29357fafe60b2e733a",
+          "last_accessed_at": "2026-12-27T22:02:59.464419Z",
+          "created_at": "2026-12-17T10:21:36.860112Z",
+          "size_in_bytes": 1600629312
+        },
+        {
+          "id": 12291065194,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-windows-arm64-f3794578ee397b5ceb8eed940a1daf546fc2b3d506089453e3279b32074d59e0",
+          "version": "064fb799db1619871c2442247dbffb7f6509b0c3810fa81624901fabdb796799",
+          "last_accessed_at": "2026-12-27T22:01:58.679179Z",
+          "created_at": "2026-12-17T10:23:27.566622Z",
+          "size_in_bytes": 2924553327
+        }
+      ]
+    },
+    {
+      "repo": 1492135959,
+      "name": "DS-Dev-Org/CM-build-windows-arm64-mbx",
+      "owner": 367657478,
+      "plan": "74b31597ab32f2b2b1e5b29da176f9ba4910a494a8d7c39f59f9279bb8b8bf1d",
+      "inputs": "41e8a9923e17f5c08d59fa9c3dcbf788d8c8ece1c61ff46779b0792342b87e50",
+      "protected": [
+        12326834957,
+        12326884361,
+        12418687858,
+        12422228509,
+        12422370339
+      ],
+      "reported": 5,
+      "objects": [
+        {
+          "id": 12326834957,
+          "ref": "refs/heads/main",
+          "key": "win32-arm64-mbx-g1-target-rust-d956a061e84b-deps-621b80bf0e1137b3",
+          "version": "288a16f891da8d41de250ba824fedadebc6c1a7cc1f5bc2952caa98d37d0f25f",
+          "last_accessed_at": "2026-12-28T12:31:29.628728Z",
+          "created_at": "2026-12-17T21:51:38.440235Z",
+          "size_in_bytes": 7028351867
+        },
+        {
+          "id": 12326884361,
+          "ref": "refs/heads/main",
+          "key": "win32-arm64-mbx-g1-target-rust-d956a061e84b-deps-621b80bf0e1137b3-source-times",
+          "version": "407bee296a24ce10cab7adc8d820107889b37ee9514f6349286767647c46075c",
+          "last_accessed_at": "2026-12-28T12:31:27.127194Z",
+          "created_at": "2026-12-17T21:51:47.02815Z",
+          "size_in_bytes": 577859
+        },
+        {
+          "id": 12418687858,
+          "ref": "refs/heads/main",
+          "key": "win32-arm64-mbx-g1-target-rust-d956a061e84b-deps-621b80bf0e1137b3-incremental-cf2cb10e60bc24f90b9d17e82a91d98da288b674-run-50526514029-1",
+          "version": "602f3f7fea2abcfa939f1b1d00b5229977391980311be20d04863d7768a9a986",
+          "last_accessed_at": "2026-12-19T21:22:56.837096Z",
+          "created_at": "2026-12-19T19:39:17.432883Z",
+          "size_in_bytes": 273744392
+        },
+        {
+          "id": 12422228509,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-windows-arm64-6bd0c981e908acd36b5cd9b978a82b85a15e670d3f4c95e0a7b141224bbf1308",
+          "version": "064fb799db1619871c2442247dbffb7f6509b0c3810fa81624901fabdb796799",
+          "last_accessed_at": "2026-12-28T12:29:43.583389Z",
+          "created_at": "2026-12-19T21:57:09.682354Z",
+          "size_in_bytes": 2868769991
+        },
+        {
+          "id": 12422370339,
+          "ref": "refs/heads/main",
+          "key": "win32-arm64-mbx-g1-target-rust-d956a061e84b-deps-621b80bf0e1137b3-incremental-cf2cb10e60bc24f90b9d17e82a91d98da288b674-run-50540652031-1",
+          "version": "602f3f7fea2abcfa939f1b1d00b5229977391980311be20d04863d7768a9a986",
+          "last_accessed_at": "2026-12-28T12:36:30.391205Z",
+          "created_at": "2026-12-19T22:01:42.520603Z",
+          "size_in_bytes": 273509050
+        }
+      ]
+    },
+    {
+      "repo": 1492135522,
+      "name": "DS-Dev-Org/CM-build-macos-arm64",
+      "owner": 367657478,
+      "plan": "223acaaff0099b8312780f3f6f2804576662554de420b8d948dc5b9d9edcd2a6",
+      "inputs": "2df49488870c20090b4c63cb541bb7d9ad05746a516ea3cb85fc061e34b874b9",
+      "protected": [],
+      "reported": 0,
+      "objects": []
+    },
+    {
+      "repo": 1492136155,
+      "name": "DS-Dev-Org/CM-build-macos-arm64-mbx",
+      "owner": 367657478,
+      "plan": "f58e6949266bb9f41fe0b593de433f546ec6fc46735f8633879fce2250e80203",
+      "inputs": "4c8e60259b6d0b28d24352be8305a43aafaf4e2149daf0f0dcb90c7589bd923c",
+      "protected": [
+        12288809004,
+        12288843715,
+        12419962291,
+        12422409411,
+        12422618311
+      ],
+      "reported": 5,
+      "objects": [
+        {
+          "id": 12288809004,
+          "ref": "refs/heads/main",
+          "key": "darwin-arm64-mbx-g1-target-rust-eb85b3cc21f8-deps-21f1a909f3e614e8",
+          "version": "717b77d8fb2346fcf760b63a94261a37c55d9bbac12350564da01197363cbdae",
+          "last_accessed_at": "2026-12-28T12:30:46.353795Z",
+          "created_at": "2026-12-17T09:39:15.645394Z",
+          "size_in_bytes": 4317781405
+        },
+        {
+          "id": 12288843715,
+          "ref": "refs/heads/main",
+          "key": "darwin-arm64-mbx-g1-target-rust-eb85b3cc21f8-deps-21f1a909f3e614e8-source-times",
+          "version": "d8e45fde235073452f0d8d937de30d3e58e3748ff80d6463ce519ff145f55b43",
+          "last_accessed_at": "2026-12-28T12:30:44.460258Z",
+          "created_at": "2026-12-17T09:39:24.138173Z",
+          "size_in_bytes": 577945
+        },
+        {
+          "id": 12419962291,
+          "ref": "refs/heads/main",
+          "key": "darwin-arm64-mbx-g1-target-rust-eb85b3cc21f8-deps-21f1a909f3e614e8-incremental-8ba150f097db2641214b5c9dae63bb5ac58e6cb2-run-50526516420-1",
+          "version": "8b776923897c9f86838beff02d0fae4708be7d1c7c538c6b202cfa2589a0b25c",
+          "last_accessed_at": "2026-12-19T21:18:19.821286Z",
+          "created_at": "2026-12-19T20:29:35.962418Z",
+          "size_in_bytes": 353732447
+        },
+        {
+          "id": 12422409411,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-macos-arm64-6bd0c981e908acd36b5cd9b978a82b85a15e670d3f4c95e0a7b141224bbf1308",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-28T12:29:37.958176Z",
+          "created_at": "2026-12-19T22:03:16.802688Z",
+          "size_in_bytes": 2911585246
+        },
+        {
+          "id": 12422618311,
+          "ref": "refs/heads/main",
+          "key": "darwin-arm64-mbx-g1-target-rust-eb85b3cc21f8-deps-21f1a909f3e614e8-incremental-8ba150f097db2641214b5c9dae63bb5ac58e6cb2-run-50540654573-1",
+          "version": "8b776923897c9f86838beff02d0fae4708be7d1c7c538c6b202cfa2589a0b25c",
+          "last_accessed_at": "2026-12-28T12:32:15.830162Z",
+          "created_at": "2026-12-19T22:10:08.627834Z",
+          "size_in_bytes": 353922521
+        }
+      ]
+    },
+    {
+      "repo": 1492135420,
+      "name": "DS-Dev-Org/CM-build-macos-x64",
+      "owner": 367657478,
+      "plan": "691423b752444a262657e665a4936190aa3c35a9ebebd358767ef8e2303d0dc7",
+      "inputs": "1cecf8e6eec0067d2e637102381d38dacae6eb87a494fb10b8dd6da3314a29f6",
+      "protected": [],
+      "reported": 0,
+      "objects": []
+    },
+    {
+      "repo": 1492136068,
+      "name": "DS-Dev-Org/CM-build-macos-x64-mbx",
+      "owner": 367657478,
+      "plan": "176e9809115a16038b7c922659b5fb1975da81a2040f7cee94ca6b8cd2d3541e",
+      "inputs": "30c9b64c6c2824825872c3cd64c4713b62327b2cad48030424ae0c770e9c09a4",
+      "protected": [
+        12291142702,
+        12291180454,
+        12419543052,
+        12422743847,
+        12423268525
+      ],
+      "reported": 5,
+      "objects": [
+        {
+          "id": 12291142702,
+          "ref": "refs/heads/main",
+          "key": "darwin-arm64-mbx-g1-target-rust-eb85b3cc21f8-deps-21f1a909f3e614e8",
+          "version": "0969aafe22123678e05ff97a98ba77cb7f339d50c3c452133a0400f4df72fe8f",
+          "last_accessed_at": "2026-12-27T15:18:23.353082Z",
+          "created_at": "2026-12-17T10:25:10.126446Z",
+          "size_in_bytes": 4317855028
+        },
+        {
+          "id": 12291180454,
+          "ref": "refs/heads/main",
+          "key": "darwin-arm64-mbx-g1-target-rust-eb85b3cc21f8-deps-21f1a909f3e614e8-source-times",
+          "version": "d8e45fde235073452f0d8d937de30d3e58e3748ff80d6463ce519ff145f55b43",
+          "last_accessed_at": "2026-12-27T20:25:31.274474Z",
+          "created_at": "2026-12-17T10:25:19.094403Z",
+          "size_in_bytes": 577942
+        },
+        {
+          "id": 12419543052,
+          "ref": "refs/heads/main",
+          "key": "darwin-arm64-mbx-g1-target-rust-eb85b3cc21f8-deps-21f1a909f3e614e8-incremental-44f5576c78503f1fd59289a63c30bb2b8b147d64-run-50526518786-1",
+          "version": "8b776923897c9f86838beff02d0fae4708be7d1c7c538c6b202cfa2589a0b25c",
+          "last_accessed_at": "2026-12-19T21:19:11.460312Z",
+          "created_at": "2026-12-19T20:13:21.622001Z",
+          "size_in_bytes": 353196522
+        },
+        {
+          "id": 12422743847,
+          "ref": "refs/heads/main",
+          "key": "cm-g1-deps-macos-x64-6bd0c981e908acd36b5cd9b978a82b85a15e670d3f4c95e0a7b141224bbf1308",
+          "version": "bd45101712a0b3c234aaf5c4fb920bd6078843a67a7ce2356eaeb40c367da448",
+          "last_accessed_at": "2026-12-27T20:23:08.832346Z",
+          "created_at": "2026-12-19T22:14:38.667684Z",
+          "size_in_bytes": 2911722411
+        },
+        {
+          "id": 12423268525,
+          "ref": "refs/heads/main",
+          "key": "darwin-arm64-mbx-g1-target-rust-eb85b3cc21f8-deps-21f1a909f3e614e8-incremental-44f5576c78503f1fd59289a63c30bb2b8b147d64-run-50540657008-1",
+          "version": "8b776923897c9f86838beff02d0fae4708be7d1c7c538c6b202cfa2589a0b25c",
+          "last_accessed_at": "2026-12-27T15:20:48.557829Z",
+          "created_at": "2026-12-19T22:32:26.238382Z",
+          "size_in_bytes": 353021324
+        }
+      ]
+    }
+  ]
+}

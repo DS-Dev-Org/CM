@@ -1,0 +1,44 @@
+name: M0-05 十二库只读预热回放
+on:
+  push:
+    branches: [validation/m0-05-warmup-readonly-271b476]
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  probe:
+    if: github.repository == 'DS-Dev-Org/CM'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      CM_BASE: 271b476b9fd194f3cf88adf6024bb7ce9abd0c80
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: 固定正式代码和工具链
+        run: |
+          test "$(git rev-parse HEAD^)" = "$CM_BASE"
+          git worktree add --detach "$RUNNER_TEMP/m005" "$CM_BASE"
+          cd "$RUNNER_TEMP/m005"
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          sh xtask/src/ci/jobs.sh
+      - name: 验证派发条件和预算防护
+        run: |
+          cd "$RUNNER_TEMP/m005"
+          python3 -I -B xtask/src/ci/test_storage.py Warmup -v
+          cargo test --locked -p xtask warmup_dispatch_requires_a_matching_reservation_only_for_compile
+      - name: 对照十二库正式计划与库存
+        run: |
+          cd "$RUNNER_TEMP/m005"
+          cargo build --locked -p xtask
+          python3 -I -B "$GITHUB_WORKSPACE/xtask/src/ci/m005_warmup_probe.py"
+      - name: 保留只读回放报告
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m005-warmup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/m005/target/m005-probe.json
+          retention-days: 14
+          if-no-files-found: error
