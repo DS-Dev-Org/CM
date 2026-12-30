@@ -133,7 +133,10 @@ pub fn decode(mut data: &[u8], width: u16) -> Option<Frame> {
         };
         let len = word(&mut data)? as usize;
         let colors = (style.foreground, style.background, style.attributes);
-        if len > 64 || (flags == abi::CELL_CONTINUATION && colors != (abi::COLOR_DEFAULT, abi::COLOR_DEFAULT, 0)) {
+        if len > 64
+            || (flags == abi::CELL_CONTINUATION
+                && colors != (abi::COLOR_DEFAULT, abi::COLOR_DEFAULT, 0))
+        {
             return None;
         }
         let (glyph, rest) = data.split_at_checked(len)?;
@@ -197,7 +200,13 @@ impl Frame {
                     style |= mask;
                 }
             }
-            for word in [flags, color(cell.fg), color(cell.bg), style, glyph.len() as u32] {
+            for word in [
+                flags,
+                color(cell.fg),
+                color(cell.bg),
+                style,
+                glyph.len() as u32,
+            ] {
                 bytes.extend(word.to_le_bytes());
             }
             bytes.extend(glyph.as_bytes());
@@ -215,8 +224,12 @@ impl Input {
     pub(crate) fn message(self, columns: u16) -> Vec<u8> {
         match self {
             Self::Resize => serde_json::json!({"event":"resize","columns":columns,"rows":1}),
-            Self::Key(key) => serde_json::json!({"event":"key","key":key,"columns":columns,"rows":1}),
-        }.to_string().into_bytes()
+            Self::Key(key) => {
+                serde_json::json!({"event":"key","key":key,"columns":columns,"rows":1})
+            }
+        }
+        .to_string()
+        .into_bytes()
     }
 }
 

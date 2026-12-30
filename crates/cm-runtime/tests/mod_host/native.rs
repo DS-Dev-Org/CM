@@ -10,6 +10,9 @@ mod events;
 mod faults;
 #[path = "handoff.rs"]
 mod handoff;
+#[cfg(feature = "shared-host")]
+#[path = "shared.rs"]
+mod shared;
 
 use super::wire::{self, Header, Listeners, Open, Reply};
 use super::{

@@ -27,7 +27,7 @@ docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
     grep -Fx "host: $target" /out/rustc
     export RUSTFLAGS="-C target-feature=-crt-static"
     echo "$RUSTFLAGS" > /out/dynamic-flags
-    cargo build --locked --release --target "$target" --features mod-host-prototype -p cm-runtime --bin cm-mod-host
+    cargo build --locked --release --target "$target" --features shared-host -p cm-runtime --bin cm-mod-host
     cargo build --locked --release --target "$target" --manifest-path tests/mods/example-tool/Cargo.toml --lib
     cp "$CARGO_TARGET_DIR/$target/release/cm-mod-host" /out/bin/
     cp "$CARGO_TARGET_DIR/$target/release/libexample_tool.so" /out/mods/debug/
@@ -38,7 +38,7 @@ docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
     apk info -L musl libgcc > /out/installed
     cat /etc/alpine-release > /out/alpine
     export CM_TEST_MODS_TARGET_DIR=/out/mods
-    cargo test --locked --target "$target" -p cm-runtime --features mod-host-prototype --lib loader::security:: > /out/security.log
+    cargo test --locked --target "$target" -p cm-runtime --features shared-host --lib loader::security:: > /out/security.log
     cat /out/security.log
     grep -F "verified_bytes_survive_replacement_and_source_is_unlocked ... ok" /out/security.log
     grep -F "native_library_rejects_wrong_machine_before_loading ... ok" /out/security.log
@@ -46,12 +46,12 @@ docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
     export CARGO_TARGET_DIR=/tmp/cm-test-parent
     export RUSTFLAGS="-C target-feature=+crt-static"
     echo "$RUSTFLAGS" > /out/test-parent-flags
-    cargo test --locked --target "$target" -p cm-runtime --features mod-host-prototype --test mod_host --no-run
+    cargo test --locked --target "$target" -p cm-runtime --features shared-host --test mod_host --no-run
     set -- "$CARGO_TARGET_DIR/$target"/debug/deps/mod_host-*
     for f in "$@"; do if test -f "$f" && test -x "$f"; then cp "$f" /out/parent; fi; done
     test -x /out/parent
     for filter in musl_ fs::directory::tests:: seals_pin_bytes_and_disallow_writes declarations_bind_the_cpu; do
-      cargo test --locked --target "$target" -p cm-runtime --features mod-host-prototype --lib "$filter" >> /out/guards.log
+      cargo test --locked --target "$target" -p cm-runtime --features shared-host --lib "$filter" >> /out/guards.log
     done
     cat /out/guards.log
     if test "$CM_ARCH" = aarch64; then
@@ -84,7 +84,7 @@ grep -F 'panic_stays_local ... ok' "$out/parent.log"
 grep -F 'located_fault_requires_enable ... ok' "$out/parent.log"
 grep -F 'abort_has_no_owner ... ok' "$out/parent.log"
 grep -F 'hung_worker_is_reaped ... ok' "$out/parent.log"
-grep -F '19 passed; 0 failed; 0 ignored' "$out/parent.log"
+grep -F '22 passed; 0 failed; 0 ignored' "$out/parent.log"
 cp LICENSE-APACHE LICENSE-MIT LICENSE-MPL NOTICE "$out/licenses/"
 
 # 许可证随验证记录保存，版本取自包含实际二进制的 Alpine 镜像。

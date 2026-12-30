@@ -7,7 +7,6 @@
 mod canvas;
 use crate::ext::{Contribution, Kind};
 use crate::plan::Extensions;
-pub(crate) use canvas::Input;
 pub use canvas::{Frame, Region, decode};
 use ratatui_core::style::{Color, Modifier};
 pub use ratatui_core::{buffer::Buffer, layout::Rect, style::Style, text::Span};

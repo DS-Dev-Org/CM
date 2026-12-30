@@ -114,7 +114,7 @@ async fn run_inner(
         return dispatch.await;
     }
     let home = crate::startup(home)?;
-    let hub = Hub::start(&home, options()).await?;
+    let hub = Hub::start_shared(&home, options()).await?;
     let builtin = cli
         .get_subcommands()
         .map(|s| s.get_name().to_owned())

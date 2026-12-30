@@ -38,25 +38,38 @@ pub(in crate::runtime) struct Client {
 }
 
 pub(in crate::runtime) async fn parent(prepared: plan::PreparedPlan) -> Result<Live, LoadError> {
-    WORKERS.spawn_blocking(move || {
-        prepared.revalidate()?;
-        let session = Arc::default();
-        let remote = if prepared.plan().mods.values().any(|m| m.payload_sha256.is_some()) {
-            Some(Client::connect(&prepared, &session)?)
-        } else {
-            None
-        };
-        let revision = reload::Revision::of(&prepared);
-        let extensions = session.filter(&Arc::new(prepared.plan().extensions.clone()));
-        let choices = plan::Choices::new(&prepared)?.map(Arc::new);
-        let mut prepared = prepared;
-        prepared.selected.clear();
-        prepared.config_bytes.clear();
-        Ok(Live {
-            inputs: Arc::new(prepared),
-            remote, revision, choices, extensions, session, instances: Arc::default(),
+    WORKERS
+        .spawn_blocking(move || {
+            prepared.revalidate()?;
+            let session = Arc::default();
+            let remote = if prepared
+                .plan()
+                .mods
+                .values()
+                .any(|m| m.payload_sha256.is_some())
+            {
+                Some(Client::connect(&prepared, &session)?)
+            } else {
+                None
+            };
+            let revision = reload::Revision::of(&prepared);
+            let extensions = session.filter(&Arc::new(prepared.plan().extensions.clone()));
+            let choices = plan::Choices::new(&prepared)?.map(Arc::new);
+            let mut prepared = prepared;
+            prepared.selected.clear();
+            prepared.config_bytes.clear();
+            Ok(Live {
+                inputs: Arc::new(prepared),
+                remote,
+                revision,
+                choices,
+                extensions,
+                session,
+                instances: Arc::default(),
+            })
         })
-    }).await.map_err(worker_error)?
+        .await
+        .map_err(worker_error)?
 }
 
 fn handshake(
@@ -82,8 +95,20 @@ fn handshake(
     Ok((input, output, mask))
 }
 
+impl Hub {
+    /// 当前实例的工作进程，空计划和纯数据计划没有工作进程。
+    pub fn worker_pid(&self) -> Option<u32> {
+        let live = self.lifecycle.live.read().unwrap();
+        let client = live.remote.as_ref()?;
+        client.process.lock().unwrap().as_ref().map(|p| p.0.id())
+    }
+}
+
 impl Client {
-    fn connect(prepared: &plan::PreparedPlan, session: &Arc<crate::crash::Session>) -> Result<Arc<Self>, LoadError> {
+    fn connect(
+        prepared: &plan::PreparedPlan,
+        session: &Arc<crate::crash::Session>,
+    ) -> Result<Arc<Self>, LoadError> {
         let plan = prepared.plan();
         let host = crate::package::managed_identity()?;
         if prepared.managed.as_ref().is_some_and(|s| s.host != host) {
@@ -93,13 +118,18 @@ impl Client {
             .map_err(|_| lost())?;
         let mut command = crate::fs::worker_command(&package.worker).map_err(|_| lost())?;
         if let Some(s) = &prepared.managed {
-            command.env("CM_MANAGED_HOME", &prepared.home)
+            command
+                .env("CM_MANAGED_HOME", &prepared.home)
                 .env("CM_MANAGED_GENERATION", &s.generation_id);
         }
         let mut id = [0; 16];
         loader::random_bytes(&mut id).map_err(|_| lost())?;
         let generation = generation(prepared, &id);
-        let open = Open { session: id, generation: generation.clone(), home: prepared.home.clone() };
+        let open = Open {
+            session: id,
+            generation: generation.clone(),
+            home: prepared.home.clone(),
+        };
         let mut process = Process(command.spawn().map_err(|_| lost())?);
         let worker = process.0.id();
         let input = process.0.stdin.take().ok_or_else(lost)?;
@@ -107,10 +137,19 @@ impl Client {
         let options = prepared.overrides.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let _ = tx.send(handshake(input, output, package.greeting(), open, options, worker));
+            let _ = tx.send(handshake(
+                input,
+                output,
+                package.greeting(),
+                open,
+                options,
+                worker,
+            ));
         });
-        let (mut input, output, mask) = rx.recv_timeout(Duration::from_secs(60))
-            .map_err(|_| lost())?.map_err(|_| lost())?;
+        let (mut input, output, mask) = rx
+            .recv_timeout(Duration::from_secs(60))
+            .map_err(|_| lost())?
+            .map_err(|_| lost())?;
         prepared.revalidate()?;
         if mask.len() != plan.extensions.bindings.len() {
             return Err(lost());
@@ -134,8 +173,17 @@ impl Client {
             }
         }
         let client = Arc::new(Self {
-            channel: Channel { session: id, generation, worker, plan: plan.clone() },
-            state: Mutex::new(State { queue: Some(queue), pending: BTreeMap::new(), counter: 0 }),
+            channel: Channel {
+                session: id,
+                generation,
+                worker,
+                plan: plan.clone(),
+            },
+            state: Mutex::new(State {
+                queue: Some(queue),
+                pending: BTreeMap::new(),
+                counter: 0,
+            }),
             session: session.clone(),
             process: Mutex::new(Some(process)),
             regions,
@@ -163,10 +211,23 @@ impl Client {
             WORKERS.spawn(async move {
                 while let Some(event) = inbox.recv().await {
                     let Some(client) = weak.upgrade() else { break };
-                    let Some(columns) = client.regions[&b.owner].width() else { continue };
+                    let Some(columns) = client.regions[&b.owner].width() else {
+                        continue;
+                    };
                     let data = event.message(columns);
-                    let scope = Scope {id: next_turn(), thread: Arc::default(), turn: Arc::default()};
-                    let request = client.submit(scope, &b.owner, &b.contribution.id, "call", data, Duration::from_secs(30));
+                    let scope = Scope {
+                        id: next_turn(),
+                        thread: Arc::default(),
+                        turn: Arc::default(),
+                    };
+                    let request = client.submit(
+                        scope,
+                        &b.owner,
+                        &b.contribution.id,
+                        "call",
+                        data,
+                        Duration::from_secs(30),
+                    );
                     drop(client);
                     if let Ok(request) = request {
                         let _ = request.await;
@@ -198,7 +259,9 @@ impl Client {
                 continue;
             }
             let mut state = client.state.lock().unwrap();
-            let Some(pending) = state.pending.get(&h.handle) else { continue };
+            let Some(pending) = state.pending.get(&h.handle) else {
+                continue;
+            };
             if pending.header != *h {
                 return Err(invalid());
             }
@@ -206,10 +269,14 @@ impl Client {
                 "ok" => Ok(bytes),
                 "mod" => {
                     let status = u32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?);
-                    Err(DispatchError::Mod(Status::try_from(status).map_err(|_| invalid())?))
+                    Err(DispatchError::Mod(
+                        Status::try_from(status).map_err(|_| invalid())?,
+                    ))
                 }
                 "disabled" if bytes.is_empty() => {
-                    client.session.block_startup(&h.owner, "worker callback failed");
+                    client
+                        .session
+                        .block_startup(&h.owner, "worker callback failed");
                     Err(DispatchError::Cancelled)
                 }
                 "cancelled" if bytes.is_empty() => Err(DispatchError::Cancelled),
@@ -220,7 +287,11 @@ impl Client {
             };
             let pending = state.pending.remove(&h.handle).unwrap();
             pending.timer.abort();
-            let _ = pending.reply.send(if pending.scope.closed() {Err(DispatchError::Cancelled)} else {result});
+            let _ = pending.reply.send(if pending.scope.closed() {
+                Err(DispatchError::Cancelled)
+            } else {
+                result
+            });
         }
         Ok(())
     }
@@ -241,24 +312,48 @@ impl Client {
         if state.pending.len() >= LIMIT || data.len() as u64 > cm_abi::MAX_RESOURCE_BYTES {
             return Err(DispatchError::Busy);
         }
-        let deadline = Instant::now().checked_add(timeout).ok_or(DispatchError::Timeout)?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(DispatchError::Timeout)?;
         let handle = state.counter.checked_add(1).ok_or(DispatchError::Busy)?;
-        let header = self.channel.header(owner, contribution, op, scope.id, handle, data.len() as u64)
+        let header = self
+            .channel
+            .header(owner, contribution, op, scope.id, handle, data.len() as u64)
             .ok_or(DispatchError::UnknownTarget)?;
-        let millis = u64::try_from(timeout.as_millis()).map_err(|_| DispatchError::Timeout)?.max(1);
-        state.queue.as_ref().ok_or(DispatchError::Cancelled)?
-            .try_send((Command::Invoke(header.clone(), millis), data)).map_err(|_| DispatchError::Busy)?;
+        let millis = u64::try_from(timeout.as_millis())
+            .map_err(|_| DispatchError::Timeout)?
+            .max(1);
+        state
+            .queue
+            .as_ref()
+            .ok_or(DispatchError::Cancelled)?
+            .try_send((Command::Invoke(header.clone(), millis), data))
+            .map_err(|_| DispatchError::Busy)?;
         state.counter = handle;
         let weak = Arc::downgrade(self);
-        let timer = WORKERS.spawn(async move {
-            tokio::time::sleep_until(deadline.into()).await;
-            if let Some(client) = weak.upgrade() {
-                client.cancel(handle, DispatchError::Timeout);
-            }
-        }).abort_handle();
+        let timer = WORKERS
+            .spawn(async move {
+                tokio::time::sleep_until(deadline.into()).await;
+                if let Some(client) = weak.upgrade() {
+                    client.cancel(handle, DispatchError::Timeout);
+                }
+            })
+            .abort_handle();
         let (reply, receive) = oneshot::channel();
-        state.pending.insert(handle, Pending {header, scope, reply, timer});
-        Ok(Request {target: Target::Remote(Arc::downgrade(self)), handle, reply: receive})
+        state.pending.insert(
+            handle,
+            Pending {
+                header,
+                scope,
+                reply,
+                timer,
+            },
+        );
+        Ok(Request {
+            target: Target::Remote(Arc::downgrade(self)),
+            handle,
+            reply: receive,
+        })
     }
 
     pub(in crate::runtime) fn cancel(&self, handle: u64, reason: DispatchError) {
@@ -267,7 +362,9 @@ impl Client {
             pending.timer.abort();
             let _ = pending.reply.send(Err(reason));
             if let Some(tx) = &state.queue
-                && tx.try_send((Command::Cancel(pending.header), vec![])).is_err()
+                && tx
+                    .try_send((Command::Cancel(pending.header), vec![]))
+                    .is_err()
             {
                 drop(state);
                 self.disconnect();
@@ -276,8 +373,14 @@ impl Client {
     }
 
     pub(in crate::runtime) fn cancel_closed(&self) {
-        let handles: Vec<_> = self.state.lock().unwrap().pending.iter()
-            .filter_map(|(&h, p)| p.scope.closed().then_some(h)).collect();
+        let handles: Vec<_> = self
+            .state
+            .lock()
+            .unwrap()
+            .pending
+            .iter()
+            .filter_map(|(&h, p)| p.scope.closed().then_some(h))
+            .collect();
         for h in handles {
             self.cancel(h, DispatchError::Cancelled);
         }
@@ -299,7 +402,8 @@ impl Client {
         if self.close() {
             for (id, module) in &self.channel.plan.mods {
                 if module.payload_sha256.is_some() {
-                    self.session.block_startup(id, "shared worker lost; requests were not replayed");
+                    self.session
+                        .block_startup(id, "shared worker lost; requests were not replayed");
                 }
             }
             drop(self.process.lock().unwrap().take());
@@ -308,16 +412,21 @@ impl Client {
 
     pub(in crate::runtime) async fn stop(&self) -> Result<(), LoadError> {
         self.close();
-        let Some(mut process) = self.process.lock().unwrap().take() else {return Ok(())};
-        WORKERS.spawn_blocking(move || {
-            let limit = Instant::now() + Duration::from_secs(30);
-            while Instant::now() < limit {
-                if let Some(status) = process.0.try_wait().map_err(|_| lost())? {
-                    return status.success().then_some(()).ok_or_else(lost);
+        let Some(mut process) = self.process.lock().unwrap().take() else {
+            return Ok(());
+        };
+        WORKERS
+            .spawn_blocking(move || {
+                let limit = Instant::now() + Duration::from_secs(30);
+                while Instant::now() < limit {
+                    if let Some(status) = process.0.try_wait().map_err(|_| lost())? {
+                        return status.success().then_some(()).ok_or_else(lost);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
                 }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(lost())
-        }).await.map_err(worker_error)?
+                Err(lost())
+            })
+            .await
+            .map_err(worker_error)?
     }
 }

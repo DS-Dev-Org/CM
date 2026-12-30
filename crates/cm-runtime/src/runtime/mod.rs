@@ -324,6 +324,15 @@ impl Hub {
         Self::initialize(home, options, false).await
     }
 
+    /// 正式接线必须启用 shared-host。未编入父进程通道时不能降级到本地入口。
+    #[cfg(feature = "shared-host")]
+    pub async fn start_shared(home: &Path, options: &config::Options) -> Result<Self, LoadError> {
+        if crate::package::in_worker() {
+            return Err(profile::failure("nested worker launch"));
+        }
+        Self::start(home, options).await
+    }
+
     pub async fn start(home: &Path, options: &config::Options) -> Result<Self, LoadError> {
         Self::initialize(home, options, true).await
     }
@@ -510,7 +519,7 @@ impl Live {
         let choices = plan::Choices::new(&prepared)?.map(Arc::new);
         let extensions = Arc::new(prepared.plan().extensions.clone());
         let order = prepared.plan().initialization_order.clone();
-        let mut initialize = |id: String, instances: &Instances| {
+        let initialize = |id: String, instances: &Instances| {
             let candidate = prepared.selected.remove(&id).expect("selected mod");
             let path = candidate.manifest.binary.as_ref()?.path.clone();
             let state_dir = match (
@@ -607,6 +616,7 @@ impl Live {
             Startup::Host => unreachable!(),
             #[cfg(not(feature = "shared-host"))]
             Startup::Host => {
+                let mut initialize = initialize;
                 for id in order {
                     if instances.contains_key(&id) || session.disabled(&id) {
                         continue;

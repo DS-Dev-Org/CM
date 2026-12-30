@@ -178,7 +178,7 @@ impl Lifecycle {
         {
             return Ok(());
         }
-        let (mut plan, pending) = self.prepare(false).await?;
+        let (plan, pending) = self.prepare(false).await?;
         let next = Revision::of(&plan);
         let mut dirty = old.revision.changed(&next, pending);
         dirty.extend(
@@ -199,38 +199,46 @@ impl Lifecycle {
             *self.notice.write().unwrap() = format!("{id}: update available /cm reload");
             return Ok(());
         }
-        let mut keep = (*old.instances).clone();
-        for id in old
-            .revision
-            .order
-            .iter()
-            .rev()
-            .filter(|id| dirty.contains(*id))
-        {
-            if let Some(instance) = keep.remove(id) {
-                if !instance.closed.load(Ordering::Acquire) {
-                    self.retired.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "shared-host")]
+        let (mut next, restored) = self.replace_worker(&old, plan, pending).await?;
+        #[cfg(not(feature = "shared-host"))]
+        let (mut next, restored) = {
+            let mut plan = plan;
+            let mut keep = (*old.instances).clone();
+            for id in old
+                .revision
+                .order
+                .iter()
+                .rev()
+                .filter(|id| dirty.contains(*id))
+            {
+                if let Some(instance) = keep.remove(id) {
+                    if !instance.closed.load(Ordering::Acquire) {
+                        self.retired.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let result = instance.retire().await;
+                    if old.session.disabled(id) {
+                        continue;
+                    }
+                    result.map_err(|e| {
+                        LoadError::new("on_unload", true, &format!("on_unload: {e:?}")).owner(id, None)
+                    })?;
                 }
-                let result = instance.retire().await;
-                if old.session.disabled(id) {
-                    continue;
+            }
+            if pending {
+                let expected = plan.plan().sha256();
+                plan = self.prepare(true).await?.0;
+                if plan.plan().sha256() != expected {
+                    return Err(profile::failure("turn-boundary plan changed"));
                 }
-                result.map_err(|e| {
-                    LoadError::new("on_unload", true, &format!("on_unload: {e:?}")).owner(id, None)
-                })?;
             }
-        }
-        if pending {
-            let expected = plan.plan().sha256();
-            plan = self.prepare(true).await?.0;
-            if plan.plan().sha256() != expected {
-                return Err(profile::failure("turn-boundary plan changed"));
-            }
-        }
-        let mut next = Live::build(plan, keep, old.session.clone(), Startup::Host).await?;
+            (Live::build(plan, keep, old.session.clone(), Startup::Host).await?, false)
+        };
         let ext = Arc::make_mut(&mut next.extensions);
         let restart = preserve_startup(&old.extensions, ext);
-        *self.notice.write().unwrap() = if restart.is_empty() {
+        *self.notice.write().unwrap() = if restored {
+            "Reload failed; previous checkpoint restored".into()
+        } else if restart.is_empty() {
             String::new()
         } else {
             format!("{}: restart required", restart.join(", "))
@@ -238,6 +246,72 @@ impl Lifecycle {
         self.ui.store(Arc::new(next.surface()));
         *self.live.write().unwrap() = next;
         Ok(())
+    }
+}
+
+#[cfg(feature = "shared-host")]
+impl Lifecycle {
+    async fn replace_worker(
+        &self,
+        old: &Live,
+        mut plan: plan::PreparedPlan,
+        pending: bool,
+    ) -> Result<(Live, bool), LoadError> {
+        let before = old.inputs.plan().sha256();
+        let expected = plan.plan().sha256();
+        let store = crate::store::Store::open(crate::store::OpenOptions {
+            home: &self.home,
+            config: &self.options,
+        })?;
+        let change = if pending {
+            let change = store.worker_change(&before)?;
+            if change.plan().sha256() != expected {
+                return Err(profile::failure("pending worker plan changed"));
+            }
+            Some(change)
+        } else {
+            None
+        };
+        // 必须等旧进程退出，交还写租约后再发布新代。旧连接不能复用。
+        if let Some(client) = &old.remote {
+            client.stop().await?;
+        }
+        let receipt = if let Some(change) = change {
+            Some(change.commit()?)
+        } else {
+            None
+        };
+        let result = async {
+            if pending {
+                plan = self.prepare(false).await?.0;
+                if plan.plan().sha256() != expected {
+                    return Err(profile::failure("committed worker plan changed"));
+                }
+            }
+            let next = shared::parent(plan).await?;
+            if pending && !next.session.status().is_empty() {
+                if let Some(client) = &next.remote {
+                    client.stop().await?;
+                }
+                return Err(profile::failure("worker activation incomplete"));
+            }
+            Ok(next)
+        }.await;
+        match (result, receipt) {
+            (Ok(next), _) => Ok((next, false)),
+            (Err(error), None) => Err(error),
+            (Err(error), Some(receipt)) => {
+                let Some(base) = &old.inputs.managed else { return Err(error) };
+                let Some(failed) = receipt["generation"].as_str() else { return Err(error) };
+                let Some(checkpoint) = receipt["state_checkpoint"].as_str() else { return Err(error) };
+                store.restore_worker(failed, &base.generation_id, checkpoint)?;
+                let restored = self.prepare(false).await?.0;
+                if restored.plan().sha256() != before {
+                    return Err(profile::failure("restored worker plan changed"));
+                }
+                Ok((shared::parent(restored).await?, true))
+            }
+        }
     }
 }
 
@@ -259,7 +333,7 @@ impl Revision {
         if !preserve_startup(old, &mut extensions).is_empty() {
             return Err(LoadError::input("restart_required", "", "restart required"));
         }
-        if !plan
+        if !cfg!(feature = "shared-host") && !plan
             .plan()
             .mods
             .values()

@@ -57,3 +57,51 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           path: target/switch/
+  integration:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-26.04, host: x86_64-unknown-linux-gnu, target: x86_64-unknown-linux-musl}
+          - {runner: windows-2025, host: x86_64-pc-windows-msvc, target: x86_64-pc-windows-msvc}
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CM_SOURCE: ${{ github.sha }}
+      CM_HOST: ${{ matrix.host }}
+      CM_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 读取机器资源
+        run: sh xtask/src/ci/jobs.sh
+      - name: 核对主程序入口与工作进程
+        run: |
+          out=$PWD/target/connection
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/source"
+          rustup toolchain install 1.95.0 --profile minimal
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bash xtask/src/ci/linux/musl_dynamic.sh 2>&1 | tee "$out/shared.log"
+            cp target/musl/{verified.json,parent.elf,cm-mod-host.elf} "$out/"
+          else
+            bash xtask/src/ci/native_protection.sh 2>&1 | tee "$out/shared.log"
+            cp target/protection/sha256 "$out/"
+          fi
+          grep -F 'shared_instances_and_no_code ... ok' "$out/shared.log"
+          grep -F 'shared_chain_tool_and_canvas ... ok' "$out/shared.log"
+          grep -F 'shared_checkpoint_and_rollback ... ok' "$out/shared.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: switch-${{ matrix.target }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: target/connection/

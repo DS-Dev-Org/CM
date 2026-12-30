@@ -28,34 +28,47 @@ fn send(sender: &Sender, request: Header, status: &str, bytes: Vec<u8>) -> io::R
     if size > cm_abi::MAX_RESOURCE_BYTES {
         return Err(invalid());
     }
-    let reply = Reply { request, status: status.into(), size };
+    let reply = Reply {
+        request,
+        status: status.into(),
+        size,
+    };
     sender.try_send((reply, bytes)).map_err(|_| invalid())
 }
 
-async fn execute(
-    turn: &Turn,
-    h: &Header,
-    bytes: Vec<u8>,
-    limit: Duration,
-) -> Response {
+async fn execute(turn: &Turn, h: &Header, bytes: Vec<u8>, limit: Duration) -> Response {
     if h.op == "call" {
-        return turn.dispatch(&h.owner, &h.contribution, bytes, limit)?.await;
+        return turn
+            .dispatch(&h.owner, &h.contribution, bytes, limit)?
+            .await;
     }
     let bad = DispatchError::InvalidReply;
-    let binding = turn.extensions().bindings.iter().find(|b| {
-        b.active && b.owner == h.owner && b.contribution.id == h.contribution
-    }).ok_or(bad)?;
+    let binding = turn
+        .extensions()
+        .bindings
+        .iter()
+        .find(|b| b.active && b.owner == h.owner && b.contribution.id == h.contribution)
+        .ok_or(bad)?;
     let point = binding.point;
     let resource = binding.resource();
-    if !matches!(point, "input.submit" | "input.edit" | "content.rewrite" | "display.rewrite")
-        || turn.extensions().at(point, resource).next().is_none_or(|b| b.key() != binding.key())
+    if !matches!(
+        point,
+        "input.submit" | "input.edit" | "content.rewrite" | "display.rewrite"
+    ) || turn
+        .extensions()
+        .at(point, resource)
+        .next()
+        .is_none_or(|b| b.key() != binding.key())
     {
         return Err(bad);
     }
     let (kind, text, id, tool): (String, String, MessageId, Option<String>) =
         serde_json::from_slice(&bytes).map_err(|_| bad)?;
     let mut value = Revision::new(&kind, &text);
-    value.apply_local(turn, &id, point, resource, tool.as_deref()).await.map_err(|_| bad)?;
+    value
+        .apply_local(turn, &id, point, resource, tool.as_deref())
+        .await
+        .map_err(|_| bad)?;
     serde_json::to_vec(&value).map_err(|_| bad)
 }
 
@@ -81,8 +94,11 @@ fn serve(
             }
             Command::Invoke(h, millis) => (h, millis),
         };
-        if !channel.valid(&h) || h.handle <= seq || h.turn == 0
-            || !matches!(h.op.as_str(), "call" | "rewrite") || millis == 0
+        if !channel.valid(&h)
+            || h.handle <= seq
+            || h.turn == 0
+            || !matches!(h.op.as_str(), "call" | "rewrite")
+            || millis == 0
         {
             return Err(invalid());
         }
@@ -113,7 +129,9 @@ fn serve(
                     Err(DispatchError::Cancelled) => ("cancelled", vec![]),
                     Err(DispatchError::Timeout) => ("timeout", vec![]),
                     Err(DispatchError::Busy) => ("busy", vec![]),
-                    Err(DispatchError::Mod(status)) => ("mod", (status as u32).to_le_bytes().to_vec()),
+                    Err(DispatchError::Mod(status)) => {
+                        ("mod", (status as u32).to_le_bytes().to_vec())
+                    }
                     _ => ("failed", vec![]),
                 }
             };
@@ -140,27 +158,50 @@ pub fn serve_shared(
     let options: config::Options = serde_json::from_slice(&wire::body(&mut input, size)?)?;
     let prepared = plan::build(&home, &options, plan::Source::Startup)?;
     validate_load(&prepared)?;
-    if generation(&prepared, &session) != expected || !prepared.plan().mods.values().any(|m| m.payload_sha256.is_some()) {
+    if generation(&prepared, &session) != expected
+        || !prepared
+            .plan()
+            .mods
+            .values()
+            .any(|m| m.payload_sha256.is_some())
+    {
         return Err("worker generation mismatch".into());
     }
     let channel = Channel {
-        session, generation: expected, worker: std::process::id(), plan: prepared.plan().clone(),
+        session,
+        generation: expected,
+        worker: std::process::id(),
+        plan: prepared.plan().clone(),
     };
     let startup = Startup::Worker(channel.plan.dependency_edges.clone());
     let hub = WORKERS.block_on(Hub::activate(&home, &options, prepared, startup))?;
     let active = hub.extensions();
-    let ready: Vec<_> = channel.plan.extensions.bindings.iter().map(|b| {
-        u8::from(channel.plan.mods[&b.owner].payload_sha256.is_some()
-            && active.active(&b.owner, &b.contribution.id))
-    }).collect();
+    let ready: Vec<_> = channel
+        .plan
+        .extensions
+        .bindings
+        .iter()
+        .map(|b| {
+            u8::from(
+                channel.plan.mods[&b.owner].payload_sha256.is_some()
+                    && active.active(&b.owner, &b.contribution.id),
+            )
+        })
+        .collect();
     let mut output = io::stdout().lock();
     write_frame(&mut output, &(session, channel.worker, ready.len()), &ready)?;
     drop(output);
     let (sender, rx) = mpsc::sync_channel::<(Reply, Vec<u8>)>(64);
-    let rows = active.bindings.iter()
+    let rows = active
+        .bindings
+        .iter()
         .filter(|b| b.active && crate::ext::point(&b.contribution.kind).event == Event::Canvas)
-        .filter_map(|b| channel.header(&b.owner, &b.contribution.id, "frame", 0, 0, 0)
-            .map(|h| (b.owner.clone(), h))).collect();
+        .filter_map(|b| {
+            channel
+                .header(&b.owner, &b.contribution.id, "frame", 0, 0, 0)
+                .map(|h| (b.owner.clone(), h))
+        })
+        .collect();
     ROWS.set((sender.clone(), rows)).map_err(|_| invalid())?;
     std::thread::spawn(move || {
         let mut out = io::stdout().lock();

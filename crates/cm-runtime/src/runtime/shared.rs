@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
-
 //! 主程序只保留计划与通信端点。工作进程独占原生实例和状态租约。
 mod client;
 mod server;
@@ -59,7 +58,15 @@ struct Channel {
 }
 
 impl Channel {
-    fn header(&self, owner: &str, id: &str, op: &str, turn: u64, handle: u64, size: u64) -> Option<Header> {
+    fn header(
+        &self,
+        owner: &str,
+        id: &str,
+        op: &str,
+        turn: u64,
+        handle: u64,
+        size: u64,
+    ) -> Option<Header> {
         let module = self.plan.mods.get(owner)?;
         if !self.plan.extensions.active(owner, id) {
             return None;
@@ -81,7 +88,9 @@ impl Channel {
     }
 
     fn valid(&self, h: &Header) -> bool {
-        self.header(&h.owner, &h.contribution, &h.op, h.turn, h.handle, h.size).as_ref() == Some(h)
+        self.header(&h.owner, &h.contribution, &h.op, h.turn, h.handle, h.size)
+            .as_ref()
+            == Some(h)
     }
 }
 
@@ -120,19 +129,29 @@ impl Turn {
         let Some(first) = bindings().next() else {
             return Ok(true);
         };
-        let data = serde_json::to_vec(&(&value.kind, &value.text, id, tool))
-            .map_err(|e| e.to_string())?;
+        let data =
+            serde_json::to_vec(&(&value.kind, &value.text, id, tool)).map_err(|e| e.to_string())?;
         let error = |e| format!("{point}: worker rewrite failed: {e:?}");
-        let bytes = client.submit(
-            self.scope.clone(), &first.owner, &first.contribution.id, "rewrite", data,
-            Duration::from_secs(30),
-        ).map_err(error)?.await.map_err(error)?;
+        let bytes = client
+            .submit(
+                self.scope.clone(),
+                &first.owner,
+                &first.contribution.id,
+                "rewrite",
+                data,
+                Duration::from_secs(30),
+            )
+            .map_err(error)?
+            .await
+            .map_err(error)?;
         let next: Revision = serde_json::from_slice(&bytes).map_err(|_| "invalid revision")?;
         let mut remaining = bindings();
-        if next.kind != value.kind || next.original != value.text
-            || next.changes.iter().any(|change| {
-                change.layer != point || !remaining.any(|b| b.owner == change.mod_id)
-            })
+        if next.kind != value.kind
+            || next.original != value.text
+            || next
+                .changes
+                .iter()
+                .any(|change| change.layer != point || !remaining.any(|b| b.owner == change.mod_id))
         {
             return Err("invalid worker attribution".into());
         }
