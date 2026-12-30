@@ -35,7 +35,9 @@ jobs:
         run: |
           python3 -I -B xtask/src/ci/linux/test_handoff.py
           python3 -I -B xtask/src/ci/test_delivery.py -v 2>&1 | tee target/switch/packages.log
-          cargo test --locked -p xtask --bin xtask -- ci::plan:: ci::build:: ci::fingerprint:: ci::workers:: 2>&1 | tee target/switch/release.log
+          python3 -I -B xtask/src/ci/test_environment.py -v 2>&1 | tee target/switch/environment.log
+          cargo test --locked -p xtask --bin xtask 2>&1 | tee target/switch/release.log
+          grep -F 'release_targets_match_the_author_support_table ... ok' target/switch/release.log
           grep -F 'release_paths_never_use_the_gnu_compiler_target ... ok' target/switch/release.log
           grep -F 'pinned_profile_and_commands_agree_across_pipelines ... ok' target/switch/release.log
           cargo clippy --locked -p xtask --bin xtask --tests -- -D warnings

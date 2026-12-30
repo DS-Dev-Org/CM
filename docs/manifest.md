@@ -50,7 +50,7 @@ release_notes = "Portable theme fixture"
 
 每个原生归档只包含一份与当前目标匹配的动态库，命名为 `<id>-<version>-<平台>.cmod`。`[binary]` 必填 `path`、`size`、`sha256`、`target`、`cpu`、`entry = "cm_mod_entry"`。Windows 写 `windows_min = "主.次.构建号"`。macOS 与 Linux musl 都省略 `glibc_min` 和 `windows_min`。
 
-下表列出本分支作者工具的目标。旧 GNU 版 Linux 使用 `x86_64-unknown-linux-gnu` 或 `aarch64-unknown-linux-gnu`，并带有 `glibc_min`。两代包短名相同，禁止混用。见 [Linux 迁移指南](linux-migration.md)。
+下表列出本分支作者工具与共享工作进程候选的六个目标。旧 GNU 版 Linux 使用 `x86_64-unknown-linux-gnu` 或 `aarch64-unknown-linux-gnu`，并带有 `glibc_min`。两代包短名相同，禁止混用。见 [Linux 迁移指南](linux-migration.md)。
 
 | 平台 | target | cpu | 后缀 |
 | --- | --- | --- | --- |

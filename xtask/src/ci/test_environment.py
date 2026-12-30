@@ -420,7 +420,8 @@ class Snapshots(unittest.TestCase):
         for arch in ("x86_64", "aarch64"):
             triple = arch + "-unknown-linux-gnu"
             name = "linux-" + ("arm64" if arch == "aarch64" else "x64")
-            spec = dict(host=triple, target=triple, runner="ubuntu-26.04" + ("-arm" if arch == "aarch64" else ""),
+            spec = dict(host=triple, target=arch + "-unknown-linux-musl",
+                        runner="ubuntu-26.04" + ("-arm" if arch == "aarch64" else ""),
                         container="manylinux_2_28:latest@sha256:" + "a" * 64)
             with patch.object(env.platform, "machine", return_value=arch), \
                  patch.object(env.platform, "system", return_value="Linux"), \
@@ -434,6 +435,10 @@ class Snapshots(unittest.TestCase):
                 spec["container"] = spec["container"].replace("a" * 64, "b" * 64)
                 second = sample(False)
                 native = sample(True)
+            for row in (first, native):
+                self.assertEqual(row["identity"]["execution"], "native")
+                self.assertEqual(row["identity"]["target"], arch + "-unknown-linux-musl")
+                self.assertEqual(row["identity"]["host"], triple)
             self.assertEqual(first["identity"], second["identity"])
             self.assertNotEqual(first["audit"], second["audit"])
             self.assertNotEqual(native["identity"], first["identity"])

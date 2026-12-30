@@ -34,15 +34,17 @@ graph LR
 
 ## 加载与请求
 
-`Hub::load` 在 worker 上准备运行计划，检查私有目录、加载环境和原生包，按依赖顺序初始化。加载器用 `object` 校验 ELF、Mach-O 或 PE，核对目标架构、动态依赖和系统版本。Linux 拒绝 RPATH 与 RUNPATH，将通过验证的字节写入封存的 memfd。仅 `loader::dl::linux` 用 `/proc/self/fd/<n>` 交给动态加载器。macOS 验证本机切片、依赖与加载路径。macOS 和 Windows 在 CM home 的 `snapshots` 下为每次加载创建单独的副本，安装目录中的原文件可以替换。
+候选分支的 `cm-codex` 经 `cm-cli` 启用 `cm-runtime/shared-host`。[入口](../crates/cm-codex/src/commands.rs)先处理安全模式与管理命令，常规启动才创建 `Hub`。主程序准备计划，检查私有目录、加载环境和原生包。仅启用原生 mod 时才从同一程序包启动一个 [`cm-mod-host`](mod-host.md)。工作进程按依赖顺序初始化，工具执行、用户审批和最终安全检查由主程序负责。缺件或握手失败时停止加载，禁止退回主进程直接加载。
 
-宿主核对 `cm_mod_entry` 返回的函数表和实际注册，再调用可选的 `on_load`。原生代码与宿主在同一进程，必须信任代码来源。已加载的库在进程中保留，退出实例后的回调通过弱引用失效。macOS 的原生回调在线程备用信号栈上记录故障，下次启动时根据映射记录定位并停用相关 mod。
+加载器用 `object` 校验 ELF、Mach-O 或 PE，核对目标架构、动态依赖和系统版本。Linux 拒绝 RPATH 与 RUNPATH，将通过验证的字节写入封存的 memfd。仅 `loader::dl::linux` 用 `/proc/self/fd/<n>` 交给动态加载器。macOS 验证本机切片、依赖与加载路径。macOS 和 Windows 在 CM home 的 `snapshots` 下为每次加载创建单独的副本，安装目录中的原文件可以替换。
+
+工作进程核对 `cm_mod_entry` 返回的函数表和实际注册，再调用可选的 `on_load`。同一会话的原生代码共享工作进程和用户权限，仍须信任代码来源。已加载的库保留到进程退出，退出实例后的回调通过弱引用失效。macOS 的原生回调在线程备用信号栈上记录故障。仅在证据能定位具体 mod 时才自动停用它。
 
 ```mermaid
 sequenceDiagram
     participant UI as 调用方
     participant Hub as 请求中枢
-    participant Mod as 实例队列与 worker
+    participant Mod as cm-mod-host 与实例队列
     UI->>Hub: Turn.dispatch
     Hub-->>UI: Request
     Hub->>Mod: Service

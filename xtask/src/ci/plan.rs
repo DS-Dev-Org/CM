@@ -479,6 +479,19 @@ mod tests {
     use crate::ci::{PLATFORMS, SCCACHE_VERSION};
 
     #[test]
+    fn release_targets_match_the_author_support_table() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/manifest.md");
+        let doc = std::fs::read_to_string(path).unwrap();
+        let table = doc.split_once("| 平台 | target | cpu | 后缀 |").unwrap().1;
+        let rows = table.lines().skip(2).take_while(|s| s.starts_with('|'));
+        assert_eq!(rows.clone().count(), PLATFORMS.len());
+        for p in PLATFORMS {
+            let prefix = format!("| {} | {} |", p.name, p.reference);
+            assert!(rows.clone().any(|row| row.starts_with(&prefix)), "{prefix}");
+        }
+    }
+
+    #[test]
     fn cache_settings_cover_all_workers() {
         assert_eq!(PLATFORMS.len(), 6);
         assert!(release_version(MBX_VERSION.trim()));

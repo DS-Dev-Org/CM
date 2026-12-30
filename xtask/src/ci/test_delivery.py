@@ -4,7 +4,6 @@ from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from hashlib import sha256
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import tarfile
@@ -21,16 +20,14 @@ from review import digest, required_suites
 
 
 class Delivery(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        with tempfile.TemporaryDirectory() as folder:
-            sample = Path(folder) / "cm"
-            subprocess.run(["cc", "-x", "c", "-nostdlib", "-static", "-", "-o", sample],
-                           input=b"void _start(void){}", check=True)
-            cls.contents = sample.read_bytes()
-
     def setUp(self):
         self.now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        # 通用调度测试也在 Windows 和 macOS 上运行。真实 ELF 由 linux/test_handoff.py 核验。
+        self.contents = b"non executable input"
+        self.elf = patch.object(delivery, "subprocess")
+        self.readelf = self.elf.start().check_output
+        self.addCleanup(self.elf.stop)
+        self.readelf.return_value = "Machine: Advanced Micro Devices X86-64\n"
         plan = batch(2)["plans"][0]
         plan["cache"]["generation"] = "g2"
         plan["environment"]["target"] = delivery.linux_target(plan["platform"])
@@ -213,8 +210,9 @@ class Delivery(unittest.TestCase):
                 changed["plan"][key][field] = value
                 with self.assertRaises(ValueError):
                     push.packet(changed, self.now, None)
+        self.readelf.return_value += "  INTERP\n"
         with self.assertRaisesRegex(ValueError, "静态程序"):
-            delivery.check_linux_program(Path("/bin/true"), "linux-x64")
+            delivery.check_linux_program(Path("host.bin"), "linux-x64")
 
     def test_package_uses_only_bound_host_and_current_licenses(self):
         plan = self.make()

@@ -167,11 +167,11 @@ def apple(target, env, run):
 
 def identity(name, pipeline, env, native):
     host, target = env["host"], env["target"]
-    cross = target != host
     series = name.split("-")[0]
+    rosetta = (series, host, target) == ("macos", "aarch64-apple-darwin", "x86_64-apple-darwin")
     return dict(platform=name, pipeline=pipeline, runner=env["runner"], system=series,
                 host=host, target=target, host_arch=host.split("-")[0], arch=target.split("-")[0],
-                build="cross" if cross else "native", execution="rosetta2" if cross else "native",
+                build="cross" if host != target else "native", execution="rosetta2" if rosetta else "native",
                 stage="native-smoke" if native else "worker",
                 container=None if native else (env["container"] or "").split("@")[0] or None)
 

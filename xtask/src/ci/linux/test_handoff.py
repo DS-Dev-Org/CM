@@ -12,6 +12,9 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from handoff import digest, identity, prepare, restore
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from delivery import check_linux_program
+
 machine_target = platform.machine() + "-unknown-linux-musl"
 directory = Path("target/upstream/codex/codex-rs/target") / machine_target / "release"
 native = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}[platform.machine()]
@@ -68,6 +71,7 @@ def check():
         other["plan"]["source"]["sha"] = "b"*40
         rejected(other)
         binary = copy / directory / "cm"
+        check_linux_program(binary, native)
         helper = binary.with_name("bwrap")
         for file in (binary, helper):
             original = file.read_bytes()
@@ -83,6 +87,12 @@ def check():
         rejected(binding)
         data["host_symbols"]["target"] = machine_target
         shutil.copyfile("/bin/true", binary)
+        try:
+            check_linux_program(binary, native)
+        except ValueError as error:
+            assert "静态程序" in str(error)
+        else:
+            raise AssertionError("错误交付 GNU 程序")
         programs["host"].update(sha256=digest(binary), size=binary.stat().st_size)
         manifest.write_text(json.dumps(programs))
         data.update(programs=programs, manifest_sha256=digest(manifest))

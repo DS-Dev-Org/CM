@@ -4,7 +4,7 @@
 
 有 nextest 和无 nextest 的案例各用独立源码、编译目录、临时 home 和归档。日常测试可以复用通过核验的依赖。手动选择 `cold` 时从空目录开始，选择 `clean` 时可以恢复依赖源码。这两种模式均禁用作者预编译副本。详见[作者验收与缓存](ci-performance.md#作者冷验收)。
 
-使用 `codex-modloader` SDK 在 Rust 代码中声明贡献。`cargo cm pack` 生成清单，SDK 在加载时自动向 `cm/register` 发送同一份贡献数组。CM 在加载前校验清单，进入原生代码后逐项核对注册内容。原生 mod 在宿主进程内执行，只安装可信代码。
+使用 `codex-modloader` SDK 在 Rust 代码中声明贡献。`cargo cm pack` 生成清单，SDK 在加载时自动向 `cm/register` 发送同一份贡献数组。CM 在加载前校验清单，进入原生代码后逐项核对注册内容。候选版将原生 mod 放在同一个工作进程中执行。请只安装可信代码，跨 mod 调用使用 SDK 服务接口。
 
 [扩展点和模块表](extensions.md) · [ABI 参考](abi.md) · [清单参考](manifest.md) · [测试 mod](../tests/mods/example-tool/src/lib.rs)
 
