@@ -75,6 +75,9 @@ for file in cm bwrap; do
 done
 cd "$out"
 sha256sum cm bwrap | tee binaries.sha256
+if test "$arch" = aarch64; then
+  python3 -I -B "$root/xtask/src/ci/linux/musl_sections.py" "$out"
+fi
 grep -F "rustc-link-lib=static=ssl" "$log" | cut -c1-180 > openssl-static
 grep -F "rustc-link-lib=static=crypto" "$log" | cut -c1-180 >> openssl-static
 mkdir -p "$RUNNER_TEMP/host-home/codex"

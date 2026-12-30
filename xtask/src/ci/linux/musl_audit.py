@@ -141,7 +141,11 @@ def host(root):
             "split-debuginfo=off"} <= set(flags), flags
     x64 = {"llvm-args=--addrsig", "link-arg=-fuse-ld=lld", "link-arg=-Wl,--icf=safe,-z,pack-relative-relocs"}
     assert link["driver"] == f"{arch}-linux-musl-gcc", link
-    assert link["icf"] == link["relr"] == ("RELR" in (root / "cm.elf").read_text()) == (arch == "x86_64")
+    # GNU_RELRO 是程序头，只有动态表中的 DT_RELR 表示打包重定位。
+    packed = re.compile(r"^\s*0x0*24\s+\(RELR\)\s+", re.M)
+    assert not packed.search("  GNU_RELRO 0x04000") and packed.search(" 0x000024 (RELR) 0x300")
+    relr = bool(packed.search((root / "cm.elf").read_text()))
+    assert link["icf"] == link["relr"] == relr == (arch == "x86_64"), (link, relr)
     if arch == "x86_64":
         assert x64 <= set(flags) and "lld" in link["backend"], link
     else:
@@ -149,7 +153,7 @@ def host(root):
         for line in log.splitlines():
             if "Running " in line and "--crate-name cm " in line:
                 assert not any(f in line for f in ("--addrsig", "-fuse-ld=lld", "--icf", "pack-relative-relocs"))
-    return dict(bundle, target=target, flags=flags, link=link,
+    return dict(bundle, target=target, flags=flags, link=link, dt_relr=relr,
                 inputs=(root / "inputs").read_text().splitlines())
 
 
