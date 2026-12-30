@@ -126,7 +126,7 @@ pub(crate) fn check_minimum(binary: &crate::manifest::Binary) -> Result<(), Stri
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{encode_path, load_entry};
 #[cfg(windows)]
-pub(crate) use windows::{encode_path, load_entry};
+pub(crate) use windows::{encode_path, load_entry, prepare_snapshots};
 
 #[cfg(target_os = "linux")]
 pub(super) fn native_dependencies(

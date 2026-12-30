@@ -38,12 +38,24 @@ fn verified_bytes_survive_replacement_and_source_is_unlocked() {
     let binary = dl::describe_binary(&bytes).unwrap();
     let dependencies = native_dependencies(&binary, &bytes).unwrap();
     std::fs::write(&path, b"replacement").unwrap();
+    #[cfg(windows)]
+    dl::prepare_snapshots(&home).unwrap();
     #[cfg(all(target_env = "musl", target_feature = "crt-static"))]
     assert!(dl::load_entry(&home, &bytes, &dependencies).is_err());
     #[cfg(not(all(target_env = "musl", target_feature = "crt-static")))]
     let _entry = dl::load_entry(&home, &bytes, &dependencies).unwrap();
     #[cfg(windows)]
     {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ};
+
+        // 另一个 DLL 尚在核对快照时，其父目录只共享读取权限。
+        let _pinned = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&home)
+            .unwrap();
         let second = dl::load_entry(&home, &bytes, &dependencies).unwrap();
         assert!(!std::ptr::fn_addr_eq(_entry, second));
     }

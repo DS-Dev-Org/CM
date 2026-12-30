@@ -332,7 +332,9 @@ impl Requests {
 
 pub async fn run(mut open: Open, input: &mut impl Read, output: &mut impl Write) -> Result<()> {
     let mut timers = cm_runtime::runtime::worker_timers();
-    let (mut hub, mut plan) = Hub::load_worker(&open.home, &open.generation).await?;
+    let (mut hub, mut plan) = Hub::load_worker(&open.home, &open.generation)
+        .await
+        .inspect_err(|error| eprintln!("worker startup: {error}"))?;
     let mut turn = 1;
     let mut expected = 1;
     output.write_all(&open.session)?;

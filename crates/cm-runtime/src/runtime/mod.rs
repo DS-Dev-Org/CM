@@ -409,6 +409,14 @@ impl Live {
                     .filter(|id| !existing.contains(*id) && !guard.disabled(id))
                     .cloned()
                     .collect();
+                #[cfg(windows)]
+                if load
+                    .iter()
+                    .any(|id| prepared.plan().mods[id].payload_sha256.is_some())
+                {
+                    loader::dl::prepare_snapshots(&prepared.home)
+                        .map_err(|err| LoadError::input("private_directory", "", &err))?;
+                }
                 let state = state::acquire_runtime(
                     &prepared.home,
                     prepared.managed.as_ref(),

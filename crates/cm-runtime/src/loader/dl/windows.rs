@@ -85,12 +85,20 @@ impl Snapshot {
     }
 }
 
+pub(crate) fn prepare_snapshots(home: &Path) -> Result<(), String> {
+    // 刷新父目录需要写权限，必须先于并行 DLL 快照的只读目录锁。
+    crate::fs::Directory::open(home)?.child("snapshots")?;
+    Ok(())
+}
+
 pub(crate) fn load_entry(
     home: &Path,
     bytes: &[u8],
     dependencies: &[String],
 ) -> Result<cm_abi::ModEntry, String> {
-    let staging = crate::fs::Directory::open(home)?.child("snapshots")?;
+    let root = crate::fs::Directory::open(home)?;
+    let staging = crate::fs::Directory::open(&root.path.join("snapshots"))?;
+    root.check()?;
     let expected = crate::fs::identity(&staging.file)?;
     let path = staging.path.clone();
     let parent = wide(path.as_os_str())?;
