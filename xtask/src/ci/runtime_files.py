@@ -38,9 +38,15 @@ def seal(root, path, index):
 
 def verify_unpack(path, dest, report):
     require(record(path) == report["runtime"], "runtime archive mismatch")
+    index = report.get("inventory")
+    require(isinstance(index, dict) and index.get("schema_version") == 1
+            and isinstance(index.get("files"), list) and index["files"], "invalid inventory")
+    require(all(isinstance(row, dict) and isinstance(row.get("path"), str)
+                for row in index["files"]), "invalid inventory file")
     with tarfile.open(path) as tar:
-        names = [row["path"] for row in report["inventory"]["files"]] + ["cm-runtime-files.json"]
-        require(tar.getnames() == names and all(m.isfile() for m in tar), "runtime archive layout")
+        names = [row["path"] for row in index["files"]] + ["cm-runtime-files.json"]
+        require(len(set(names)) == len(names) and tar.getnames() == names and all(m.isfile() for m in tar),
+                "runtime archive layout")
         tar.extractall(dest, filter="data")
     require(inventory(dest) == json.loads((dest / "cm-runtime-files.json").read_bytes())
             == report["inventory"], "unpacked runtime mismatch")
