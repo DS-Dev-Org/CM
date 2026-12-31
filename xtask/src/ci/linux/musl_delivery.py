@@ -20,18 +20,22 @@ def checked(path):
     return path
 
 
-def report(plan, role, root):
+def fingerprint(plan, role, sha):
     # 与 fingerprint::digest 的长度前缀和字段顺序相同，按组件隔离。
-    raw = checked(root / "verified.json").read_bytes()
-    sha = hashlib.sha256(raw).hexdigest()
-    require(sha == plan[role]["report"], f"changed report: {role}")
     key = hashlib.sha256()
     for item in (plan["schema"], "source", plan["source"], "target", plan["target"],
                  "worker", plan["worker"], "role", role, "report", sha):
         data = item.encode()
         key.update(len(data).to_bytes(8, "big"))
         key.update(data)
-    require(key.hexdigest() == plan[role]["fingerprint"], f"wrong fingerprint: {role}")
+    return key.hexdigest()
+
+
+def report(plan, role, root):
+    raw = checked(root / "verified.json").read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    require(sha == plan[role]["report"], f"changed report: {role}")
+    require(fingerprint(plan, role, sha) == plan[role]["fingerprint"], f"wrong fingerprint: {role}")
     value = json.loads(raw)
     require(value["source"] == plan["source"] and value["machine"] == elf.arch, f"wrong build: {role}")
     return value

@@ -18,7 +18,18 @@ printf '%s\n' "$CM_SOURCE" > "$out/source"
 image=rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2
 docker pull "$image"
 docker image inspect "$image" --format '{{.Id}} {{.Architecture}} {{join .RepoDigests ","}}' > "$out/image"
+compiler=cargo
+mount=()
+case "${CM_MUSL_LANE:-standard}" in
+  standard) ;;
+  mbx)
+    compiler=/tmp/mbx
+    mount+=(--volume "$(command -v mbx):/tmp/mbx:ro")
+    ;;
+  *) exit 1 ;;
+esac
 docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
+  "${mount[@]}" -e CM_BUILDER="$compiler" \
   -e CM_ARCH -e CARGO_BUILD_JOBS -e CARGO_TARGET_DIR=/tmp/cm-target "$image" sh -eu -c '
     . ./xtask/src/ci/jobs.sh
     rustc -vV > /out/rustc
@@ -27,7 +38,9 @@ docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
     grep -Fx "host: $target" /out/rustc
     export RUSTFLAGS="-C target-feature=-crt-static"
     echo "$RUSTFLAGS" > /out/dynamic-flags
-    cargo build --locked --release --target "$target" --features shared-host -p cm-runtime --bin cm-mod-host
+    "$CM_BUILDER" --version | tee /out/builder
+    CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none \
+      "$CM_BUILDER" build --locked --release --target "$target" --features shared-host -p cm-runtime --bin cm-mod-host
     cargo build --locked --release --target "$target" --manifest-path tests/mods/example-tool/Cargo.toml --lib
     cp "$CARGO_TARGET_DIR/$target/release/cm-mod-host" /out/bin/
     cp "$CARGO_TARGET_DIR/$target/release/libexample_tool.so" /out/mods/debug/

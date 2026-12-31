@@ -57,7 +57,13 @@ cargo tree --locked -p codex-cli --target "$TARGET" -e normal --prefix none -f '
   grep -F 'rustix v1.1.6|' | sort -u | tee "$out/rustix-features"
 if grep -F 'use-libc' "$out/rustix-features"; then exit 1; fi
 dist=$CARGO_TARGET_DIR/$TARGET/release
-cargo build --locked --target "$TARGET" --release --timings --bin bwrap
+case "${CM_MUSL_LANE:-standard}" in
+  standard) builder=cargo ;;
+  mbx) builder=mbx ;;
+  *) exit 1 ;;
+esac
+"$builder" --version | tee "$out/builder"
+"$builder" build --locked --target "$TARGET" --release --timings --bin bwrap
 strip --strip-debug --strip-unneeded "$dist/bwrap"
 CODEX_BWRAP_SHA256=$(sha256sum "$dist/bwrap" | cut -d' ' -f1)
 export CODEX_BWRAP_SHA256
@@ -67,7 +73,7 @@ echo "$CODEX_BWRAP_SHA256" > "$out/bwrap.sha256"
 log=$RUNNER_TEMP/build.log
 RUSTC_LOG=rustc_codegen_ssa::back::link=info \
   strace -f -qq --seccomp-bpf -e execve -s 128 -o "$RUNNER_TEMP/tools.log" \
-  cargo build --locked --release -p codex-cli --bin cm --target "$TARGET" --timings -vv 2>&1 |
+  "$builder" build --locked --release -p codex-cli --bin cm --target "$TARGET" --timings -vv 2>&1 |
   tee "$log" | grep --line-buffered -E '^[[:space:]]*(Compiling |Finished |error|warning:|[0-9]+ \||--> |Caused by:)' | cut -c1-360
 ln "$dist/cm" "$out/cm"
 for file in cm bwrap; do
