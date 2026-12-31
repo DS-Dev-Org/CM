@@ -65,27 +65,48 @@ def upstream(incoming, root, target):
                 and layout["entrypoint"] == "bin/codex" and layout["execServer"] == "bin/codex-exec-server",
                 "wrong upstream layout")
         names = {"bin/codex-code-mode-host", layout["execServer"], "codex-path/rg"}
-        helpers = [m for m in tar if m.name in names or m.name.startswith("codex-resources/voice/")]
+        # 0.175.0 的 ARM64 包内 rg 使用 glibc。只选同修订、已锁定的官方静态 musl 程序。
+        included = names - {"codex-path/rg"} if elf.arch == "aarch64" else names
+        helpers = [m for m in tar if m.name in included or m.name.startswith("codex-resources/voice/")]
         require(all(m.isfile() or m.isdir() for m in helpers), "linked upstream helper")
         tar.extractall(root, members=helpers, filter="data")
     layout["entrypoint"] = "bin/cm"
     save(root / "codex-package.json", layout)
+    rg_path = root / "codex-path/rg"
+    if elf.arch == "aarch64":
+        with tarfile.open(ripgrep_source(incoming)) as tar:
+            entry = tar.getmember("ripgrep-16.0.0-aarch64-unknown-linux-musl/rg")
+            require(entry.isfile(), "invalid rg member")
+            rg_path.parent.mkdir()
+            with tar.extractfile(entry) as src, rg_path.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+        require(elf.digest(rg_path) == "f2d163ba909715818890c754b4faef6cff0d67025b503577a4700f8177b8dc12",
+                "wrong ARM64 ripgrep binary")
+        rg_path.chmod(0o755)
     for name in names:
         elf.static(checked(root / name))
     checked(root / "codex-resources/voice/runtime.json")
-    rg = tool(root / "codex-path/rg", "--version").splitlines()[0]
-    require(rg.startswith("ripgrep "), "invalid rg")
-    return dict(upstream=pin, package=record(path), rg=rg, version=version)
+    rg = tool(rg_path, "--version")
+    require(rg.splitlines()[0] == "ripgrep 16.0.0 (rev 669cb4c755)", "invalid rg")
+    require(tool(rg_path, "--no-config", "-P", "-o", '(?<=bin/)cm(?=")', root / "codex-package.json").strip() == "cm",
+            "rg PCRE2 search")
+    return dict(upstream=pin, package=record(path), rg=rg.splitlines()[0], version=version,
+                rg_program=record(rg_path), rg_features=rg.splitlines()[1:], pcre2_search=True)
 
 
-def ripgrep_licenses(incoming, root, version):
+def ripgrep_source(incoming):
     path = checked(incoming / "ripgrep.tar.gz")
     digests = {
         "x86_64": "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
         "aarch64": "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
     }
-    require(version.startswith("ripgrep 16.0.0 ") and elf.digest(path) == digests[elf.arch],
-            "wrong ripgrep release")
+    require(elf.digest(path) == digests[elf.arch], "wrong ripgrep release")
+    return path
+
+
+def ripgrep_licenses(incoming, root, version):
+    require(version.startswith("ripgrep 16.0.0 "), "wrong ripgrep version")
+    path = ripgrep_source(incoming)
     dest = root / "licenses/ripgrep"
     dest.mkdir(parents=True)
     with tarfile.open(path) as tar:

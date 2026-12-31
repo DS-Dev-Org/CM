@@ -22,7 +22,8 @@ def reject(expected, func, *args, **kwargs):
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    target = "x86_64-unknown-linux-musl"
+    target = f"{elf.arch}-unknown-linux-musl"
+    platform = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}[elf.arch]
     vendor = upstream(Path("incoming"), root, target)
     print(vendor)
     with tarfile.open("incoming/dynamic.tar.gz") as tar:
@@ -41,9 +42,9 @@ with tempfile.TemporaryDirectory() as tmp:
     binary = root / "cm"
     shutil.copyfile("/bin/true", binary)
     assert "libc.so.6" in elf.read(binary)
-    reject("同架构静态程序", check_linux_program, binary, "linux-x64")
+    reject("同架构静态程序", check_linux_program, binary, platform)
     with tarfile.open(root / "old.tar.gz", "x:gz") as tar:
         tar.add(binary, arcname="bin/cm")
     with tarfile.open(root / "old.tar.gz") as tar:
         tar.extractall(root / "old", filter="data")
-    reject("同架构静态程序", check_linux_program, root / "old/bin/cm", "linux-x64")
+    reject("同架构静态程序", check_linux_program, root / "old/bin/cm", platform)
