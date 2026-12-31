@@ -20,13 +20,16 @@ if [[ $arch == aarch64 ]]; then
   exec sudo -n systemd-run --quiet --wait --pipe --collect --expand-environment=no \
     --uid="$(id -u)" --gid="$(id -g)" -p NoNewPrivileges=yes -p CapabilityBoundingSet= \
     -p RootDirectory="$CM_TEST_IMAGE" -p MountAPIVFS=yes -p PrivateDevices=yes -p PrivatePIDs=yes \
-    -p ProtectSystem=strict -p ReadWritePaths=/tmp -p BindPaths="$PWD:$PWD" \
+    -p ProtectSystem=strict -p TemporaryFileSystem=/tmp:rw,mode=1777 -p BindPaths="$PWD:$PWD" \
     -p BindPaths="$CM_TEST_INSTALL:$PWD/host" -p BindReadOnlyPaths="$CM_TEST_MODS:/tmp/mods" \
     -p WorkingDirectory="$PWD" --setenv=PATH=/usr/bin:/bin --setenv=HOME="$PWD" \
-    --setenv=CODEX_HOME="$CODEX_HOME" --setenv=LANG=C.UTF-8 --setenv=SHELL=/bin/sh \
+    --setenv=CODEX_HOME="$CODEX_HOME" --setenv=TMPDIR=/tmp --setenv=LANG=C.UTF-8 --setenv=SHELL=/bin/sh \
     "${env[@]}" /bin/sh -eu -c '
       test -x "$PWD/host/bin/cm" || { echo "missing mounted cm" >&2; exit 126; }
       test "$CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED" = 1
+      # 上游在临时目录内建立沙箱挂载登记。工作区写权限无法证明这个目录可用。
+      scratch=$(mktemp -d "$TMPDIR/cm-verify.XXXXXX")
+      rmdir "$scratch"
       exec "$PWD/host/bin/cm" "$@"
     ' launch "$@"
 fi
