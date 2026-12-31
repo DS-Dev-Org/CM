@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import time
 import uuid
+import zlib
 
 
 def require(condition, reason):
@@ -54,7 +55,7 @@ def windows_id(path):
     return f"{guid}:{info.age}"
 
 
-def identity(path, target):
+def identity(path, target, *, allow_absent=False):
     arch = target.split("-")[0]
     if "windows" in target:
         if path.suffix == ".exe":
@@ -75,7 +76,10 @@ def identity(path, target):
     require(elf[:6] == b"\x7fELF\x02\x01" and
             struct.unpack_from("<H", elf, 18)[0] == (62 if arch == "x86_64" else 183),
             f"{target} ELF 架构")
-    ids = re.findall(r"Build ID: ([\da-f]{16,})", tool("readelf", "-n", path))
+    notes = tool("readelf", "-n", path)
+    if allow_absent and target.endswith("-linux-musl") and "Build ID:" not in notes:
+        return None
+    ids = re.findall(r"Build ID: ([\da-f]{16,})", notes)
     require(len(ids) == 1, f"{target} ELF build ID 数量")
     return ids[0]
 
@@ -140,15 +144,30 @@ def symbolize(program, debug, target, original):
     return address
 
 
-def bwrap(binary, expected):
-    helper = record(binary.with_name("bwrap"))
+def bwrap(binary, expected, path=None):
+    helper = record(binary.with_name("bwrap") if path is None else path)
     require(helper["sha256"] == expected, "bwrap 摘要不匹配")
     with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         require(image.find(expected.encode("ascii")) >= 0, "Host 缺少 bwrap 摘要")
     return helper
 
 
-def separate(binary, target, output):
+def check_debuglink(program, debug):
+    fields = re.findall(r"\.gnu_debuglink\s+PROGBITS\s+\S+\s+(\w+)\s+(\w+)", tool("readelf", "-WS", program))
+    require(len(fields) == 1, "缺少唯一的 GNU debuglink")
+    offset, size = (int(x, 16) for x in fields[0])
+    name = debug.name.encode() + b"\0"
+    crc = 0
+    with debug.open("rb") as data:
+        for block in iter(lambda: data.read(1024 * 1024), b""):
+            crc = zlib.crc32(block, crc)
+    expected = name + bytes(-len(name) % 4) + struct.pack("<I", crc)
+    with program.open("rb") as file:
+        file.seek(offset)
+        require(size == len(expected) and file.read(size) == expected, "GNU debuglink 不匹配")
+
+
+def separate(binary, target, output, *, origin_sha256=None):
     start = time.monotonic_ns()
     output.mkdir(exist_ok=True, parents=True)
     before = record(binary)
@@ -156,7 +175,10 @@ def separate(binary, target, output):
     windows = "windows" in target
     system = "windows" if windows else "macos" if apple else "linux"
     arch = "arm64" if target.startswith("aarch64") else "x64"
-    archive = output / f"cm-{system}-{arch}-symbols.tar.gz"
+    archive = output / f"{binary.stem}-{system}-{arch}-symbols.tar.gz"
+    sealed = origin_sha256 is not None
+    if sealed:
+        require(target.endswith("-linux-musl") and before["sha256"] == origin_sha256, "原始程序摘要不符")
     with tempfile.TemporaryDirectory(dir=binary.parent) as scratch:
         root = Path(scratch)
         program = root / binary.name
@@ -168,7 +190,9 @@ def separate(binary, target, output):
         else:
             debug = root / (binary.name + ".debug")
             tool("objcopy", "--only-keep-debug", binary, debug)
-        key = pair(binary, debug, target)
+        # 上游静态 LLD 链接可无 build ID。只有带有构建作业原件摘要的 musl 包可走同次生成证明。
+        fallback = sealed and identity(binary, target, allow_absent=True) is None
+        key = "sha256:" + origin_sha256 if fallback else pair(binary, debug, target)
         require(not debug.is_symlink() and not any(p.is_symlink() for p in debug.rglob("*")),
                 "符号包含链接")
         with tarfile.open(archive, "w:gz", compresslevel=1) as bundle:
@@ -182,7 +206,16 @@ def separate(binary, target, output):
         with tarfile.open(archive) as bundle:
             bundle.extractall(unpacked, filter="data")
         restored = unpacked / debug.name
-        require(pair(program, restored, target) == key, f"{target} 精简后标识改变")
+        if sealed:
+            check_debuglink(program, restored)
+        if fallback:
+            require(identity(program, target, allow_absent=True) is None
+                    and identity(restored, target, allow_absent=True) is None, "ELF 标识改变")
+            repeat = root / "repeat.debug"
+            tool("objcopy", "--only-keep-debug", binary, repeat)
+            require(record(repeat)["sha256"] == record(restored)["sha256"], "重取符号不一致")
+        else:
+            require(pair(program, restored, target) == key, f"{target} 精简后标识改变")
         address = symbolize(program, restored, target, binary)
         if not windows:
             os.replace(program, binary)
