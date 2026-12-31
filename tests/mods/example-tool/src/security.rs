@@ -80,7 +80,11 @@ fn system_cmd_in_clean_worker() {
         return;
     };
     assert!(std::env::var_os("SystemRoot").is_none());
-    let args = [json!(cmd.to_str().unwrap()), json!("/c"), json!("git status")];
+    let args = [
+        json!(cmd.to_str().unwrap()),
+        json!("/c"),
+        json!("git status"),
+    ];
     assert!(windows_git_status(&args));
     for (i, value) in [
         (0, "cmd.exe"),

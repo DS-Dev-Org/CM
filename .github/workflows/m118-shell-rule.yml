@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: 使用目标工具链与隔离目录
         run: |
           sh xtask/src/ci/jobs.sh
@@ -40,7 +40,7 @@ jobs:
           path=tests/mods/example-tool/src/security.rs
           sed -n '/^#\[cfg(all(test, windows))\]/,$p' "$path" > target/case.rs
           grep -F 'fn system_cmd_in_clean_worker()' target/case.rs
-          git show HEAD^:"$path" > "$path"
+          git show 86926631b0d9f2e75d0c3633ac8996ae18c9e77b:"$path" > "$path"
           cat target/case.rs >> "$path"
           test_rule() {
             (cd tests/mods/example-tool && cargo test --locked --target "$CM_TARGET" --lib -- --exact security::system_cmd_in_clean_worker --nocapture)
