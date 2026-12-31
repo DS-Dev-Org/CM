@@ -50,7 +50,12 @@ grep -F 'panic_stays_local ... ok' "$out/parent.log"
 grep -F 'located_fault_requires_enable ... ok' "$out/parent.log"
 grep -F 'abort_has_no_owner ... ok' "$out/parent.log"
 grep -F 'hung_worker_is_reaped ... ok' "$out/parent.log"
-grep -F '22 passed; 0 failed; 0 ignored' "$out/parent.log"
+if test "$RUNNER_OS" = macOS; then
+  grep -F 'shared_keychain_settings ... ok' "$out/parent.log"
+  grep -F '23 passed; 0 failed; 0 ignored' "$out/parent.log"
+else
+  grep -F '22 passed; 0 failed; 0 ignored' "$out/parent.log"
+fi
 grep -F 'worker_rejects_loader_overrides_and_ignores_path ... ok' "$out/parent.log"
 cp "target/$CM_TARGET/debug/$worker" "$out/"
 if test "$RUNNER_OS" = macOS; then

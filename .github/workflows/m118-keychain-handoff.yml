@@ -1,0 +1,83 @@
+name: M1-18 macOS 工作进程钥匙串交付
+on:
+  push:
+    branches: [validation/m1-18-keychain-handoff]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  mac:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    name: ${{ matrix.target }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CM_HOST: aarch64-apple-darwin
+      CM_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 准备原生工具链
+        run: |
+          sh xtask/src/ci/jobs.sh
+          rustup set default-host "$CM_HOST"
+          rustup toolchain install 1.95.0 --profile minimal --component clippy --target "$CM_TARGET"
+          mkdir -p target/protection
+          git rev-parse HEAD > target/protection/source
+      - name: 钥匙串对照与交付拒绝
+        run: |
+          log=target/protection/fields.log
+          cargo test --locked -p cm-runtime --features shared-host --target "$CM_TARGET" --lib -- \
+            runtime::shared::handoff:: fs::sys::keyring::platform::keychain_roundtrip_and_delete | tee "$log"
+          grep -F '3 passed; 0 failed; 0 ignored' "$log"
+      - name: 实跑同包工作进程和原生设置重载
+        run: |
+          bash xtask/src/ci/native_protection.sh
+          log=target/protection/parent.log
+          grep -F 'shared_instances_and_no_code ... ok' "$log"
+          grep -F 'shared_chain_tool_and_canvas ... ok' "$log"
+          grep -F 'shared_checkpoint_and_rollback ... ok' "$log"
+          if [[ "$CM_TARGET" == x86_64-apple-darwin ]]; then
+            grep -F 'Rosetta 50-mod ready wait:' "$log"
+          fi
+      - name: 检查工作进程与父进程
+        if: success() || failure()
+        run: cargo clippy --locked -p cm-runtime --features shared-host --target "$CM_TARGET" --bin cm-mod-host --test mod_host -- -D warnings
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: keychain-${{ matrix.target }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            target/protection/*.log
+            target/protection/*.arch
+            target/protection/arch
+            target/protection/source
+            target/protection/rustc
+            target/protection/translated
+            target/protection/sha256
+  quick:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          sh xtask/src/ci/jobs.sh
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: cargo fmt --all -- --check
+      - if: success() || failure()
+        run: |
+          cargo clippy --locked -p cm-runtime --features shared-host --bin cm-mod-host --test mod_host -- -D warnings
+          cargo clippy --locked -p cm-runtime --features mod-host-prototype --bin cm-mod-host --test mod_host -- -D warnings
+          cargo test --locked -p cm-runtime --features shared-host --lib runtime::shared::handoff::

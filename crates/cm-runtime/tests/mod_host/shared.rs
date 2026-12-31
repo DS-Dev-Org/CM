@@ -196,6 +196,120 @@ fn shared_chain_tool_and_canvas() {
     });
 }
 
+#[cfg(target_os = "macos")]
+fn reject_wrong_generation(home: &Path, file: &str) {
+    use sha2::{Digest, Sha256};
+
+    let prepared = prepare(home).unwrap();
+    let plan = prepared.plan();
+    let (mut child, package) = super::super::launch(plan, false).unwrap();
+    let mut hello = package.greeting();
+    hello[3] = cm_runtime::runtime::SHARED_VERSION;
+    assert_eq!(hello[3], 4);
+    let open = Open {
+        session: session(),
+        home: home.into(),
+        generation: "0".repeat(64),
+    };
+    let input = child.0.stdin.as_mut().unwrap();
+    input.write_all(&hello).unwrap();
+    input.write_all(&open.session).unwrap();
+    wire::write(input, &open).unwrap();
+    let options = serde_json::to_vec(&Options::default()).unwrap();
+    wire::write(input, &options.len()).unwrap();
+    input.write_all(&options).unwrap();
+    input.flush().unwrap();
+    let reply: ([u8; 16], u32, String, String) = wire::read(child.0.stdout.as_mut().unwrap())
+        .unwrap()
+        .unwrap();
+    let slots: toml::Table = toml::from_str(file).unwrap();
+    let slot = slots["api_key"]["keyring"].as_str().unwrap();
+    let expected = json!({"translate":{"api_key":slot}});
+    let plan_hash = Sha256::digest(cm_runtime::plan::lock::canonical(plan));
+    let slot_hash = Sha256::digest(serde_json::to_vec(&expected).unwrap());
+    assert!(reply.0 == open.session && reply.1 == child.0.id());
+    assert!(reply.2 == format!("{plan_hash:x}") && reply.3 == format!("{slot_hash:x}"));
+    let input = child.0.stdin.as_mut().unwrap();
+    wire::write(input, &1).unwrap();
+    input.write_all(b"x").unwrap();
+    wire::write(input, &0).unwrap();
+    assert_eq!(child.finish(TIMEOUT).code(), Some(1));
+    assert_eof(&mut child);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn shared_keychain_settings() {
+    use cm_runtime::store::Inspect;
+
+    struct Clear<'a>(&'a Store<'a>);
+    impl Drop for Clear<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.config(Some("translate"), Some(("api_key", "")), true);
+        }
+    }
+
+    run(async {
+        let home = std::path::PathBuf::from(env::var_os("CM_FIXTURE_HOME").unwrap());
+        let options = Options::default();
+        let fixture = extensions::management();
+        let archive = fs::read_dir(fixture.home.join("mods"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let store = Store::open(OpenOptions {
+            home: &home,
+            config: &options,
+        })
+        .unwrap();
+        store.change(Change::Install(&archive)).unwrap();
+        let hub = Hub::start_shared(&home, &options).await.unwrap();
+        let query = || async {
+            let thread = hub.thread();
+            let turn = thread.turn();
+            let data = turn
+                .dispatch("translate", "settings", b"{}".to_vec(), TIMEOUT)
+                .unwrap()
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&data).unwrap()["message"].clone()
+        };
+        let turn = hub.begin_turn().await;
+        let before = hub.worker_pid().unwrap();
+        assert!(query().await == "CM-SETTINGS-fr-false");
+        let value = "cm-only-fixture-key";
+        let clear = Clear(&store);
+        let panel = store
+            .config(Some("translate"), Some(("api_key", value)), true)
+            .unwrap();
+        let doctor = store.inspect(Inspect::Doctor).unwrap();
+        let file = fs::read_to_string(home.join("secrets/translate.toml")).unwrap();
+        let hidden = panel["translate"]["api_key"]["value"] == "<redacted>"
+            && doctor["secret_storage"]["translate"]["api_key"] == "macOS Keychain"
+            && !panel.to_string().contains(value)
+            && !doctor.to_string().contains(value)
+            && !file.contains(value);
+        reject_wrong_generation(&home, &file);
+        let unchanged = hub.worker_pid() == Some(before) && query().await == "CM-SETTINGS-fr-false";
+        drop(turn);
+        let turn = hub.begin_turn().await;
+        let replaced = hub.worker_pid().is_some_and(|id| id != before);
+        let updated = replaced && query().await == "CM-SETTINGS-fr-true";
+        drop(clear);
+        assert!(hidden, "public projection or storage");
+        assert!(unchanged, "active turn");
+        assert!(updated, "new worker configuration");
+        drop(turn);
+        let _turn = hub.begin_turn().await;
+        assert!(query().await == "CM-SETTINGS-fr-false");
+        let cleaned = fs::read_to_string(home.join("secrets/translate.toml")).unwrap();
+        assert!(!cleaned.contains("keyring"));
+        hub.finish().await;
+    });
+}
+
 #[test]
 fn shared_checkpoint_and_rollback() {
     run(async {

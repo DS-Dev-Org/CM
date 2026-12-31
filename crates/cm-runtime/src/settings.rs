@@ -17,6 +17,12 @@ use std::path::{Path, PathBuf};
 
 pub(crate) type Fields = BTreeMap<String, Field>;
 
+pub(crate) const MAX_TEXT: usize = 2048;
+
+pub(crate) fn valid_text(text: &str) -> bool {
+    text.len() <= MAX_TEXT && !text.chars().any(char::is_control)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -41,9 +47,7 @@ enum Kind {
 impl Field {
     fn accepts(&self, v: &Value) -> bool {
         match self.kind {
-            Kind::String => v
-                .as_str()
-                .is_some_and(|s| s.len() <= 2048 && !s.chars().any(char::is_control)),
+            Kind::String => v.as_str().is_some_and(valid_text),
             Kind::Integer => v.is_i64(),
             Kind::Boolean => v.is_boolean(),
             Kind::Number => v.is_number(),
@@ -96,6 +100,8 @@ pub(crate) struct Inputs {
     pins: Vec<Pin>,
     missing: Vec<PathBuf>,
     pub(crate) locations: BTreeMap<String, BTreeMap<String, &'static str>>,
+    #[cfg(feature = "shared-host")]
+    pub(crate) slots: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Inputs {
@@ -141,6 +147,21 @@ impl Inputs {
         Ok((data, Some(identity)))
     }
 
+    fn protected(&mut self, id: &str, _key: &str, slot: &str) -> Result<String, LoadError> {
+        #[cfg(feature = "shared-host")]
+        if keyring::VIA_PARENT {
+            self.slots
+                .entry(id.into())
+                .or_default()
+                .insert(_key.into(), slot.into());
+            if crate::package::in_worker() {
+                // 工作进程先核对完整字段清单，收齐值并核对代次后才能创建实例。
+                return Ok(String::new());
+            }
+        }
+        keyring::lookup(slot).ok_or_else(|| error(id, "system keyring unavailable"))
+    }
+
     pub(crate) fn resolve(
         &mut self,
         home: &Path,
@@ -160,10 +181,7 @@ impl Inputs {
                 if let Some(entry) = secrets.get(key) {
                     let storage = if let Some(slot) = slot(entry) {
                         if load {
-                            value = Value::String(
-                                keyring::lookup(slot)
-                                    .ok_or_else(|| error(id, "system keyring unavailable"))?,
-                            );
+                            value = Value::String(self.protected(id, key, slot)?);
                         }
                         keyring::NAME
                     } else if let Some(text) = entry.get("private").and_then(toml::Value::as_str) {

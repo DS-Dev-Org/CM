@@ -38,7 +38,7 @@ fn run() -> protocol::Result<()> {
     cm_runtime::package::bind_worker(&package.inventory)?;
     ready.send(())?;
     #[cfg(feature = "shared-host")]
-    if version == 3 {
+    if version == cm_runtime::runtime::SHARED_VERSION {
         drop(output);
         return cm_runtime::runtime::serve_shared(open.home, open.generation, id, input);
     }

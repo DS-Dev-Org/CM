@@ -79,6 +79,7 @@ fn handshake(
     open: Open,
     options: config::Options,
     worker: u32,
+    handoff: Option<handoff::Handoff>,
 ) -> io::Result<(ChildStdin, ChildStdout, Vec<u8>)> {
     hello[3] = VERSION;
     input.write_all(&hello)?;
@@ -86,6 +87,9 @@ fn handshake(
     wire::write(&mut input, &open)?;
     let bytes = serde_json::to_vec(&options)?;
     write_frame(&mut input, &bytes.len(), &bytes)?;
+    if let Some(fields) = handoff {
+        fields.send(&mut input, &mut output)?;
+    }
     let (session, pid, size): ([u8; 16], u32, u64) =
         wire::read(&mut output)?.ok_or_else(invalid)?;
     if (session, pid) != (open.session, worker) {
@@ -135,6 +139,7 @@ impl Client {
         let input = process.0.stdin.take().ok_or_else(lost)?;
         let output = process.0.stdout.take().ok_or_else(lost)?;
         let options = prepared.overrides.clone();
+        let fields = handoff::Handoff::prepare(prepared, id, worker).map_err(|_| lost())?;
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let _ = tx.send(handshake(
@@ -144,6 +149,7 @@ impl Client {
                 open,
                 options,
                 worker,
+                fields,
             ));
         });
         let (mut input, output, mask) = rx

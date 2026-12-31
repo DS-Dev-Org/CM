@@ -22,7 +22,7 @@ pub use reload::Conversation;
 #[cfg(feature = "shared-host")]
 pub(crate) use shared::push_row;
 #[cfg(feature = "shared-host")]
-pub use shared::serve_shared;
+pub use shared::{VERSION as SHARED_VERSION, serve_shared};
 mod worker;
 
 use std::collections::BTreeMap;

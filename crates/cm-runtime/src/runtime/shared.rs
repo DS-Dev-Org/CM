@@ -5,6 +5,7 @@
 
 //! 主程序只保留计划与通信端点。工作进程独占原生实例和状态租约。
 mod client;
+mod handoff;
 mod server;
 
 use super::wire::{self, Header, Open, Reply};
@@ -19,7 +20,7 @@ pub(super) use client::{Client, parent};
 pub(crate) use server::push_row;
 pub use server::serve_shared;
 
-const VERSION: u8 = 3;
+pub const VERSION: u8 = if crate::fs::keyring::VIA_PARENT { 4 } else { 3 };
 const LIMIT: usize = 1024;
 
 pub(super) fn next_turn() -> u64 {
@@ -35,7 +36,7 @@ fn lost() -> LoadError {
     LoadError::input("worker", "", "shared mod worker unavailable")
 }
 
-// 计划摘要不包含密钥。用当前会话挑战值核对两端从各自私有输入解析的配置。
+// 计划摘要不包含密钥。用当前会话挑战值核对两端最终交给实例的配置。
 fn generation(plan: &plan::PreparedPlan, session: &[u8; 16]) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();

@@ -156,8 +156,9 @@ pub fn serve_shared(
     }
     let size = wire::read(&mut input)?.ok_or_else(invalid)?;
     let options: config::Options = serde_json::from_slice(&wire::body(&mut input, size)?)?;
-    let prepared = plan::build(&home, &options, plan::Source::Startup)?;
+    let mut prepared = plan::build(&home, &options, plan::Source::Startup)?;
     validate_load(&prepared)?;
+    handoff::receive(&mut prepared, session, &mut input)?;
     if generation(&prepared, &session) != expected
         || !prepared
             .plan()

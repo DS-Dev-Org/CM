@@ -4,6 +4,8 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 //! 只使用 CM 自己的随机条目名。密钥不经过命令行参数和诊断输出。
+pub(crate) const VIA_PARENT: bool = cfg!(all(target_os = "macos", feature = "shared-host"));
+
 #[cfg(windows)]
 mod platform {
     use windows_sys::Win32::Security::Credentials::{

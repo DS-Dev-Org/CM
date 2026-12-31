@@ -129,7 +129,11 @@ pub fn handshake(mut input: impl Read) -> Result<(Package, [u8; 16], u8)> {
     let mut header = vec![0; expected.len()];
     input.read_exact(&mut header)?;
     let version = header[3];
-    if !cfg!(test) && (version == 2 || (version == 3 && cfg!(feature = "shared-host"))) {
+    #[cfg(feature = "shared-host")]
+    let shared = version == cm_runtime::runtime::SHARED_VERSION;
+    #[cfg(not(feature = "shared-host"))]
+    let shared = false;
+    if !cfg!(test) && (version == 2 || shared) {
         header[3] = 1;
     }
     if header != expected {

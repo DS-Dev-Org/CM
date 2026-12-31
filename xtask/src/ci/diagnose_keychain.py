@@ -28,7 +28,7 @@ POINTS = {
     },
     "runtime/shared/server.rs": {
         "let options: config::Options = serde_json::from_slice(&wire::body(&mut input, size)?)?;": "options",
-        "let prepared = plan::build(&home, &options, plan::Source::Startup)?;": "plan",
+        "let mut prepared = plan::build(&home, &options, plan::Source::Startup)?;": "plan",
         "validate_load(&prepared)?;": "verified",
         "let startup = Startup::Worker(channel.plan.dependency_edges.clone());": "generation",
         "let active = hub.extensions();": "active",

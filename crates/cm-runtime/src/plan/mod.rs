@@ -891,8 +891,10 @@ pub(crate) fn build(
     if cached && managed.is_some() {
         for (id, manifest) in &manifests {
             if !manifest.settings.is_empty() {
-                let values =
-                    settings.resolve(home, id, &manifest.settings, load && enabled.contains(id))?;
+                let active = load
+                    && enabled.contains(id)
+                    && (!crate::fs::keyring::VIA_PARENT || manifest.binary.is_some());
+                let values = settings.resolve(home, id, &manifest.settings, active)?;
                 config_bytes.insert(id.clone(), crate::config::json_bytes(&values));
             }
         }
