@@ -25,7 +25,7 @@ case "$os" in
     gpg --batch --export "$key" > "$dir/signing.gpg"
     test -s "$dir/signing.gpg"
     file=ArchLinuxARM-aarch64-latest.tar.gz
-    for base in https://os.archlinuxarm.org/os https://mirror.archlinuxarm.org/os http://os.archlinuxarm.org/os; do
+    for base in http://os.archlinuxarm.org/os; do
       if curl -fsSL --max-time 40 "$base/$file.sig" -o "$dir/sig" &&
          curl -fsSL --max-time 420 "$base/$file" -o "$dir/arch.tar.gz" &&
          gpgv --keyring "$dir/signing.gpg" "$dir/sig" "$dir/arch.tar.gz"; then
@@ -34,8 +34,17 @@ case "$os" in
       fi
     done
     test -s "$dir/arch.sha256"
+    grep -Fx '42a4eeaa038994ffd31fa173256ef2f0ef511358eeb41b9ea1f8626391b9b319' "$dir/arch.sha256"
+    # 容器内的 pacman 下载进程无法启用 Landlock。预取后双重验签，保留 pacman 的安装检查。
+    pkg=bubblewrap-0.13.1-1-aarch64.pkg.tar.xz
+    mkdir "$dir/offline"
+    for item in "$pkg" "$pkg.sig"; do
+      curl -fsSL --retry 2 "http://mirror.archlinuxarm.org/aarch64/extra/$item" -o "$dir/offline/$item"
+    done
+    gpgv --keyring "$dir/signing.gpg" "$dir/offline/$pkg.sig" "$dir/offline/$pkg"
+    sha256sum "$dir/offline/$pkg" | cut -d' ' -f1 > "$dir/bubblewrap.sha256"
     image=$(docker import --platform linux/arm64 "$dir/arch.tar.gz")
-    install='pacman-key --init && pacman-key --populate archlinuxarm && pacman -Syu --noconfirm --needed bubblewrap && pacman -Q bubblewrap'
+    install='pacman-key --init && pacman-key --populate archlinuxarm && pacman -U --noconfirm /tmp/*.pkg.tar.xz && pacman -Q bubblewrap'
     ;;
   *) exit 1 ;;
 esac
@@ -44,6 +53,7 @@ test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
 echo "$image" | tee "$dir/image"
 id=$(docker create --platform linux/arm64 --entrypoint /bin/sh "$image" -ec "$install")
 trap 'docker rm "$id" >/dev/null' EXIT
+if test "$os" = arch; then docker cp "$dir/offline/." "$id:/tmp/"; fi
 docker start -a "$id"
 test "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = 0
 docker export "$id" | tar --no-same-owner --no-same-permissions --exclude='dev/*' -xf - -C "$dir/root"

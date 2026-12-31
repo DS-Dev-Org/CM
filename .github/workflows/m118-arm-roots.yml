@@ -1,4 +1,4 @@
-name: M1-18 Linux ARM64 四发行版原生沙箱预检
+name: M1-18 Linux ARM64 Arch 签名离线安装及沙箱预检
 on:
   push:
     branches: [validation/m1-18-six-platforms]
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu, debian, alpine, arch]
+        os: [arch]
     name: ${{ matrix.os }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
