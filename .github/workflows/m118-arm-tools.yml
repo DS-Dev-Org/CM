@@ -1,0 +1,49 @@
+name: M1-18 Linux ARM64 原始辅助程序和同版 rg 依赖
+on:
+  push:
+    branches: [validation/m1-18-six-platforms]
+    paths: [.github/workflows/m118-arm-tools.yml]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  tools:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 按来源分别核对四份真实程序
+        run: |
+          curl --retry 2 -fsSL 'https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-package-aarch64-unknown-linux-musl.tar.gz' -o codex.tar.gz
+          echo '6eae104bf6fe9db0ab2549bd24153433e3cd85072a8f9a608de4071d49992c98  codex.tar.gz' | sha256sum -c -
+          curl --retry 2 -fsSL 'https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-aarch64-unknown-linux-musl.tar.gz' -o ripgrep.tar.gz
+          echo '374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110  ripgrep.tar.gz' | sha256sum -c -
+          mkdir audit
+          tar -xzf codex.tar.gz codex-path/rg bin/codex-exec-server bin/codex-code-mode-host
+          tar -xzf ripgrep.tar.gz ripgrep-16.0.0-aarch64-unknown-linux-musl/rg
+          for path in codex-path/rg bin/codex-exec-server bin/codex-code-mode-host ripgrep-16.0.0-aarch64-unknown-linux-musl/rg; do
+            name=$(echo "$path" | tr / _)
+            readelf -WhldV "$path" > "audit/$name.elf"
+            grep -E 'Machine:|INTERP|Requesting program interpreter|NEEDED|RPATH|RUNPATH' "audit/$name.elf"
+            sha256sum "$path" | tee -a audit/sha256
+            if [[ "$path" == */rg ]]; then "$path" --version | tee "audit/$name.version"; fi
+          done
+          python3 -I -B - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, str(Path("xtask/src/ci/linux").resolve()))
+          from musl_audit import static
+          for name in ("bin/codex-exec-server", "bin/codex-code-mode-host", "ripgrep-16.0.0-aarch64-unknown-linux-musl/rg"):
+              print(name, static(Path(name)))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: audit-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 6
+          path: |
+            audit/
