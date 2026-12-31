@@ -238,6 +238,11 @@ impl Lifecycle {
                 false,
             )
         };
+        #[cfg(feature = "shared-host")]
+        {
+            next.session.retain_panics(&old.session);
+            next.extensions = next.session.filter(&next.extensions);
+        }
         let ext = Arc::make_mut(&mut next.extensions);
         let restart = preserve_startup(&old.extensions, ext);
         *self.notice.write().unwrap() = if restored {

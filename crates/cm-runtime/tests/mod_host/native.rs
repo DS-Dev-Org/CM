@@ -48,6 +48,10 @@ struct Peer {
 }
 
 fn connect(home: &Path, wrong: bool) -> Peer {
+    connect_with_timeout(home, wrong, TIMEOUT)
+}
+
+fn connect_with_timeout(home: &Path, wrong: bool, timeout: Duration) -> Peer {
     let plan = prepare(home).unwrap().plan().clone();
     let (mut child, pkg) = super::launch(&plan, false).unwrap();
     let session = session();
@@ -66,7 +70,7 @@ fn connect(home: &Path, wrong: bool) -> Peer {
     let listeners = if wrong {
         Listeners::default()
     } else {
-        receive(&mut child, session);
+        receive(&mut child, session, timeout);
         read_listeners(&mut child, &plan)
     };
     Peer {

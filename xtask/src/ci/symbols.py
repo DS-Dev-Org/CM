@@ -131,7 +131,7 @@ def symbolize(program, debug, target, original):
     if "windows" in target:
         return windows_address(program, debug)
     apple = "darwin" in target
-    dwarf = debug / "Contents/Resources/DWARF" / program.name if apple else debug
+    dwarf = debug / "Contents/Resources/DWARF" / debug.stem if apple else debug
     symbols = tool("nm", "-g", original)
     match = re.search(r"(?m)^([a-fA-F0-9]+)\s+[Tt] _?main$", symbols)
     require(match, f"{target} main 地址")
@@ -184,17 +184,26 @@ def separate(binary, target, output, *, origin_sha256=None):
         program = root / binary.name
         shutil.copy2(binary, program)
         if windows:
-            debug = binary.with_suffix(".pdb")
+            debug = binary.with_name(binary.stem.replace("-", "_") + ".pdb")
         elif apple:
             debug = binary.with_suffix(".dSYM")
+            if debug.is_symlink():
+                # Cargo 外层链接只允许指向本目录内同名的实际 dSYM。
+                dest = debug.readlink()
+                name = re.escape(binary.name.replace("-", "_"))
+                require(dest.parent == Path("deps")
+                        and re.fullmatch(name + r"-[0-9a-f]{16}\.dSYM", dest.name)
+                        and not (binary.parent / "deps").is_symlink(), "dSYM 链接目标无效")
+                debug = binary.parent / dest
+            require(not debug.is_symlink() and debug.is_dir(), "dSYM 链接目标无效")
         else:
             debug = root / (binary.name + ".debug")
             tool("objcopy", "--only-keep-debug", binary, debug)
         # 上游静态 LLD 链接可无 build ID。只有带有构建作业原件摘要的 musl 包可走同次生成证明。
         fallback = sealed and identity(binary, target, allow_absent=True) is None
-        key = "sha256:" + origin_sha256 if fallback else pair(binary, debug, target)
         require(not debug.is_symlink() and not any(p.is_symlink() for p in debug.rglob("*")),
                 "符号包含链接")
+        key = "sha256:" + origin_sha256 if fallback else pair(binary, debug, target)
         with tarfile.open(archive, "w:gz", compresslevel=1) as bundle:
             bundle.add(debug, arcname=debug.name)
         if apple:

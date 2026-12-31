@@ -149,7 +149,7 @@ fn replies(child: &mut Process) -> &mut Option<std::process::ChildStderr> {
     &mut child.0.stderr
 }
 
-fn receive(child: &mut Process, expected: [u8; 16]) {
+fn receive(child: &mut Process, expected: [u8; 16], timeout: Duration) {
     let mut pipe = replies(child).take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = thread::spawn(move || {
@@ -158,7 +158,12 @@ fn receive(child: &mut Process, expected: [u8; 16]) {
             let _ = tx.send((reply, pipe));
         }
     });
-    let response = rx.recv_timeout(TIMEOUT);
+    let started = Instant::now();
+    let response = rx.recv_timeout(timeout);
+    if timeout != TIMEOUT {
+        let elapsed = started.elapsed();
+        eprintln!("Rosetta 50-mod ready wait: {elapsed:?} of {timeout:?}");
+    }
     if let Err(error) = &response {
         let status = child.terminate();
         eprintln!("worker {} receive {error:?} {status:?}", child.0.id());
@@ -189,7 +194,7 @@ fn start(plan: &PreparedPlan, safe: bool) -> Option<(Process, [u8; 16])> {
     let input = child.0.stdin.as_mut().unwrap();
     input.write_all(&package.greeting()).unwrap();
     input.write_all(&id).unwrap();
-    receive(&mut child, id);
+    receive(&mut child, id, TIMEOUT);
     Some((child, id))
 }
 
@@ -293,7 +298,7 @@ fn separate_sessions(native: &PreparedPlan) {
     }
     assert_eof(&mut lost);
     two.0.stdin.as_mut().unwrap().write_all(&id).unwrap();
-    receive(&mut two, id);
+    receive(&mut two, id, TIMEOUT);
     assert!(two.finish(TIMEOUT).success());
     assert_eof(&mut two);
 }

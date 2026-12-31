@@ -142,6 +142,12 @@ fn shared_chain_tool_and_canvas() {
             ]),
             "",
         );
+        extensions::install(
+            &p,
+            "panicker",
+            json!([{"id":"panic-wrap","kind":"tool_around","resource":"view_image"}]),
+            "",
+        );
         let hub = Hub::start_shared(&p.home, &Options::default())
             .await
             .unwrap();
@@ -174,7 +180,18 @@ fn shared_chain_tool_and_canvas() {
         frame(&hub, "Meter ready").await;
         assert!(hub.ui().route("ctrl+g", true));
         frame(&hub, "Meter key received").await;
+        let call = hub.prepare_tool("view_image", json!({})).await.unwrap();
+        assert!(!call.wrapped() && call.result.is_none());
+        drop(call);
+        let message = "panicker disabled: panic in tool.wrap";
+        assert!(hub.lifecycle_status().contains(message));
         assert_eq!(hub.worker_pid(), Some(pid));
+        super::super::theme::install(&p.home, "dawn");
+        hub.request_reload();
+        drop(hub.begin_turn().await);
+        assert_ne!(hub.worker_pid().unwrap(), pid, "{}", hub.lifecycle_status());
+        assert!(!hub.extensions().active("panicker", "panic-wrap"));
+        assert!(hub.lifecycle_status().contains(message));
         hub.finish().await;
     });
 }

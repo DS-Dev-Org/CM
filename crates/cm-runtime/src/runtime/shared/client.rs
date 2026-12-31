@@ -160,7 +160,7 @@ impl Client {
         for (b, ready) in plan.extensions.bindings.iter().zip(mask) {
             let selected = b.active && plan.mods[&b.owner].payload_sha256.is_some();
             match (selected, ready) {
-                (true, 0) => session.block_startup(&b.owner, "worker registration failed"),
+                (true, 0) => session.worker_rejected(&prepared.home, &b.owner)?,
                 (false, 0) => (),
                 (true, 1) => {
                     if crate::ext::point(&b.contribution.kind).event == Event::Canvas {
@@ -274,9 +274,16 @@ impl Client {
                     ))
                 }
                 "disabled" if bytes.is_empty() => {
-                    client
-                        .session
-                        .block_startup(&h.owner, "worker callback failed");
+                    // 活跃回调因 panic 停用时，扩展点名称只能取自本地已验证的绑定。
+                    let binding = client
+                        .channel
+                        .plan
+                        .extensions
+                        .bindings
+                        .iter()
+                        .find(|b| b.owner == h.owner && b.contribution.id == h.contribution)
+                        .ok_or_else(invalid)?;
+                    client.session.panic_at(&h.owner, binding.point);
                     Err(DispatchError::Cancelled)
                 }
                 "cancelled" if bytes.is_empty() => Err(DispatchError::Cancelled),

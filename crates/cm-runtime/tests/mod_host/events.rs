@@ -116,7 +116,17 @@ fn fifty_mods_one_trip_and_early_stop() {
     );
     drop(ordered);
     fs::write(&config, enabled).unwrap();
-    let mut peer = connect(&p.home, false);
+    let translated = cfg!(all(target_os = "macos", target_arch = "x86_64"))
+        && Command::new("/usr/bin/arch")
+            .args(["-x86_64", "/usr/sbin/sysctl", "-in", "sysctl.proc_translated"])
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout == b"1\n");
+    let timeout = if translated {
+        Duration::from_secs(60)
+    } else {
+        TIMEOUT
+    };
+    let mut peer = connect_with_timeout(&p.home, false, timeout);
     assert_eq!(peer.plan.mods.len(), 50);
     for id in &ids {
         assert_eq!(

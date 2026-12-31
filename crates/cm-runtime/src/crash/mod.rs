@@ -15,10 +15,24 @@ use std::{
 
 thread_local! {static CALLBACK:RefCell<String>=const{RefCell::new(String::new())};}
 
+#[derive(Clone)]
+enum Disabled {
+    Panic(String),
+    Other(String),
+}
+
+impl Disabled {
+    fn message(&self) -> &str {
+        match self {
+            Self::Panic(text) | Self::Other(text) => text,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     journal: std::sync::OnceLock<Result<breadcrumb::Journal, String>>,
-    disabled: RwLock<BTreeMap<String, String>>,
+    disabled: RwLock<BTreeMap<String, Disabled>>,
 }
 impl Session {
     pub fn prepare(
@@ -70,11 +84,7 @@ impl Session {
                 continue;
             }
             if let Some(message) = disabled_reason(home, id)? {
-                self.disabled
-                    .write()
-                    .unwrap()
-                    .insert(id.clone(), message.clone());
-                eprintln!("CM: {message}");
+                self.record(id, Disabled::Other(message));
             }
         }
         Ok(())
@@ -89,15 +99,49 @@ impl Session {
     }
     #[cfg(feature = "mod-host-prototype")]
     pub(crate) fn block_startup(&self, id: &str, cause: &str) {
+        self.record(id, Disabled::Other(format!("{id} disabled: {cause}")));
+    }
+    fn record(&self, id: &str, reason: Disabled) {
         let mut disabled = self.disabled.write().unwrap();
         disabled.entry(id.to_owned()).or_insert_with(|| {
-            let message = format!("{id} disabled: {cause}");
-            eprintln!("CM: {message}");
-            message
+            eprintln!("CM: {}", reason.message());
+            reason
         });
     }
+    pub(crate) fn panic_at(&self, id: &str, point: &str) {
+        let text = format!("{id} disabled: panic in {point}");
+        self.record(id, Disabled::Panic(text));
+    }
+    #[cfg(feature = "shared-host")]
+    pub(crate) fn worker_rejected(
+        &self,
+        home: &std::path::Path,
+        id: &str,
+    ) -> Result<(), crate::LoadError> {
+        if let Some(message) = disabled_reason(home, id)? {
+            self.record(id, Disabled::Other(message));
+        } else {
+            self.block_startup(id, "worker registration failed");
+        }
+        Ok(())
+    }
+    #[cfg(feature = "shared-host")]
+    pub(crate) fn retain_panics(&self, previous: &Self) {
+        let old = previous.disabled.read().unwrap();
+        let mut disabled = self.disabled.write().unwrap();
+        for (id, reason) in old.iter() {
+            if matches!(reason, Disabled::Panic(_)) {
+                disabled.entry(id.clone()).or_insert_with(|| reason.clone());
+            }
+        }
+    }
     pub fn status(&self) -> Vec<String> {
-        self.disabled.read().unwrap().values().cloned().collect()
+        self.disabled
+            .read()
+            .unwrap()
+            .values()
+            .map(|reason| reason.message().to_owned())
+            .collect()
     }
     pub fn filter(&self, ext: &Arc<Extensions>) -> Arc<Extensions> {
         let disabled = self.disabled.read().unwrap();
@@ -137,13 +181,7 @@ impl Context {
     }
     pub fn panic(&self) {
         let name = CALLBACK.with_borrow(Clone::clone);
-        let message = format!("{} disabled: panic in {name}", self.id);
-        self.session
-            .disabled
-            .write()
-            .unwrap()
-            .insert(self.id.clone(), message.clone());
-        eprintln!("CM: {message}");
+        self.session.panic_at(&self.id, &name);
     }
 }
 
