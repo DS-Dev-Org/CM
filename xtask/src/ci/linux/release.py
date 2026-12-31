@@ -13,7 +13,8 @@ import tomllib
 ci = Path(__file__).resolve().parent
 sys.path[:0] = [str(ci), str(ci.parent)]
 from musl_delivery import checked, elf, manifest, require
-from delivery import archive, check_linux_program
+from delivery import check_linux_program
+from runtime_files import inventory, seal, verify_unpack as verify_members
 from symbols import bwrap, check_debuglink, record, separate, tool
 
 
@@ -95,40 +96,8 @@ def ripgrep_licenses(incoming, root, version):
     return record(path)
 
 
-def inventory(root):
-    rows = []
-    for path in sorted(root.rglob("*")):
-        require(not path.is_symlink(), "runtime symlink")
-        if path.is_dir() or path == root / "cm-runtime-files.json":
-            continue
-        name = path.relative_to(root).as_posix()
-        require(not name.endswith((".debug", ".cmod", ".tar.gz")), "unexpected runtime member")
-        rows.append(dict(path=name, sha256=elf.digest(checked(path)),
-                         mode="100755" if path.stat().st_mode & 0o111 else "100644"))
-    return dict(schema_version=1, files=rows, system_files=[])
-
-
-def seal(root, path, index):
-    with archive(path, True) as tar:
-        for row in [*index["files"], dict(path="cm-runtime-files.json", mode="100644")]:
-            source = checked(root / row["path"])
-            member = tarfile.TarInfo(row["path"])
-            member.size = source.stat().st_size
-            member.mode = int(row["mode"][-3:], 8)
-            with source.open("rb") as data:
-                tar.addfile(member, data)
-
-
 def verify_unpack(path, dest, report):
-    require(record(path) == report["runtime"], "runtime archive mismatch")
-    with tarfile.open(path) as tar:
-        names = [row["path"] for row in report["inventory"]["files"]] + ["cm-runtime-files.json"]
-        require(tar.getnames() == names and all(m.isfile() for m in tar), "runtime archive layout")
-        tar.extractall(dest, filter="data")
-    require(inventory(dest) == json.loads((dest / "cm-runtime-files.json").read_bytes())
-            == report["inventory"], "unpacked runtime mismatch")
-    for name, proof in report["pairs"].items():
-        require(record(dest / "bin" / name) == proof["program"], "symbol program mismatch")
+    verify_members(path, dest, report)
     require(elf.static(dest / "bin/cm") == report["elf"]["cm"]
             and elf.static(dest / "codex-resources/bwrap") == report["elf"]["bwrap"]
             and elf.libraries(dest / "bin") == report["elf"]["workers"], "unpacked ELF mismatch")

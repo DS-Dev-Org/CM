@@ -179,7 +179,7 @@ def check_git_status(binary, fixtures):
         print("CM git status executed and approval recorded for reviewer::git-status", flush=True)
 
 
-def check_security(binary, fixtures):
+def check_security(binary, fixtures, *, package=None, copy_timeout=120):
     # 沿用 Ubuntu 预检和上游 Host 的系统 bwrap，保持原生 runner 的 PATH。
     if sys.platform == "linux":
         helper = shutil.which("bwrap")
@@ -205,12 +205,16 @@ def check_security(binary, fixtures):
             (root / "bin/nested").mkdir(parents=True)
             # 将真正的可执行文件放入工作区，避免只测到工作区外的默认拒绝。
             local = root / "bin" / binary.name
-            shutil.copy2(binary, local)
+            if package is None:
+                shutil.copy2(binary, local)
+            else:
+                assert binary.parent.parent == package
+                shutil.copytree(package, root, dirs_exist_ok=True)
             _, cm, _, run = configure(local, fixtures, root, "http://127.0.0.1:1/v1")
             if sys.platform == "darwin":
                 # 每份新副本单独测首次启动。沙箱命令和写入断言仍用原来的 75 秒时限。
                 start = time.monotonic()
-                version = run("--version", timeout=120).stdout.strip()
+                version = run("--version", timeout=copy_timeout).stdout.strip()
                 assert version.startswith("cm "), version
                 print(f"CM sandbox copy --version: {time.monotonic() - start:.2f}s", flush=True)
             if with_mod:

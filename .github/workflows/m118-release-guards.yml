@@ -1,0 +1,65 @@
+name: M1-18 跨平台解包和来源检查
+on:
+  push:
+    branches: [validation/m1-18-six-platforms]
+    paths: [.github/workflows/m118-release-guards.yml, xtask/src/ci/runtime_files.py, xtask/src/ci/desktop_*.py, xtask/src/ci/linux/release.py]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  archives:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 打包、解包、清单与摘要不符拒绝
+        shell: bash
+        run: |
+          py=python3
+          if test "$RUNNER_OS" = Windows; then py=python; fi
+          "$py" -X utf8 -I -B xtask/src/ci/test_smoke.py
+          "$py" -X utf8 -I -B - <<'PY'
+          import json, sys, os
+          from pathlib import Path
+          ci = Path('xtask/src/ci').resolve()
+          sys.path.insert(0, str(ci))
+          if os.name == 'posix':
+              sys.path.insert(0, str(ci / 'linux'))
+              import release, accept
+          import desktop_accept, desktop_release
+          from runtime_files import inventory, seal, verify_unpack, record
+          path = Path("sealed")
+          (path / "bin").mkdir(parents=True)
+          exe = "cm-test" + desktop_release.suffix
+          binary = path / "bin" / exe
+          binary.write_bytes(b"inventory-test")
+          binary.chmod(0o755)
+          files = inventory(path)
+          assert files["files"][0]["mode"] == "100755"
+          (path / "cm-runtime-files.json").write_text(json.dumps(files))
+          tar = Path("test.tar.gz")
+          seal(path, tar, files)
+          proof = dict(runtime=record(tar), inventory=files, pairs={exe:dict(program=record(binary))})
+          verify_unpack(tar, Path("restored"), proof)
+          for i, change in enumerate((dict(runtime={}), dict(inventory={}), dict(pairs={exe:dict(program={})}))):
+              try:
+                  verify_unpack(tar, Path(f"invalid-{i}"), proof | change)
+              except ValueError:
+                  pass
+              else:
+                  raise AssertionError("accepted a changed report")
+          (path / "bin/test.pdb").touch()
+          try:
+              inventory(path)
+          except ValueError:
+              pass
+          else:
+              raise AssertionError("packaged debug file")
+          print("verified clean archive and four rejected variants")
+          PY
