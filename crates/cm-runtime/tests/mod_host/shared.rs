@@ -245,7 +245,9 @@ fn shared_keychain_settings() {
     struct Clear<'a>(&'a Store<'a>);
     impl Drop for Clear<'_> {
         fn drop(&mut self) {
-            let _ = self.0.config(Some("translate"), Some(("api_key", "")), true);
+            let _ = self
+                .0
+                .config(Some("translate"), Some(("api_key", "")), true);
         }
     }
 
@@ -302,11 +304,13 @@ fn shared_keychain_settings() {
         assert!(unchanged, "active turn");
         assert!(updated, "new worker configuration");
         drop(turn);
-        let _turn = hub.begin_turn().await;
+        let last = hub.begin_turn().await;
         assert!(query().await == "CM-SETTINGS-fr-false");
+        drop(last);
         let cleaned = fs::read_to_string(home.join("secrets/translate.toml")).unwrap();
         assert!(!cleaned.contains("keyring"));
         hub.finish().await;
+        assert!(hub.worker_pid().is_none());
     });
 }
 
