@@ -1,0 +1,43 @@
+name: M1-18 Linux ARM64 四发行版原生沙箱预检
+on:
+  push:
+    branches: [validation/m1-18-six-platforms]
+    paths: [.github/workflows/m118-arm-roots.yml, xtask/src/ci/linux/arm_root.sh, xtask/src/ci/linux/arm_probe.sh]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  system:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu, debian, alpine, arch]
+    name: ${{ matrix.os }}
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 用原生根目录安装发行版的 bubblewrap
+        run: |
+          mkdir -p target/arm
+          bash xtask/src/ci/linux/arm_root.sh ${{ matrix.os }} "$PWD/target/arm"
+      - name: 分别验证系统程序和同版上游独立程序
+        run: |
+          curl --retry 2 -fsSL 'https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-package-aarch64-unknown-linux-musl.tar.gz' -o codex.tar.gz
+          echo '6eae104bf6fe9db0ab2549bd24153433e3cd85072a8f9a608de4071d49992c98  codex.tar.gz' | sha256sum -c -
+          tar -xzf codex.tar.gz codex-resources/bwrap
+          bash xtask/src/ci/linux/arm_probe.sh "$PWD/target/arm" codex-resources/bwrap
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: probe-${{ matrix.os }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 6
+          path: |
+            target/arm/image
+            target/arm/*.sha256
+            target/arm/*.status
+            target/arm/*.log
