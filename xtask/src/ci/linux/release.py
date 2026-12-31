@@ -24,14 +24,18 @@ def save(path, data):
 
 def receive(incoming, dest, binding):
     """原件和预期摘要分路传递。先比对封存记录，再读取各自声明的普通文件。"""
+    if "origins" in binding:
+        require(set(binding["origins"]) == {"host", "dynamic"}
+                and not {"run", "attempt", "workflow"}.intersection(binding), "ambiguous origins")
     plan = None
     roles = {}
     for role, folder, job in (("host", "musl-host", "static"), ("dynamic", "musl", "dynamic")):
         receipt = checked(incoming / ("proof-" + role) / "origin.json")
         require(elf.digest(receipt) == binding[role], "changed origin: " + role)
         row = json.loads(receipt.read_bytes())
-        require(row["run"] == binding["run"] and row["attempt"] == binding["attempt"]
-                and row["workflow"] == binding["workflow"] and row["role"] == role
+        expected = binding["origins"][role] if "origins" in binding else binding
+        require(row["run"] == expected["run"] and row["attempt"] == expected["attempt"]
+                and row["workflow"] == expected["workflow"] and row["role"] == role
                 and row["job"] == job, "wrong build: " + role)
         fields = row["plan"].copy()
         roles[role] = fields.pop(role)

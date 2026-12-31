@@ -32,6 +32,19 @@ jobs:
           if os.name == 'posix':
               sys.path.insert(0, str(ci / 'linux'))
               import release, accept
+              host = dict(run=1, attempt=2, workflow="a" * 40)
+              receipt = Path("proof-host/origin.json")
+              receipt.parent.mkdir()
+              receipt.write_text(json.dumps(dict(host, role="host", job="static")))
+              for change in [dict(run=3), dict(attempt=1), dict(workflow="b" * 40)]:
+                  proof = dict(host=release.elf.digest(receipt), origins=dict(host=host | change, dynamic=host))
+                  try:
+                      release.receive(Path("."), Path("invalid-origin"), proof)
+                  except ValueError as error:
+                      assert str(error) == "wrong build: host", error
+                  else:
+                      raise AssertionError("accepted a wrong host origin")
+              print("rejected wrong run, attempt and workflow before unpack")
           import desktop_accept, desktop_release
           from runtime_files import inventory, seal, verify_unpack, record
           path = Path("sealed")
