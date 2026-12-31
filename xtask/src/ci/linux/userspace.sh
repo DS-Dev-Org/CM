@@ -15,7 +15,7 @@ docker export "$container" | tar --no-same-owner --no-same-permissions --exclude
 cp "$CM_PROBE_BWRAP" "$dir/probe/bwrap"
 chmod 755 "$dir/probe/bwrap"
 /usr/bin/bwrap --ro-bind "$dir/root" / --proc /proc --dev /dev --tmpfs /tmp \
-  --bind "$dir/probe" /probe --chdir /probe --die-with-parent --clearenv --setenv PATH /usr/bin:/bin \
+  --bind "$dir/probe" /tmp/probe --chdir /tmp/probe --die-with-parent --clearenv --setenv PATH /usr/bin:/bin \
   /bin/sh -eu -c '
     . /etc/os-release
     printf "%s %s\n" "$ID" "${VERSION_ID:-rolling}"
@@ -23,7 +23,7 @@ chmod 755 "$dir/probe/bwrap"
       if test -e "$path"; then echo "system:$path"; fi
     done
     ./bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc \
-      --bind /probe /probe --ro-bind /probe/private /probe/private --chdir /probe -- /bin/sh -eu -c \
+      --bind /tmp/probe /tmp/probe --ro-bind /tmp/probe/private /tmp/probe/private --chdir /tmp/probe -- /bin/sh -eu -c \
       "echo ok > control && ! (echo no > private/denied)"
     test -f control && test ! -e private/denied
   ' | tee "$dir/system"
