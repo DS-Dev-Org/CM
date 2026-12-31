@@ -40,7 +40,8 @@ fn generation(plan: &plan::PreparedPlan, session: &[u8; 16]) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     digest.update(session);
-    digest.update(plan.plan().sha256());
+    // 两端可能启用不同的 serde_json 特性。沿用锁文件的递归键排序，保留数组顺序。
+    digest.update(loader::hash(&plan::lock::canonical(plan.plan())));
     for (id, bytes) in &plan.config_bytes {
         digest.update((id.len() as u64).to_le_bytes());
         digest.update(id);

@@ -1,0 +1,31 @@
+name: M1-18 Linux x64 不同 JSON 特性的真实父子进程
+on:
+  push:
+    branches: [validation/m1-18-six-platforms]
+    paths: [.github/workflows/m118-cross-order.yml, crates/cm-runtime/src/runtime/shared.rs, crates/cm-runtime/src/runtime/shared/**, xtask/src/ci/linux/cross_order.sh]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  mixed:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: bash xtask/src/ci/linux/cross_order.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: cross-${{ matrix.runner }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 6
+          path: |
+            target/order/shared.log
+            target/order/source
