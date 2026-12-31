@@ -118,7 +118,12 @@ fn fifty_mods_one_trip_and_early_stop() {
     fs::write(&config, enabled).unwrap();
     let translated = cfg!(all(target_os = "macos", target_arch = "x86_64"))
         && Command::new("/usr/bin/arch")
-            .args(["-x86_64", "/usr/sbin/sysctl", "-in", "sysctl.proc_translated"])
+            .args([
+                "-x86_64",
+                "/usr/sbin/sysctl",
+                "-in",
+                "sysctl.proc_translated",
+            ])
             .output()
             .is_ok_and(|out| out.status.success() && out.stdout == b"1\n");
     let timeout = if translated {

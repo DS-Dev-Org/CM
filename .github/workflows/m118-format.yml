@@ -1,0 +1,22 @@
+name: M1-18 运行时格式与静态检查
+on:
+  push:
+    branches: [validation/m1-18-six-platforms]
+    paths: [.github/workflows/m118-format.yml]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  quick:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          sh xtask/src/ci/jobs.sh
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+      - run: cargo fmt --all -- --check
+      - if: success() || failure()
+        run: cargo clippy --locked -p cm-runtime --features shared-host --bin cm-mod-host --test mod_host -- -D warnings
