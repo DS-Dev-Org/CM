@@ -1,0 +1,64 @@
+name: M1-18 Linux x64 发行版与配套程序预检
+on:
+  push:
+    branches: [validation/m1-18-linux-x64-release]
+    paths: [.github/workflows/m118-linux-preflight.yml, xtask/src/ci/linux/userspace.sh]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  distro:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu
+            image: ubuntu:26.04
+          - os: debian
+            image: debian:trixie-slim
+          - os: arch
+            image: archlinux:base
+          - os: alpine
+            image: alpine:3.23
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 原始文件系统和嵌套沙箱
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          if ! test -x /usr/bin/bwrap; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap
+          fi
+          curl --retry 2 -fsSL 'https://github.com/openai/codex/releases/download/rust-v0.175.0/bwrap-x86_64-unknown-linux-musl.tar.gz' -o sandbox.tar.gz
+          echo '3e363c0d5a1b9db11a2d02d2e89a05f0beae6ca0b7d22698437aa895db54672a  sandbox.tar.gz' | sha256sum -c -
+          mkdir probe
+          tar -xf sandbox.tar.gz -C probe
+          export CM_PROBE_BWRAP=$(find "$PWD/probe" -type f -name 'bwrap*' -print -quit)
+          test -n "$CM_PROBE_BWRAP"
+          bash xtask/src/ci/linux/userspace.sh "$IMAGE" "$RUNNER_TEMP/distro"
+          grep -E '^${{ matrix.os }} ' "$RUNNER_TEMP/distro/system"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: image-${{ matrix.os }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 6
+          path: |
+            ${{ runner.temp }}/distro/image
+            ${{ runner.temp }}/distro/system
+  inventory:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: 核实上游交付清单与程序位置
+        run: |
+          curl --retry 2 -fsSL 'https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-package-x86_64-unknown-linux-musl.tar.gz' -o codex.tar.gz
+          echo 'b9ee41b79c26c8317001828fc6dd4ea30b38c8b191ec53ae8d56bf3148672281  codex.tar.gz' | sha256sum -c -
+          tar -tvzf codex.tar.gz
+          tar -xzf codex.tar.gz --wildcards -O '*codex-package.json'
