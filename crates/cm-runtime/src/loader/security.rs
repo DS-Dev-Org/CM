@@ -185,6 +185,7 @@ fn missing_or_damaged_host_components_are_rejected_during_preflight() {
             "codex-path/rg.exe",
             "codex-resources/codex-command-runner.exe",
             "codex-resources/codex-windows-sandbox-setup.exe",
+            "codex-resources/voice/bin/codex-voice-host.exe",
         ]
     } else {
         vec![

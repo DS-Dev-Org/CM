@@ -42,6 +42,17 @@ struct Entry {
     sha256: String,
 }
 
+impl Entry {
+    fn under(&self, root: &Path) -> PathBuf {
+        // 清单按 / 记名。先检查原始相对路径，再使用系统分隔符打开每一级目录。
+        #[cfg(windows)]
+        let path = self.path.replace('/', "\\");
+        #[cfg(not(windows))]
+        let path = &self.path;
+        root.join(path)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DevelopmentPackage {
@@ -283,7 +294,7 @@ fn validate_members(
             if !relative(&entry.path) || !paths.insert(entry.path.as_str()) {
                 return Err("invalid/duplicate package path".into());
             }
-            let path = root.join(&entry.path);
+            let path = entry.under(root);
             if let Some((_, cache)) = cached
                 && cache.files.get(index + 1)
                     == Some(&file_identity(&path).map_err(|e| e.to_string())?)
@@ -607,7 +618,7 @@ impl PackagePin {
             return Err(invalid());
         }
         let paths: Vec<_> = std::iter::once(root.to_path_buf())
-            .chain(record.files.iter().map(|entry| root.join(&entry.path)))
+            .chain(record.files.iter().map(|entry| entry.under(root)))
             .collect();
         let members = paths
             .iter()
