@@ -1,0 +1,64 @@
+name: M1-18 Windows 工作进程测试规则对照
+on:
+  push:
+    branches: [validation/m1-18-six-platforms]
+    paths: [.github/workflows/m118-shell-rule.yml]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, target: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, target: aarch64-pc-windows-msvc}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      CARGO_HOME: C:/cmc
+      CM_TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: 使用目标工具链与隔离目录
+        run: |
+          sh xtask/src/ci/jobs.sh
+          rustup set default-host "$CM_TARGET"
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+          mkdir -p target/local-temp
+          echo "TEMP=$(cygpath -m "$PWD/target/local-temp")" >> "$GITHUB_ENV"
+          echo "TMP=$(cygpath -m "$PWD/target/local-temp")" >> "$GITHUB_ENV"
+      - name: 清空环境复现并验证仅匹配系统解释器
+        run: |
+          path=tests/mods/example-tool/src/security.rs
+          sed -n '/^#\[cfg(all(test, windows))\]/,$p' "$path" > target/case.rs
+          grep -F 'fn system_cmd_in_clean_worker()' target/case.rs
+          git show HEAD^:"$path" > "$path"
+          cat target/case.rs >> "$path"
+          test_rule() {
+            (cd tests/mods/example-tool && cargo test --locked --target "$CM_TARGET" --lib -- --exact security::system_cmd_in_clean_worker --nocapture)
+          }
+          if test_rule 2>&1 | tee target/before.log; then exit 1; fi
+          grep -F 'assertion failed: windows_git_status(&args)' target/before.log
+          git restore --source=HEAD -- "$path"
+          git diff --exit-code
+          rustfmt --check --edition 2024 "$path"
+          test_rule 2>&1 | tee target/after.log
+          grep -F 'test security::system_cmd_in_clean_worker ... ok' target/after.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: shell-${{ matrix.target }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 6
+          path: |
+            target/before.log
+            target/after.log
