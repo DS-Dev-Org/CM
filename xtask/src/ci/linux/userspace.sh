@@ -14,26 +14,21 @@ docker export "$container" | tar --no-same-owner --no-same-permissions --exclude
 # 预检不能依赖发行版提供 bwrap。使用同版的静态辅助程序，隔离根目录之外的工具不进入实际验收。
 cp "$CM_PROBE_BWRAP" "$dir/probe/bwrap"
 chmod 755 "$dir/probe/bwrap"
-# 用发行版自身的目录和符号链接组装独立根，避免让子进程继承一个指向子目录的根挂载。
-mounts=()
-for entry in "$dir/root"/*; do
-  name=$(basename "$entry")
-  case "$name" in dev|proc|tmp) continue ;; esac
-  if test -L "$entry"; then
-    mounts+=(--symlink "$(readlink "$entry")" "/$name")
-  else
-    mounts+=(--ro-bind "$entry" "/$name")
-  fi
-done
-/usr/bin/bwrap --unshare-pid "${mounts[@]}" --proc /proc --dev /dev --tmpfs /tmp \
-  --bind "$dir/probe" /tmp/probe --chdir /tmp/probe --die-with-parent --clearenv --setenv PATH /usr/bin:/bin \
+# 让 CM 自己创建命令沙箱。根目录由临时服务提供，不嵌套第二个 bwrap。
+cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+test ! -e /dev/kvm || ls -l /dev/kvm
+sudo systemd-run --quiet --wait --pipe --collect --expand-environment=no \
+  --uid="$(id -u)" --gid="$(id -g)" -p NoNewPrivileges=yes -p CapabilityBoundingSet= \
+  -p RootDirectory="$dir/root" -p MountAPIVFS=yes -p PrivateDevices=yes -p PrivatePIDs=yes \
+  -p ProtectSystem=strict -p ReadWritePaths=/tmp -p BindPaths="$dir/probe:/tmp/probe" \
+  -p WorkingDirectory=/tmp/probe --setenv=PATH=/usr/bin:/bin \
   /bin/sh -eu -c '
     . /etc/os-release
     printf "%s %s\n" "$ID" "${VERSION_ID:-rolling}"
     for path in /lib64/ld-linux-x86-64.so.2 /lib/ld-musl-x86_64.so.1; do
       if test -e "$path"; then echo "system:$path"; fi
     done
-    cat /proc/self/uid_map /proc/sys/user/max_user_namespaces /proc/self/attr/current
+    test "$(id -u)" != 0
     id
     ./bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc \
       --bind /tmp/probe /tmp/probe --ro-bind /tmp/probe/private /tmp/probe/private --chdir /tmp/probe -- /bin/sh -eu -c \
