@@ -24,7 +24,8 @@ PY
 mkdir -p crates/cm-runtime/examples
 test ! -e crates/cm-runtime/examples/print_capabilities.rs
 echo 'fn main() { println!("{}", serde_json::to_string(&cm_runtime::ext::capabilities()).unwrap()); }' > crates/cm-runtime/examples/print_capabilities.rs
-cargo build --locked --target "$CM_TARGET" --manifest-path tests/mods/example-tool/Cargo.toml --lib
+# 从测试 mod 目录读取 tests/mods/.cargo 中的 MSVC 静态 CRT 配置。
+(cd tests/mods/example-tool && cargo build --locked --target "$CM_TARGET" --lib)
 cargo run --quiet --locked --target "$CM_TARGET" -p cm-runtime --features shared-host --example print_capabilities > "$out/capabilities.json"
 cargo test --locked --target "$CM_TARGET" -p cm-runtime --test ext_tools --test ext_model_io \
   --test ext_model_request -- three_mod_host_fixture translation_preserves_history_and_attributes_both_layers \
