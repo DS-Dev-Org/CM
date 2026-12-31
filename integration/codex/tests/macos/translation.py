@@ -20,7 +20,8 @@ def packages(repo, work, target):
     for key in ("GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"):
         env.pop(key, None)
     assert Path(shutil.which("cargo-cm", path=env["PATH"])).resolve() == author
-    suffix = "macos-x64" if target == "x86_64-apple-darwin" else "macos-arm64"
+    suffix = {"x86_64-apple-darwin": "macos-x64", "aarch64-apple-darwin": "macos-arm64",
+              "x86_64-unknown-linux-musl": "linux-x64"}[target]
 
     def cargo(cwd, *args):
         print("cargo cm", *args, flush=True)
@@ -55,9 +56,9 @@ def packages(repo, work, target):
     return built
 
 
-def author_translation(repo, binary, target, fixtures):
+def author_translation(repo, binary, target, fixtures, *, prepared=None):
     with tempfile.TemporaryDirectory(prefix="cm-author-") as tmp:
-        first, second = packages(repo, Path(tmp).resolve(), target)
+        first, second = prepared if prepared is not None else packages(repo, Path(tmp).resolve(), target)
         with session(binary, fixtures, []) as (root, home, env, requests, run, _):
             # 保留本地 Responses 服务和官方配置，让真实 install 从空的 CM home 开始。
             (home / "cm").rename(root / "unused-fixtures")
