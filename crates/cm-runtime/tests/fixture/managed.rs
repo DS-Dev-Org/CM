@@ -43,8 +43,13 @@ impl Harness {
                 "codex-resources/codex-command-runner.exe".into(),
                 "codex-resources/codex-windows-sandbox-setup.exe".into(),
             ]);
-        } else {
+        } else if cfg!(target_os = "linux") {
             components.push("codex-resources/bwrap".into())
+        } else if cfg!(target_os = "macos") {
+            components.extend([
+                "bin/codex-exec-server".into(),
+                "codex-resources/voice/bin/codex-voice-host".into(),
+            ]);
         }
         let mut files = Vec::new();
         for path in components {

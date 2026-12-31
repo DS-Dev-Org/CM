@@ -76,3 +76,12 @@ jobs:
               raise AssertionError("packaged debug file")
           print("verified clean archive and four rejected variants")
           PY
+      - name: 检查清单测试和 Linux 沙箱缺件拒绝
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sh xtask/src/ci/jobs.sh
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt
+          cargo fmt --all -- --check
+          cargo test --locked -p cm-runtime --features shared-host --lib -- --exact loader::security::missing_or_damaged_host_components_are_rejected_during_preflight | tee component.log
+          grep -F 'test result: ok. 1 passed' component.log

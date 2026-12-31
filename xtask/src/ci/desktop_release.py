@@ -37,11 +37,16 @@ def add_tools(root, origin):
         if suffix:
             names.update({"codex-resources/codex-command-runner.exe",
                           "codex-resources/codex-windows-sandbox-setup.exe"})
+        else:
+            names.add("codex-resources/voice/bin/codex-voice-host")
         helpers = [m for m in tar if m.name in names or m.name.startswith("codex-resources/voice/")]
         paths = [m.name for m in helpers]
         require(names <= set(paths) and len(paths) == len(set(paths))
                 and all(m.isfile() or m.isdir() for m in helpers), "upstream helpers")
         tar.extractall(root, members=helpers, filter="data")
+        if not suffix:
+            require(all((root / n).is_file() and os.access(root / n, os.X_OK) for n in names),
+                    "unusable upstream helper")
     layout["entrypoint"] = "bin/cm" + suffix
     save(root / "codex-package.json", layout)
     licenses = root / "licenses"

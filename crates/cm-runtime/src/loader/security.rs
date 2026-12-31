@@ -178,8 +178,8 @@ fn missing_or_damaged_host_components_are_rejected_during_preflight() {
     let raw = canonical.to_str().unwrap();
     let home = Path::new(raw.strip_prefix(r"\\?\").unwrap_or(raw));
     let inventory = home.join("cm-runtime-files.json");
-    let entries = if cfg!(windows) {
-        vec![
+    let entries: &[&str] = if cfg!(windows) {
+        &[
             "bin/cm.exe",
             "bin/codex-code-mode-host.exe",
             "codex-path/rg.exe",
@@ -188,11 +188,16 @@ fn missing_or_damaged_host_components_are_rejected_during_preflight() {
             "codex-resources/voice/bin/codex-voice-host.exe",
         ]
     } else {
-        vec![
+        &[
             "bin/cm",
             "bin/codex-code-mode-host",
             "codex-path/rg",
+            #[cfg(target_os = "linux")]
             "codex-resources/bwrap",
+            #[cfg(target_os = "macos")]
+            "bin/codex-exec-server",
+            #[cfg(target_os = "macos")]
+            "codex-resources/voice/bin/codex-voice-host",
         ]
     };
     let executable = home.join(entries[0]);
@@ -218,6 +223,17 @@ fn missing_or_damaged_host_components_are_rejected_during_preflight() {
     let mut record = serde_json::json!({"schema_version":1, "files":files, "system_files":[]});
     std::fs::write(&inventory, serde_json::to_vec(&record).unwrap()).unwrap();
     check().unwrap();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    for name in &entries[1..] {
+        let mut missing = record.clone();
+        missing["files"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|item| item["path"] != *name);
+        std::fs::write(&inventory, serde_json::to_vec(&missing).unwrap()).unwrap();
+        assert!(check().unwrap_err().message.contains(*name));
+        std::fs::write(&inventory, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
     for name in entries[1..].iter().copied().chain(["cm-host.json"]) {
         let path = home.join(name);
         if name == "cm-host.json" {

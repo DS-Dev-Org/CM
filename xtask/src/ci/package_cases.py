@@ -128,11 +128,15 @@ def packaged_cli(root, program, *, capabilities=("runtime.tool.v1", "ui.theme"),
     })
     files = ["bin/codex-code-mode-host" + suffix, "codex-path/rg" + suffix,
              "dependency-inventory.json", "licenses/test"]
-    files += (["codex-resources/codex-command-runner.exe", "codex-resources/codex-windows-sandbox-setup.exe"]
-              if suffix else ["codex-resources/bwrap"])
+    if suffix:
+        files += ["codex-resources/codex-command-runner.exe", "codex-resources/codex-windows-sandbox-setup.exe"]
+    elif sys.platform == "darwin":
+        files += ["bin/codex-exec-server", "codex-resources/voice/bin/codex-voice-host"]
+    elif sys.platform == "linux":
+        files.append("codex-resources/bwrap")
     for name in files:
         path = root / name
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"fixture")
     members = [{"path": f.relative_to(root).as_posix(), "mode": "100755" if f in executables else "100644",
                 "sha256": sha(f.read_bytes())} for f in root.rglob("*") if f.is_file()]

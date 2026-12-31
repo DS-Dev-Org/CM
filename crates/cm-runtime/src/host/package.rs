@@ -333,7 +333,12 @@ fn validate_members(
         let required = [
             ENTRYPOINT,
             "bin/codex-code-mode-host",
+            #[cfg(target_os = "linux")]
             "codex-resources/bwrap",
+            #[cfg(target_os = "macos")]
+            "bin/codex-exec-server",
+            #[cfg(target_os = "macos")]
+            "codex-resources/voice/bin/codex-voice-host",
             "codex-path/rg",
             "cm-host.json",
             "dependency-inventory.json",
