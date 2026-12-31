@@ -56,7 +56,11 @@ truncate -s 9G "$disk"
 mkfs.ext4 -q -F -m 0 -d "$root" "$disk"
 df -h "$work"
 # 只给此普通用户进程 kvm 组，保持设备权限及运行器内核策略不变。
-timeout 45m sudo -u "$(id -un)" -g kvm -- qemu-system-x86_64 \
+id
+ls -l /dev/kvm
+sudo systemd-run --quiet --pipe --wait --collect --uid="$(id -u)" --gid="$(id -g)" \
+  -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p SupplementaryGroups=kvm \
+  -p PrivateNetwork=yes -p RuntimeMaxSec=45min /usr/bin/qemu-system-x86_64 \
   -nodefaults -no-reboot -display none -nic none -serial stdio \
   -accel kvm -cpu host -smp "$(nproc)" -m 6144 \
   -kernel "$kernel" -initrd "$initrd" -drive "file=$disk,format=raw,if=virtio" \
