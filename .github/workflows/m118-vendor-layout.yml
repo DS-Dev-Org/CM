@@ -1,0 +1,74 @@
+name: M1-18 Linux x64 非 x64 Linux 配套程序与 ARM 运行条件
+on:
+  push:
+    branches: [validation/m1-18-linux-x64-worker-check]
+    paths: [.github/workflows/m118-vendor-layout.yml]
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  vendor:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-musl
+            sha: 6eae104bf6fe9db0ab2549bd24153433e3cd85072a8f9a608de4071d49992c98
+            runner: ubuntu-26.04-arm
+          - target: x86_64-pc-windows-msvc
+            sha: d573b2f9ccf380d05a1628b2e17c991230e7efa7064c6899c98653c019a51886
+            runner: ubuntu-26.04
+          - target: aarch64-pc-windows-msvc
+            sha: 0c67784fd30b62f56fa707cd734f8af5cfee473a4b4276a0a74ea292b979e477
+            runner: ubuntu-26.04
+          - target: aarch64-apple-darwin
+            sha: b945d88aa513c6eaa7bb8cacf8e81622e87653e72b205babacd8962362000915
+            runner: ubuntu-26.04
+          - target: x86_64-apple-darwin
+            sha: a90885a085ac952293f87ce98e521948bf9cdb2482e003a76bc64a862e67932c
+            runner: ubuntu-26.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: 实际上游程序及配套资源清单
+        run: |
+          curl -fsSL --retry 2 "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-package-$TARGET.tar.gz" -o vendor.tar.gz
+          echo '${{ matrix.sha }}  vendor.tar.gz' | sha256sum -c -
+          tar -tzf vendor.tar.gz | tee inventory
+          tar -xOzf vendor.tar.gz codex-package.json | tee layout.json
+          python3 -I -B -c 'import json, os; v=json.load(open("layout.json")); assert v["target"] == os.environ["TARGET"] and v["version"] == "0.175.0"'
+      - name: 核对 ARM64 原生沙箱与镜像条件
+        if: matrix.runner == 'ubuntu-26.04-arm'
+        run: |
+          {
+            test "$(uname -m)" = aarch64
+            uname -m
+            if test -c /dev/kvm; then ls -l /dev/kvm; else echo kvm_absent; fi
+            curl -fsSL --retry 2 'https://github.com/openai/codex/releases/download/rust-v0.175.0/bwrap-aarch64-unknown-linux-musl.tar.gz' -o sandbox.tar.gz
+            echo 'd2b85bf7cad3b86f409f473b932e40bc256ea4a9f361a2e685ff4f089e589593  sandbox.tar.gz' | sha256sum -c -
+            mkdir probe
+            tar -xf sandbox.tar.gz -C probe
+            exe=$(find "$PWD/probe" -type f -name 'bwrap*' -print -quit)
+            "$exe" --version
+            if "$exe" --unshare-user --unshare-pid --unshare-net --ro-bind / / --proc /proc --dev /dev -- /bin/true; then echo direct_available; else echo direct_unavailable; fi
+            for image in ubuntu:26.04 debian:trixie-slim alpine:3.23 archlinux:base; do
+              if docker pull --platform linux/arm64 "$image"; then
+                docker image inspect "$image" --format '{{.Architecture}} {{index .RepoDigests 0}}'
+              else
+                echo "$image unavailable"
+              fi
+            done
+          } 2>&1 | tee native.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: vendor-${{ matrix.target }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 6
+          path: |
+            inventory
+            layout.json
+            native.log
