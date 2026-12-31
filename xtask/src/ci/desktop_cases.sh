@@ -4,13 +4,16 @@ set -euo pipefail
 source xtask/src/ci/author_toolchain.sh target/cases
 python=python3
 export CM_AUTHOR_BIN=$tool/cargo-cm
-export CM_HOST_FIXTURES_DIR=$work/fixtures
-export CM_TEST_MODS_TARGET_DIR=$CARGO_TARGET_DIR/$CM_TARGET
 if test "$RUNNER_OS" = Windows; then
   python=python
   export CM_AUTHOR_BIN="$(cygpath -m "$tool/cargo-cm.exe")"
-  export CM_HOST_FIXTURES_DIR="$(cygpath -m "$work/fixtures")"
+  # 与平台保护回归相同，避免测试程序从 RUNNER~1 短路径绑定安装身份。
+  work="$(cygpath -m "$PWD/target/case-temp")"
+  mkdir "$work"
+  export TEMP="$work" TMP="$work" TMPDIR="$work" CARGO_TARGET_DIR="$work/build"
 fi
+export CM_HOST_FIXTURES_DIR=$work/fixtures
+export CM_TEST_MODS_TARGET_DIR=$CARGO_TARGET_DIR/$CM_TARGET
 "$python" -X utf8 -I -B - "$work" "$out" "$CM_TARGET" <<'PY'
 from pathlib import Path
 import shutil
