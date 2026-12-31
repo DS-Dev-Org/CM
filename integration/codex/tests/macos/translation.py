@@ -56,7 +56,7 @@ def packages(repo, work, target):
     return built
 
 
-def author_translation(repo, binary, target, fixtures, *, prepared=None):
+def author_translation(repo, binary, target, fixtures, *, prepared=None, observe=None):
     with tempfile.TemporaryDirectory(prefix="cm-author-") as tmp:
         first, second = prepared if prepared is not None else packages(repo, Path(tmp).resolve(), target)
         with session(binary, fixtures, []) as (root, home, env, requests, run, _):
@@ -75,6 +75,8 @@ def author_translation(repo, binary, target, fixtures, *, prepared=None):
             def scenario(master, pump, display, buf):
                 submit(master, pump, "你好世界")
                 pump(25, "中文回复")
+                if observe:
+                    observe()
                 assert "Hello world" in messages(requests[0]["input"], "user")
                 pump(0.8)
                 # install 拒绝覆盖同 ID 的不同内容。在两轮之间用公开命令更换本地包，
@@ -87,6 +89,8 @@ def author_translation(repo, binary, target, fixtures, *, prepared=None):
                 buf.clear()
                 submit(master, pump, "早上好")
                 pump(25, "新版回复")
+                if observe:
+                    observe()
                 assert len(requests) == 2
                 assert "Morning version two" in messages(requests[1]["input"], "user")
                 assert "English answer" in messages(requests[1]["input"], "assistant")

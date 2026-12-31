@@ -74,6 +74,20 @@ def upstream(incoming, root, target):
     return dict(upstream=pin, package=record(path), rg=rg, version=version)
 
 
+def ripgrep_licenses(incoming, root, version):
+    path = checked(incoming / "ripgrep.tar.gz")
+    require(version.startswith("ripgrep 16.0.0 ") and elf.digest(path) ==
+            "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0", "wrong ripgrep release")
+    dest = root / "licenses/ripgrep"
+    dest.mkdir(parents=True)
+    with tarfile.open(path) as tar:
+        for name in ("LICENSE-MIT", "UNLICENSE"):
+            data = tar.extractfile(f"ripgrep-16.0.0-x86_64-unknown-linux-musl/{name}").read()
+            require(len(data) > 500, "missing ripgrep license")
+            (dest / name).write_bytes(data)
+    return record(path)
+
+
 def inventory(root):
     rows = []
     for path in sorted(root.rglob("*")):
@@ -121,6 +135,7 @@ def assemble(incoming, base, out, binding):
     root = base / "install"
     root.mkdir()
     vendor = upstream(incoming, root, target)
+    vendor["ripgrep_distribution"] = ripgrep_licenses(incoming, root, vendor["rg"])
     for item in evidence["files"]:
         name = item["path"]
         if name.startswith("licenses/"):

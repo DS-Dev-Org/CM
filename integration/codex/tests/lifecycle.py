@@ -118,7 +118,7 @@ def hot_reload(binary, fixtures):
         print("CM tool.wrap panic isolated once, original tool ran, CM-LIVE-ONE -> CM-LIVE-TWO", flush=True)
 
 
-def restart(binary, fixtures):
+def restart(binary, fixtures, *, shared=False):
     with project() as root:
         _, cm, env, run = configure(binary, fixtures, root, "http://127.0.0.1:1/v1")
         activate_packages(cm, ["faulty"])
@@ -127,7 +127,12 @@ def restart(binary, fixtures):
         proc = subprocess.run([binary, "faultprobe"], cwd=root, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=45)
         expected = 0xc0000005 if os.name == "nt" else -signal.SIGSEGV
-        assert proc.returncode == expected, (proc.returncode, proc.stderr[-1200:])
+        if shared:
+            # 故障发生在工作进程，CLI 必须报告失败并正常退出。
+            assert proc.returncode > 0 and b"shared worker lost" in proc.stderr, (
+                proc.returncode, proc.stderr[-1200:])
+        else:
+            assert proc.returncode == expected, (proc.returncode, proc.stderr[-1200:])
         recovered = run("--help")
         assert "faultprobe" not in recovered.stdout and "cm mod enable faulty" in recovered.stderr, recovered.stderr
         assert "faultprobe" not in run("--help").stdout

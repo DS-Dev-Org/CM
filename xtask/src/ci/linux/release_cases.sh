@@ -26,11 +26,14 @@ docker run --rm --volume "$PWD:/src:ro" --volume "$out:/out" --workdir /src \
     export CM_TEST_MODS_TARGET_DIR=$CARGO_TARGET_DIR/$CM_TARGET CM_HOST_FIXTURES_DIR=/tmp/fixtures
     cargo build --locked --target "$CM_TARGET" --manifest-path tests/mods/example-tool/Cargo.toml --lib
     cargo run --quiet --locked --target "$CM_TARGET" -p cm-runtime --features shared-host --example print_capabilities > /out/capabilities.json
-    cargo test --locked --target "$CM_TARGET" -p cm-runtime --test ext_tools --test ext_model_io -- \
-      three_mod_host_fixture translation_preserves_history_and_attributes_both_layers --nocapture
+    cargo test --locked --target "$CM_TARGET" -p cm-runtime --test ext_tools --test ext_model_io \
+      --test ext_model_request -- three_mod_host_fixture translation_preserves_history_and_attributes_both_layers \
+      project_request_and_terminal_budget_fixture --nocapture
     cd /tmp/fixtures
     test -f cm-runtime.toml
-    test -n "$(find model-io -name "translator-*.cmod")"
+    for mod in translator writer budget project supplement; do
+      test -n "$(find model-io -name "$mod-*.cmod")"
+    done
     test -n "$(find . -name "faulty-*.cmod")"
     tar -czf /out/fixtures.tar.gz .
   '
