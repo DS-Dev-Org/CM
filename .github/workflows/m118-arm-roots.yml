@@ -19,6 +19,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: 检查双架构验收入口
+        run: |
+          python3 -I -B -m py_compile xtask/src/ci/linux/accept.py xtask/src/ci/linux/release.py
+          for name in arm_root arm_probe arm_accept in_distro; do bash -n "xtask/src/ci/linux/$name.sh"; done
       - name: 用原生根目录安装发行版的 bubblewrap
         run: |
           mkdir -p target/arm

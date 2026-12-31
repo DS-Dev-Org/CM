@@ -1,4 +1,4 @@
-"""同一份 Linux x64 发行候选。只在离线 KVM 内运行，终端和模型由根目录外的测试端控制。"""
+"""Linux 实包验证。x64 使用离线 KVM，ARM64 使用原生系统服务与发行版沙箱。"""
 import json
 import os
 from pathlib import Path
@@ -9,8 +9,8 @@ import tempfile
 import time
 import traceback
 
-work = Path("/work")
 here = Path(__file__).resolve().parent
+work = here.parents[3]
 sys.path[:0] = [str(here), str(work / "integration/codex/tests")]
 from release import elf, inventory, save, verify_unpack
 from extensions import setup
@@ -30,7 +30,7 @@ binary = here / "in_distro.sh"
 
 def observe(root):
     # 核对设备和 inode，连 Alpine 上同名的系统加载器也不能抵扣。
-    names = ["ld-musl-x86_64.so.1", "cm-mod-host", "libgcc_s.so.1"]
+    names = [f"ld-musl-{elf.arch}.so.1", "cm-mod-host", "libgcc_s.so.1"]
     identities = {}
     for name in names:
         st = (root / "bin" / name).stat()
@@ -60,10 +60,9 @@ def sandbox(root, cm, run, active):
     mode = "read-only" if active else "workspace-write"
     # 包目录在工作区内可写，拒绝必须由命令沙箱实施。
     paths = [".codex/cm/denied", ".codex/cm/mods/denied.cmod", "host/bin/denied", "host/bin/nested/denied"]
-    script = """
-        test -x host/bin/cm
-        test ! -e /usr/bin/bwrap
-        test ! -e /bin/bwrap
+    helper = ("test -x /usr/bin/bwrap" if elf.arch == "aarch64"
+              else "test ! -e /usr/bin/bwrap\ntest ! -e /bin/bwrap")
+    script = "test -x host/bin/cm\n" + helper + "\n" + """
         if (printf no >> .codex/cm/cm-runtime.toml) 2>/dev/null; then exit 41; fi
         printf ok > control
         for name in "$@"; do
@@ -83,7 +82,8 @@ def sandbox(root, cm, run, active):
         assert "reviewer set approval to untrusted" in result.stderr, result.stderr
         assert "reviewer::git-status" in result.stderr, result.stderr
     run("--help")
-    return dict(workspace="written", denied=paths, policy_mods=active)
+    return dict(workspace="written", denied=paths, policy_mods=active,
+                helper="system" if elf.arch == "aarch64" else "bundled")
 
 
 def runs(fn, check):
@@ -97,17 +97,29 @@ def runs(fn, check):
 
 
 def distribution(os_name, root, receipt, packages, run_case):
-    image = Path("/images") / os_name
+    native = elf.arch == "aarch64"
+    image = work / "images" / os_name / "root" if native else Path("/images") / os_name
     system = (image / "etc/os-release")
     if system.is_symlink():
         link = system.readlink()
         system = image / link.relative_to("/") if link.is_absolute() else system.parent / link
     assert system.resolve().is_relative_to(image)
     release = dict(line.split("=", 1) for line in system.read_text().splitlines() if "=" in line)
-    assert release["ID"].strip('"') == os_name
-    os.environ.update(CM_TEST_IMAGE=str(image), CM_TEST_INSTALL=str(root))
+    expected = "archarm" if native and os_name == "arch" else os_name
+    assert release["ID"].strip('"') == expected
+    if os_name == "ubuntu":
+        assert release["VERSION_ID"].strip('"') == "26.04"
+    os.environ.update(CM_TEST_IMAGE=str(image), CM_TEST_INSTALL=str(root), CM_TEST_MODS=str(mods))
     row = dict(os=os_name, release=release.get("VERSION_ID"), runtime=receipt["runtime"]["sha256"],
                mods={path.name: elf.digest(mods / path.name) for path in packages}, workers=[])
+    if native:
+        row["distribution"] = expected
+        row["system_bwrap"] = elf.digest(image / "usr/bin/bwrap")
+        row["bundled_bwrap"] = elf.digest(root / "codex-resources/bwrap")
+        assert row["system_bwrap"] == (image.parent / "system.sha256").read_text().strip()
+        assert row["bundled_bwrap"] == (image.parent / "bundled.sha256").read_text().strip()
+        assert (image.parent / "system.status").read_text().strip() == "0"
+        row["bundled_exit"] = int((image.parent / "bundled.status").read_text())
     with tempfile.TemporaryDirectory(prefix="cm-dist-") as tmp:
         cwd = Path(tmp)
         _, cm, _, run = setup(binary, fixtures, cwd, "http://127.0.0.1:1/v1")
@@ -137,19 +149,25 @@ def distribution(os_name, root, receipt, packages, run_case):
 
 
 def verify():
-    assert __debug__ and os.getuid() == 1801 and elf.arch == "x86_64"
+    assert __debug__ and os.getuid() != 0
+    platform = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}[elf.arch]
+    if elf.arch == "x86_64":
+        assert os.getuid() == 1801 and work == Path("/work")
+    else:
+        assert os.environ["RUNNER_ARCH"] == "ARM64"
     binding = json.loads((inputs / "accept.json").read_bytes())
     for name, digest in binding["files"].items():
         assert elf.digest(inputs / name) == digest, name
     report = json.loads((inputs / "release.json").read_bytes())
-    assert report["binding"] == binding["origin"] and report["plan"]["target"] == "x86_64-unknown-linux-musl"
-    runtime = inputs / "cm-linux-x64.tar.gz"
+    assert report["binding"] == binding["origin"] and report["plan"]["target"] == elf.arch + "-unknown-linux-musl"
+    assert report["plan"]["platform"] == platform
+    runtime = inputs / f"cm-{platform}.tar.gz"
     with tarfile.open(inputs / "fixtures.tar.gz") as tar:
         tar.extractall(fixtures, filter="data")
     mods.mkdir()
     packages = []
-    for old, name in (("translate.cmod", "translate-0.1.0-linux-x64.cmod"),
-                      ("translate-0.1.1-linux-x64.cmod", "translate-0.1.1-linux-x64.cmod")):
+    update = f"translate-0.1.1-{platform}.cmod"
+    for old, name in (("translate.cmod", f"translate-0.1.0-{platform}.cmod"), (update, update)):
         (inputs / old).rename(mods / name)
         (mods / name).chmod(0o600)
         packages.append(Path("/tmp/mods") / name)

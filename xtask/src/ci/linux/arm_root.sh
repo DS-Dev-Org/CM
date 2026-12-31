@@ -43,6 +43,7 @@ case "$os" in
     done
     gpgv --keyring "$dir/signing.gpg" "$dir/offline/$pkg.sig" "$dir/offline/$pkg"
     sha256sum "$dir/offline/$pkg" | cut -d' ' -f1 > "$dir/bubblewrap.sha256"
+    grep -Fx 'd00ed77381839a07ba254c096242466c46aebe93e4f411842baf72fb24da5329' "$dir/bubblewrap.sha256"
     image=$(docker import --platform linux/arm64 "$dir/arch.tar.gz")
     install='pacman-key --init && pacman-key --populate archlinuxarm && pacman -U --noconfirm /tmp/*.pkg.tar.xz && pacman -Q bubblewrap'
     ;;

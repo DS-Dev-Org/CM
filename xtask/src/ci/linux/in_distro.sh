@@ -8,6 +8,18 @@ for key in TERM COLORTERM NO_COLOR CODEX_TUI_DISABLE_KEYBOARD_ENHANCEMENT CODEX_
   if [[ -v $key ]]; then env+=(--setenv "$key" "${!key}"); fi
 done
 mkdir -p host
+if [[ $(uname -m) == aarch64 ]]; then
+  test "$(id -u)" != 0
+  # 不套第二层 bwrap。测试进程在独立根内以当前普通用户运行，沿用系统策略。
+  exec sudo -n systemd-run --quiet --wait --pipe --collect --expand-environment=no \
+    --uid="$(id -u)" --gid="$(id -g)" -p NoNewPrivileges=yes -p CapabilityBoundingSet= \
+    -p RootDirectory="$CM_TEST_IMAGE" -p MountAPIVFS=yes -p PrivateDevices=yes -p PrivatePIDs=yes \
+    -p ProtectSystem=strict -p ReadWritePaths=/tmp -p BindPaths="$PWD:$PWD" \
+    -p BindPaths="$CM_TEST_INSTALL:$PWD/host" -p BindReadOnlyPaths="$CM_TEST_MODS:/tmp/mods" \
+    -p WorkingDirectory="$PWD" --setenv=PATH=/usr/bin:/bin --setenv=HOME="$PWD" \
+    --setenv=CODEX_HOME="$CODEX_HOME" --setenv=LANG=C.UTF-8 --setenv=SHELL=/bin/sh \
+    "${env[@]}" "$PWD/host/bin/cm" "$@"
+fi
 exec /usr/bin/bwrap --ro-bind "$CM_TEST_IMAGE" / --unshare-pid --proc /proc --dev /dev --tmpfs /tmp \
   --bind "$PWD" "$PWD" --bind "$CM_TEST_INSTALL" "$PWD/host" --ro-bind /work/mods /tmp/mods \
   --chdir "$PWD" --die-with-parent --clearenv --setenv PATH /usr/bin:/bin \
