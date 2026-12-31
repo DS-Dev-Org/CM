@@ -36,7 +36,7 @@ markers = {
         ("    let inventory = if managed.is_none() {", "inventory"),
         ('    let config_path = home.join("cm-runtime.toml");', "config"),
         ("    let disk = selection.runtime();", "selection"),
-        ("    let identity = match host {", "identity"),
+        ("        selection.resolve(&legacy, &manifests, managed.is_some())?;", "identity"),
         ("    let mut baseline_lock = None;", "baseline"),
         ("    let mut plan = make_plan(&enabled, &selection)?;", "resolved"),
         ("    let mut settings = crate::settings::Inputs::default();", "settings"),
