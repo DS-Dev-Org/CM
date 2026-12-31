@@ -53,8 +53,11 @@ def upstream(incoming, root, target):
     pin = tomllib.loads(Path("upstream.toml").read_text())
     version = pin["tag"].removeprefix("rust-v")
     path = checked(incoming / "codex.tar.gz")
-    require(elf.digest(path) == "b9ee41b79c26c8317001828fc6dd4ea30b38c8b191ec53ae8d56bf3148672281",
-            "wrong upstream package")
+    digests = {
+        "x86_64-unknown-linux-musl": "b9ee41b79c26c8317001828fc6dd4ea30b38c8b191ec53ae8d56bf3148672281",
+        "aarch64-unknown-linux-musl": "6eae104bf6fe9db0ab2549bd24153433e3cd85072a8f9a608de4071d49992c98",
+    }
+    require(elf.digest(path) == digests[target], "wrong upstream package")
     with tarfile.open(path) as tar:
         layout = json.load(tar.extractfile("codex-package.json"))
         require(layout["target"] == target and layout["version"] == version
@@ -76,13 +79,17 @@ def upstream(incoming, root, target):
 
 def ripgrep_licenses(incoming, root, version):
     path = checked(incoming / "ripgrep.tar.gz")
-    require(version.startswith("ripgrep 16.0.0 ") and elf.digest(path) ==
-            "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0", "wrong ripgrep release")
+    digests = {
+        "x86_64": "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
+        "aarch64": "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
+    }
+    require(version.startswith("ripgrep 16.0.0 ") and elf.digest(path) == digests[elf.arch],
+            "wrong ripgrep release")
     dest = root / "licenses/ripgrep"
     dest.mkdir(parents=True)
     with tarfile.open(path) as tar:
         for name in ("LICENSE-MIT", "UNLICENSE"):
-            data = tar.extractfile(f"ripgrep-16.0.0-x86_64-unknown-linux-musl/{name}").read()
+            data = tar.extractfile(f"ripgrep-16.0.0-{elf.arch}-unknown-linux-musl/{name}").read()
             require(len(data) > 500, "missing ripgrep license")
             (dest / name).write_bytes(data)
     return record(path)

@@ -21,7 +21,8 @@ def packages(repo, work, target):
         env.pop(key, None)
     assert Path(shutil.which("cargo-cm", path=env["PATH"])).resolve() == author
     suffix = {"x86_64-apple-darwin": "macos-x64", "aarch64-apple-darwin": "macos-arm64",
-              "x86_64-unknown-linux-musl": "linux-x64"}[target]
+              "x86_64-pc-windows-msvc": "windows-x64", "aarch64-pc-windows-msvc": "windows-arm64",
+              "x86_64-unknown-linux-musl": "linux-x64", "aarch64-unknown-linux-musl": "linux-arm64"}[target]
 
     def cargo(cwd, *args):
         print("cargo cm", *args, flush=True)
