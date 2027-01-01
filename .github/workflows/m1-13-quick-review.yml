@@ -1,7 +1,7 @@
 name: M1-13 核验 Windows 快检整文件与短步骤采样
 on:
   push:
-    branches: [validation/m1-13-repro-audit]
+    branches: [validation/m1-13-repro-audit-five]
 cache-mode: none
 permissions:
   contents: read

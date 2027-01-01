@@ -22,13 +22,13 @@ from timeline import job_times, timestamp
 BASE = "271b476b9fd194f3cf88adf6024bb7ce9abd0c80"
 SHA = "127f5c0453fbd35ef831f8b43e40e0a41d40b3af"
 ROOT = f"repos/{CM}/actions"
-RUN = 53112379264
-PAIRS = 1
+RUN = 53112950250
+PAIRS = 5
 PATH = f"{ROOT}/runs/{RUN}"
 run = api(PATH)
 require(run["repository"]["full_name"] == CM and run["id"] == RUN and run["run_attempt"] == 1
         and run["event"] == "push" and run["head_sha"] == SHA and run["status"] == "completed"
-        and run["head_branch"] == "validation/m1-13-quick-repro" and run["path"] == ".github/workflows/m1-13-quick-repro.yml", "运行来源")
+        and run["head_branch"] == "validation/m1-13-quick-repro-five" and run["path"] == ".github/workflows/m1-13-quick-repro.yml", "运行来源")
 jobs = api(f"{PATH}/attempts/1/jobs?per_page=100")["jobs"]
 items = api(f"{PATH}/artifacts?per_page=100")["artifacts"]
 require(len({j["id"] for j in jobs}) == len(jobs) == 2*PAIRS, "作业范围")
