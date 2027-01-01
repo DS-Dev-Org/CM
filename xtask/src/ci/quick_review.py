@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 import sys
 import zipfile
@@ -34,6 +35,7 @@ items = api(f"{PATH}/artifacts?per_page=100")["artifacts"]
 require(len({j["id"] for j in jobs}) == len(jobs) == 2*PAIRS, "作业范围")
 require(len(items) == 6*PAIRS, "工件范围")
 seen = set()
+stages = {}
 
 
 def receipt(job, platform, key):
@@ -101,7 +103,39 @@ def receipt(job, platform, key):
     return row, reports
 
 
-def logs(job):
+def split_stages(lines, reports):
+    """将 Cargo 自报总时长与本次枚举关联。文档测试也有 test 标记，必须另行消费。"""
+    groups = {r["scope"]: r for r in reports}
+    sequence = ["abi", "sdk", "doc-sdk", "runtime", "doc-runtime", "examples"]
+    rows, pending = {}, None
+    for line in lines:
+        message = line.partition(" ")[2].strip()
+        if m := re.fullmatch(r"Finished `test` profile .* target\(s\) in (\d+\.\d+)s", message):
+            require(pending is None, "重复的 Cargo 完成标记")
+            pending = float(m[1])
+            continue
+        run = re.match(r"Starting (\d+) tests? across (\d+) binar(?:y|ies)\b", message)
+        doc = re.fullmatch(r"文档测试 (\w+) · exit (?:status|code): 0", message)
+        if not run and not doc:
+            continue
+        require(sequence and pending is not None, "缺少对应的 Cargo 计时")
+        key = sequence.pop(0)
+        seconds, pending = pending, None
+        if doc:
+            require(key == "doc-" + doc[1], "文档与枚举混淆")
+            rows[doc[1]]["doc_cargo_s"] = seconds
+            continue
+        require(key in groups, "非预期的测试组")
+        r = groups[key]
+        require((int(run[1]), int(run[2])) == (r["counts"]["passed"], len(r["targets"])), "测试或程序数不符")
+        require(0 < seconds <= r["list_seconds"], "编译时长超出枚举区间")
+        rows[key] = dict(build_including_link_s=seconds,
+                         other_list_s=round(r["list_seconds"]-seconds, 6), run_s=round(r["wall_seconds"], 6))
+    require(not sequence and pending is None and rows.keys() == groups.keys(), "未完成分组核对")
+    return rows
+
+
+def logs(job, reports):
     url = f"{ROOT}/jobs/{job['id']}/logs"
     try:
         data = api(url, binary=True)
@@ -130,6 +164,7 @@ def logs(job):
             elapsed[key] = round(end-start, 6)
             start = end
     require(set(elapsed) == set(proof["packages"]) | {"sdk", "runtime"}, "文档、打包缺测")
+    stages[job["id"]] = dict(log_sha256=hashlib.sha256(data).hexdigest(), groups=split_stages(lines, reports))
     return cache, tools, proof, elapsed
 
 
@@ -147,7 +182,7 @@ def collect(number, arm):
         s["issues"].append("failed-job")
         return s
     row, reports = receipt(job, platform, f"{number}-{arm}")
-    cache, tools, proof, elapsed = logs(job)
+    cache, tools, proof, elapsed = logs(job, reports)
     env = reports[0]["inputs"]["environment"]
     require(tools[2] == f"{env['ImageOS']}/{env['ImageVersion']}" and
             all(report["inputs"]["environment"] == env for report in reports), "镜像记录")
@@ -222,4 +257,26 @@ with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             status = ", ".join(pair["excluded"]) or f"{pair['reduction']:.3f}%"
             print(f"| {left['pair']} | {left.get('rust')} | {right.get('rust')} | {status} |", file=f)
         print(file=f)
-Path("quick-pairs.json").write_text(json.dumps(results, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+# 原件中含全部身份、区间、计数和排除规则。补充分段不得改变原判。
+meta = api(f"{ROOT}/artifacts/18391632482")
+require(meta["workflow_run"]["id"] == 53114194182 and meta["workflow_run"]["head_sha"] ==
+        "c75b9802f58d5caf58704f32182cf79f842fa96b" and not meta["expired"] and
+        meta["digest"] == "sha256:fc3b9c65d1894e7f719f383101bfe0472458a5585be521f775972b308b28acde", "旧汇总来源")
+original = decode(api(f"{ROOT}/artifacts/{meta['id']}/zip", binary=True), meta, "quick-pairs.json")
+require(results == original and len(stages) == 10, "原判或来源改变")
+report = dict(source=SHA, run=RUN, attempt=1, previous=meta["digest"], jobs=stages, pairs=[], medians={})
+for p in results[0]["pairs"]:
+    left, right = [int(p[k]["origin"].split("/")[-1]) for k in ("baseline", "candidate")]
+    report["pairs"].append([left, right])
+with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+    print("各组时长中位数（秒）。Cargo 列包含编译和链接，余项包括元数据、枚举与交接。", file=f)
+    print("\n| 范围 | 侧别 | Cargo | 枚举余项 | 执行 |\n|---|---|---:|---:|---:|", file=f)
+    for group in ("abi", "sdk", "runtime", "examples"):
+        report["medians"][group] = []
+        for side, ids in zip(("基线", "候选"), zip(*report["pairs"])):
+            rows = [stages[i]["groups"][group] for i in ids]
+            times = {k: median(r[k] for r in rows) for k in rows[0]}
+            report["medians"][group].append(times)
+            print(f"| {group} | {side} | {times['build_including_link_s']:.3f} | "
+                  f"{times['other_list_s']:.3f} | {times['run_s']:.3f} |", file=f)
+Path("quick-stages.json").write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
