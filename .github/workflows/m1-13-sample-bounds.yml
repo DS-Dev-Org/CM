@@ -1,7 +1,7 @@
 name: M1-13 Linux 短步骤资源边界
 on:
   push:
-    branches: [validation/m1-13-sample-bounds]
+    branches: [validation/m1-13-clock-regression]
 cache-mode: read
 permissions:
   contents: read
