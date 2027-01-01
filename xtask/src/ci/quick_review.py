@@ -22,13 +22,13 @@ from timeline import job_times, timestamp
 BASE = "271b476b9fd194f3cf88adf6024bb7ce9abd0c80"
 SHA = "19aa3eda89db2f4de6a59e20a51bc6ab533bce87"
 ROOT = f"repos/{CM}/actions"
-RUN = 53121637772
-PAIRS = 1
+RUN = 53122097062
+PAIRS = 5
 PATH = f"{ROOT}/runs/{RUN}"
 run = api(PATH)
 require(run["repository"]["full_name"] == CM and run["id"] == RUN and run["run_attempt"] == 1
         and run["event"] == "push" and run["head_sha"] == SHA and run["status"] == "completed"
-        and run["head_branch"] == "validation/m1-13-quick-warm-one-18393778103-fc3398a8b9aa3d37a9d2708f4314f34fb1bcd26ef4161af3f3d2ae25c81baa30" and run["path"] == ".github/workflows/m1-13-quick-warm.yml", "运行来源")
+        and run["head_branch"] == "validation/m1-13-quick-warm-five-18393778103-fc3398a8b9aa3d37a9d2708f4314f34fb1bcd26ef4161af3f3d2ae25c81baa30" and run["path"] == ".github/workflows/m1-13-quick-warm.yml", "运行来源")
 jobs = api(f"{PATH}/attempts/1/jobs?per_page=100")["jobs"]
 items = api(f"{PATH}/artifacts?per_page=100")["artifacts"]
 require(len({j["id"] for j in jobs}) == len(jobs) == 2*PAIRS, "作业范围")

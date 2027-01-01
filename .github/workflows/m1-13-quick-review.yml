@@ -1,7 +1,7 @@
 name: M1-13 核验热快检程序复用和实跑成本
 on:
   push:
-    branches: [validation/m1-13-quick-warm-audit-one]
+    branches: [validation/m1-13-quick-warm-audit-five]
 cache-mode: none
 permissions:
   contents: read
