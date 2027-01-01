@@ -49,7 +49,8 @@ fn wait_for_sample(mut child: Child) -> Option<Child> {
 
 impl Measure {
     pub(super) fn begin(root: &Path) -> Self {
-        Self::start(root, cfg!(any(windows, target_os = "linux")))
+        let bounds = cfg!(any(windows, target_os = "linux", target_os = "macos"));
+        Self::start(root, bounds)
     }
 
     fn start(root: &Path, bounds: bool) -> Self {

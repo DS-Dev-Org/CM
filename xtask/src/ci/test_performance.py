@@ -25,6 +25,45 @@ def pair(i, seconds, **values):
 
 
 class Performance(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "macOS 构建库采集")
+    def test_darwin_bounds_account_for_reaped_child_and_empty_report(self):
+        import platform
+        import resource
+        arch = os.environ.get("CM_SAMPLE_ARCH", platform.machine())
+        self.assertIn(arch, ("arm64", "x86_64"))
+        self.assertIsNone(resources.family_clock(os.getpid()))
+        for busy in (True, False):
+            command = [sys.executable, "-I", "-B", resources.__file__, str(os.getpid()), "bounds"]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as meter:
+                self.assertEqual(meter.stdout.read(1), b"+")
+                if busy:
+                    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                    observed = subprocess.check_output([
+                        "/usr/bin/arch", "-" + arch, "/bin/bash", "-c",
+                        "uname -m; sysctl -in sysctl.proc_translated; for ((i=0;i<30000;i++)); do :; done"
+                    ], text=True).split()
+                    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                    self.assertEqual(observed[0], arch)
+                    if arch == "x86_64" and platform.machine() == "arm64":
+                        self.assertEqual(observed[1:], ["1"])
+                meter.stdin.close()
+                row = json.load(meter.stdout)
+                self.assertEqual(meter.wait(), 0)
+            start, end = row["family_clock_ns"]
+            self.assertEqual(row["gaps"], [])
+            self.assertGreaterEqual(end, start)
+            self.assertGreaterEqual(row["samples"], 2)
+            self.assertGreater(row["peak"]["tree_rss_bytes"], 0)
+            self.assertEqual(row["family_cpu_seconds"], (end - start) / 1_000_000_000)
+            self.assertEqual(row["cpu_seconds"], max(row["sampled_cpu_seconds"], row["family_cpu_seconds"]))
+            if busy:
+                cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+                self.assertGreater(cpu, 0)
+                self.assertGreaterEqual(row["family_cpu_seconds"], cpu * 0.8)
+                self.assertAlmostEqual(row["family_cpu_seconds"], cpu, delta=0.05 + cpu * 0.2)
+            print("CM CLOCK", platform.machine(), observed if busy else [], busy, row["samples"],
+                  row["family_clock_ns"], row["family_cpu_seconds"], cpu if busy else None, flush=True)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows 构建库采集")
     def test_worker_clock_within_one_monotonic_tick(self):
         import windows_resources

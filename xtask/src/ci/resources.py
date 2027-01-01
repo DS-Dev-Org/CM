@@ -177,13 +177,36 @@ def watch_links(root, period):
     return link_intervals(sample(), period)
 
 
+def darwin_cpu_ns(root):
+    """sys/resource.h 的 rusage_info_v1。只读取父进程及已回收子进程的 CPU 时间。"""
+    import ctypes as c
+    if root != os.getppid():
+        raise ValueError("unexpected sampler parent")
+
+    class Usage(c.Structure):
+        _fields_ = [("uuid", c.c_byte * 16), ("user", c.c_uint64), ("system", c.c_uint64),
+                    ("counters", c.c_uint64 * 8), ("child_user", c.c_uint64),
+                    ("child_system", c.c_uint64), ("child_counters", c.c_uint64 * 4)]
+
+    lib = c.CDLL("/usr/lib/libSystem.B.dylib")
+    usage, scale = Usage(), (c.c_uint32 * 2)()
+    if (lib.proc_pid_rusage(root, 1, c.byref(usage)) != 0
+            or lib.mach_timebase_info(c.byref(scale)) != 0 or not all(scale)):
+        raise OSError("Darwin process accounting unavailable")
+    ticks = usage.user + usage.system + usage.child_user + usage.child_system
+    return ticks * scale[0] // scale[1]
+
+
 def family_clock(root):
-    """proc_pid_stat(5) 第 14–17 项。采集器此时尚未被回收。"""
+    """采集器此时尚未被回收，不计入父进程的子进程累计值。"""
     try:
+        if sys.platform == "darwin":
+            return darwin_cpu_ns(root), time.monotonic()
+        # proc_pid_stat(5) 第 14–17 项。
         raw = Path(f"/proc/{root}/stat").read_bytes()
         fields = raw[raw.rindex(b")") + 2:].split()
         return sum(int(fields[i]) for i in range(11, 15)), time.monotonic()
-    except (OSError, IndexError, ValueError):
+    except (OSError, IndexError, ValueError, AttributeError):
         return None
 
 
@@ -226,12 +249,16 @@ def watch(root, bounds=False, clock=None):
                     row["gaps"].append("family-clock-unavailable")
                 elif row["cpu_seconds"] is not None:
                     # 进程树采样和父进程回收的子进程有重叠，只取观测下界较大的一项。
-                    cpu = (final_clock[0] - initial[0]) / os.sysconf("SC_CLK_TCK")
+                    if sys.platform == "darwin":
+                        row["family_clock_ns"] = [initial[0], final_clock[0]]
+                        cpu = (final_clock[0] - initial[0]) / 1_000_000_000
+                    else:
+                        cpu = (final_clock[0] - initial[0]) / os.sysconf("SC_CLK_TCK")
                     row["sampled_cpu_seconds"] = row["cpu_seconds"]
                     row["family_cpu_seconds"] = cpu
                     row["cpu_seconds"] = max(cpu, row["cpu_seconds"])
                     cores = cpu / (final_clock[1] - initial[1])
-                    row["peak"]["cpu_cores"] = max(cores, row["peak"]["cpu_cores"])
+                    row["peak"]["cpu_cores"] = max(cores, row["peak"].get("cpu_cores", cores))
             return row
 
 
