@@ -1,2 +1,2 @@
 [alias]
-xtask = "run --quiet --locked --package xtask --target-dir target-xtask --"
+xtask = "run --quiet --locked --package xtask --target-dir target-xtask --config profile.dev.package.sha2.opt-level=3 --"
