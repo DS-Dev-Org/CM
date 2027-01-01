@@ -177,7 +177,56 @@ def watch_links(root, period):
     return link_intervals(sample(), period)
 
 
-def watch(root):
+def windows_quick(root):
+    """只关联发起采样的 xtask，不设限额。采集器已启动，不计入新作业。"""
+    import ctypes
+    import struct
+
+    if sys.platform != "win32" or root != os.getppid():
+        raise ValueError("unexpected quick parent")
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateJobObjectW.restype = api.OpenProcess.restype = ctypes.c_void_p
+    job = ctypes.c_void_p(api.CreateJobObjectW(None, None))
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # AssignProcessToJobObject 要求 PROCESS_SET_QUOTA 和 PROCESS_TERMINATE。
+        parent = ctypes.c_void_p(api.OpenProcess(0x0101, False, root))
+        if not parent:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not api.AssignProcessToJobObject(job, parent):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            api.CloseHandle(parent)
+
+        def clock():
+            # JobObjectBasicAccountingInformation，包括已经退出的编译子进程。
+            buf = ctypes.create_string_buffer(48)
+            if not api.QueryInformationJobObject(job, 1, buf, len(buf), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            user, kernel, _, _, _, total, _, _ = struct.unpack("<4q4I", buf.raw)
+            return user + kernel, total, time.monotonic()
+
+        return watch(root, clock)
+    finally:
+        api.CloseHandle(job)
+
+
+def account(row, start, end):
+    ticks, children, elapsed = (b-a for a, b in zip(start, end))
+    row["sampled_cpu_seconds"] = row["cpu_seconds"]
+    row["job_clock"] = dict(start_ticks=start[0], end_ticks=end[0], children=children, seconds=elapsed)
+    if ticks <= 0 or children <= 0 or elapsed <= 0 or row["cpu_seconds"] is None:
+        row["gaps"].append("job-clock-incomplete")
+        return
+    # 同一批进程的两种观测有重叠，按作业累计值计一次。
+    row["cpu_seconds"] = ticks / 10_000_000
+    row["peak"]["cpu_cores"] = max(row["peak"]["cpu_cores"], row["cpu_seconds"] / elapsed)
+
+
+def watch(root, clock=None):
+    first = final = None
     done = stop_signal()
     data = Sampler()
     start = memory_events() if sys.platform == "linux" else {}
@@ -194,15 +243,29 @@ def watch(root):
         except (ValueError, OSError, subprocess.SubprocessError):
             current = {}
         data.observe(current, time.monotonic(), used)
-        # 夹具准备可能不足一秒，先在运行中取得第二个读数，不延长被测步骤。
+        if clock and first is None:
+            first = clock()
+            sys.stdout.write("+")
+            sys.stdout.flush()
+        if final is not None:
+            break
         period = 3 if sys.platform == "win32" else 1
         if done.wait(0.1 if data.count == 1 else period):
-            end = memory_events() if start else {}
-            events = {k:end[k]-v for k,v in start.items() if k in end and end[k]>=v}
-            return dict(data.result(), cgroup_events=events or None)
+            if not clock:
+                break
+            final = clock()
+    end = memory_events() if start else {}
+    events = {k:end[k]-v for k,v in start.items() if k in end and end[k]>=v}
+    row = dict(data.result(), cgroup_events=events or None)
+    if clock:
+        account(row, first, final)
+    return row
 
 
 if __name__ == "__main__":
     root = int(sys.argv[1])
-    result = watch_links(root, int(sys.argv[3])) if sys.argv[2:3] == ["link"] else watch(root)
+    if sys.argv[2:] == ["windows-quick"]:
+        result = windows_quick(root)
+    else:
+        result = watch_links(root, int(sys.argv[3])) if sys.argv[2:3] == ["link"] else watch(root)
     print(json.dumps(result, allow_nan=False))

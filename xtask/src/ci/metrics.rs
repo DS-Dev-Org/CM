@@ -26,8 +26,33 @@ pub(super) struct Measure {
     sampler: Option<Child>,
 }
 
+// 等待首个读数，保留启动耗时。采集器超时按缺测处理。
+fn wait_for_sample(mut child: Child) -> Option<Child> {
+    use std::{io::Read, sync::mpsc, thread, time::Duration};
+    let mut output = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut marker = [0];
+        if output.read_exact(&mut marker).is_ok() && marker == [b'+'] {
+            let _ = tx.send(output);
+        }
+    });
+    if let Ok(output) = rx.recv_timeout(Duration::from_secs(10)) {
+        child.stdout = Some(output);
+        Some(child)
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    }
+}
+
 impl Measure {
     pub(super) fn begin(root: &Path) -> Self {
+        Self::start(root, false)
+    }
+
+    fn start(root: &Path, bounds: bool) -> Self {
         let stamp = now();
         let start = Instant::now();
         let python = if cfg!(windows) { "python" } else { "python3" };
@@ -37,10 +62,18 @@ impl Measure {
             command(root, python)
                 .args(["-I", "-B", "xtask/src/ci/resources.py"])
                 .arg(std::process::id().to_string())
+                .args(bounds.then_some("windows-quick"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
                 .ok()
+                .and_then(|child| {
+                    if bounds {
+                        wait_for_sample(child)
+                    } else {
+                        Some(child)
+                    }
+                })
         };
         Self {
             start,
@@ -78,7 +111,8 @@ pub(super) fn quick(
     name: &str,
     task: impl FnOnce() -> Result,
 ) -> Result {
-    let measure = Measure::begin(root);
+    let bounds = cfg!(windows) && platform == "windows-x64" && name == "test-mods";
+    let measure = Measure::start(root, bounds);
     let status = task();
     let mut row = measure.finish(name);
     row["success"] = json!(status.is_ok());

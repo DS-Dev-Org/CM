@@ -144,6 +144,21 @@ class Performance(unittest.TestCase):
         self.assertIsNone(measurements.transfer(sample.replace(b"123 B",b"121 B"),1))
         self.assertIsNone(measurements.transfer(sample*2,1))
 
+    def test_short_windows_job(self):
+        start = (1_000_000, 1, 100.0)
+        for end, sampled in [((1_000_000, 2, 101.0), 0), ((6_000_000, 1, 101.0), 0),
+                             ((6_000_000, 2, 100.0), 0), ((6_000_000, 2, 101.0), None)]:
+            row = dict(gaps=[], cpu_seconds=sampled)
+            resources.account(row, start, end)
+            self.assertIn("job-clock-incomplete", row["gaps"])
+        row = dict(gaps=[], cpu_seconds=0.2, peak={"cpu_cores": 0.3})
+        resources.account(row, start, (6_000_000, 3, 101.0))
+        self.assertEqual(row["cpu_seconds"], 0.5)
+        self.assertEqual(row["sampled_cpu_seconds"], 0.2)
+        self.assertEqual(row["peak"]["cpu_cores"], 0.5)
+        self.assertEqual(row["job_clock"]["children"], 2)
+        self.assertFalse(row["gaps"])
+
     def test_private_resources(self):
         rows = [(1,0,"xtask",100,0),(2,1,"/temp/secret",120,2),(3,2,"rustc",80,3),
                 (4,1,"sampler",22,2),(5,4,"child",1000,60),(6,0,"unrelated",8000,500)]

@@ -33,6 +33,7 @@ def inspect_pe(data):
         sections[name] = (va, pos, size, sha(memoryview(data)[pos:pos+size]))
     assert ".text" in sections
     fields = {}
+    repro = False
     rest = bytearray(data)
 
     def field(name, offset, size=4):
@@ -61,14 +62,16 @@ def inspect_pe(data):
             if kind == 2:
                 assert n >= 24 and data[pos:pos+4] == b"RSDS"
                 field(f"guid-{j}", pos+4, 16)
-            elif kind == 16 and n == 36 and u32(pos) == 32:
-                field(f"repro-{j}", pos+4, 32)
-    return dict(sha256=sha(data), size=len(data), sections=sections, fields=fields, rest=sha(rest))
+            elif kind == 16:
+                repro = True
+                if n == 36 and u32(pos) == 32:
+                    field(f"repro-{j}", pos+4, 32)
+    return dict(sha256=sha(data), size=len(data), repro=repro, sections=sections, fields=fields, rest=sha(rest))
 
 
 def snapshot(arm):
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    assert source == "e2f69f079fb19d26ff52dd5e6dbcec2251c86a66"
+    assert source == os.environ["GITHUB_SHA"]
     root = Path("target/rust-tests/windows-x64")
     commands = json.loads((root / "commands.json").read_bytes())
     selection, coverage, files, packages = {}, {}, {}, {}
