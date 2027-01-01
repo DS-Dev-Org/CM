@@ -49,13 +49,16 @@ fn wait_for_sample(mut child: Child) -> Option<Child> {
 
 impl Measure {
     pub(super) fn begin(root: &Path) -> Self {
+        Self::start(root, cfg!(any(windows, target_os = "linux")))
+    }
+
+    fn start(root: &Path, bounds: bool) -> Self {
         let stamp = now();
         let start = Instant::now();
         let python = if cfg!(windows) { "python" } else { "python3" };
         let sampler = if env::var("CM_CI_METRICS").as_deref() == Ok("off") {
             None
         } else {
-            let bounds = cfg!(target_os = "linux");
             command(root, python)
                 .args(["-I", "-B", "xtask/src/ci/resources.py"])
                 .arg(std::process::id().to_string())
@@ -108,7 +111,7 @@ pub(super) fn quick(
     name: &str,
     task: impl FnOnce() -> Result,
 ) -> Result {
-    let measure = Measure::begin(root);
+    let measure = Measure::start(root, cfg!(target_os = "linux"));
     let status = task();
     let mut row = measure.finish(name);
     row["success"] = json!(status.is_ok());

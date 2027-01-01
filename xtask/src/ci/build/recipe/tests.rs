@@ -49,6 +49,11 @@ pub(in crate::ci::build) fn tests(
         _ => return Err("未知测试类型".into()),
     };
 
+    if platform.name.starts_with("windows-") {
+        let mut flags = std::env::var_os("_LINK_").unwrap_or_default();
+        flags.push(" /INCREMENTAL:NO /Brepro");
+        cmd.env("_LINK_", flags);
+    }
     tools::test_environment(root, platform, &mut cmd)?;
     Ok(cmd)
 }

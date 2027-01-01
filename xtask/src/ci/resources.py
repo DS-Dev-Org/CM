@@ -187,7 +187,7 @@ def family_clock(root):
         return None
 
 
-def watch(root, bounds=False):
+def watch(root, bounds=False, clock=None):
     done = stop_signal()
     data = Sampler()
     start = memory_events() if sys.platform == "linux" else {}
@@ -201,12 +201,12 @@ def watch(root, bounds=False):
             data.errors.add("disk-unavailable")
             used = None
         try:
-            current = tree(process_table(), root, os.getpid())
+            current = windows.readings(root, tree) if clock else tree(process_table(), root, os.getpid())
         except (ValueError, OSError, subprocess.SubprocessError):
             current = {}
         data.observe(current, time.monotonic(), used)
         if first:
-            initial = family_clock(root)
+            initial = clock() if clock else family_clock(root)
             sys.stdout.write("+")
             sys.stdout.flush()
             first = False
@@ -218,7 +218,9 @@ def watch(root, bounds=False):
             end = memory_events() if start else {}
             events = {k:end[k]-v for k,v in start.items() if k in end and end[k]>=v}
             row = dict(data.result(), cgroup_events=events or None)
-            if bounds:
+            if clock:
+                windows.account(row, initial, clock())
+            elif bounds:
                 final_clock = family_clock(root)
                 if not initial or not final_clock or final_clock[0] < initial[0] or final_clock[1] <= initial[1]:
                     row["gaps"].append("family-clock-unavailable")
@@ -235,6 +237,13 @@ def watch(root, bounds=False):
 
 if __name__ == "__main__":
     root = int(sys.argv[1])
-    result = (watch_links(root, int(sys.argv[3])) if sys.argv[2:3] == ["link"]
-              else watch(root, sys.argv[2:3] == ["bounds"]))
+    if sys.platform == "win32" and sys.argv[2:] == ["bounds"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import windows_resources as windows
+        with windows.job_clock(root) as clock:
+            result = watch(root, True, clock)
+    elif sys.argv[2:3] == ["link"]:
+        result = watch_links(root, int(sys.argv[3]))
+    else:
+        result = watch(root, sys.argv[2:] == ["bounds"])
     print(json.dumps(result, allow_nan=False))

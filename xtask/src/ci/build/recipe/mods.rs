@@ -17,6 +17,11 @@ pub(in crate::ci::build) fn test_mod(
     cmd.args(["build", "--lib", "--locked"])
         .env_remove("CARGO_BUILD_TARGET")
         .env("CARGO_TARGET_DIR", root.join(TEST_MODS));
+    if platform.name.starts_with("windows-") {
+        let mut flags = std::env::var_os("_LINK_").unwrap_or_default();
+        flags.push(" /INCREMENTAL:NO /Brepro");
+        cmd.env("_LINK_", flags);
+    }
     tools::test_environment(root, platform, &mut cmd)?;
     Ok(cmd)
 }

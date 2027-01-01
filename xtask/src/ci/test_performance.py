@@ -25,6 +25,31 @@ def pair(i, seconds, **values):
 
 
 class Performance(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows 构建库采集")
+    def test_worker_clock_handles_exited_children_and_an_empty_report(self):
+        import windows_resources
+        row = dict(cpu_seconds=0, peak=dict(cpu_cores=0), gaps=[])
+        windows_resources.account(row, (5, 1, 1), (4, 1, 2))
+        self.assertEqual(row["gaps"], ["job-clock-incomplete"])
+        # setup 与 compile 在同一 xtask 进程连续采集，report 允许没有子进程。
+        for busy in (True, False):
+            command = [sys.executable, "-I", "-B", str(Path(resources.__file__)), str(os.getpid()), "bounds"]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as meter:
+                self.assertEqual(meter.stdout.read(1), b"+")
+                if busy:
+                    subprocess.check_call([sys.executable, "-I", "-c", "sum(i*i for i in range(2000000))"])
+                meter.stdin.close()
+                result = json.loads(meter.stdout.read())
+                self.assertEqual(meter.wait(), 0)
+            self.assertEqual(result["gaps"], [])
+            self.assertGreaterEqual(result["samples"], 2)
+            self.assertGreater(result["peak"]["tree_rss_bytes"], 0)
+            clock = result["job_clock"]
+            self.assertEqual(result["cpu_seconds"], (clock["end_ticks"]-clock["start_ticks"])/10_000_000)
+            if busy:
+                self.assertGreater(clock["children"], 0)
+                self.assertGreater(result["cpu_seconds"], 0)
+
     def test_author_pair_uses_both_original_runs_and_blocks_stale_passes(self):
         # #40 的真实冷测和 auto 报告只摘取对照字段。选择清单相同，在文件中保留一份。
         sample = json.loads((Path(__file__).parent / "fixtures/author-pair.json").read_bytes())

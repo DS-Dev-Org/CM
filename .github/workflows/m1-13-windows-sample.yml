@@ -1,0 +1,39 @@
+name: M1-13 Windows 构建库采样边界
+on:
+  push:
+    branches: [validation/m1-13-win-worker-base]
+cache-mode: none
+permissions:
+  contents: read
+
+jobs:
+  sampling:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 核对有短命子进程和无子进程的连续采样
+        run: python -I -B xtask/src/ci/test_performance.py -v Performance.test_worker_clock_handles_exited_children_and_an_empty_report
+
+  review:
+    if: github.repository == 'DS-Dev-Org/CM'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: 核对源码范围及采样回归
+        run: |
+          git diff --exit-code HEAD~1 HEAD -- xtask/src/ci/build/recipe/host.rs xtask/src/ci/build/recipe.rs xtask/src/ci/build/meter.rs
+          rustfmt +stable --edition 2024 --check xtask/src/ci/metrics.rs xtask/src/ci/build/recipe/{mods,tests}.rs
+          python3 -I -B xtask/src/ci/test_performance.py
+          sh xtask/src/ci/jobs.sh -- cargo test --locked -p xtask ci::build::batches::tests
