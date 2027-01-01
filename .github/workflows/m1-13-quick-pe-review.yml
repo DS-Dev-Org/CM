@@ -1,0 +1,111 @@
+name: M1-13 Windows x64 快检产物字节核对
+on:
+  push:
+    branches: [validation/m1-13-quick-pe-review]
+    paths:
+      - .github/workflows/m1-13-quick-pe-review.yml
+      - xtask/src/ci/quick_pe_review.py
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  inspect:
+    if: github.repository == 'DS-Dev-Org/CM'
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, candidate]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: e2f69f079fb19d26ff52dd5e6dbcec2251c86a66
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cm-windows-x64-workspace
+          cache-on-failure: "false"
+          save-if: "false"
+      - name: 探测引导编译并行度
+        shell: bash
+        run: |
+          sh xtask/src/ci/jobs.sh
+          rustc -Vv
+          cargo -V
+          echo "image=$ImageOS/$ImageVersion"
+          if [ "${{ matrix.arm }}" = candidate ]; then
+            echo 'CARGO_ALIAS_XTASK=run --quiet --locked --package xtask --' >> "$GITHUB_ENV"
+          fi
+      - name: 在用例计时前准备原生测试 mod
+        run: cargo xtask ci test-mods windows-x64
+      - name: 按范围验收 Rust 测试、文档和示例包
+        run: cargo xtask ci rust-tests windows-x64
+      - name: 核对三份示例包与原生夹具
+        shell: bash
+        run: |
+          python -I -B - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+          def contents(path):
+              with zipfile.ZipFile(path) as archive:
+                  assert archive.testzip() is None
+                  return {name: hashlib.sha256(archive.read(name)).hexdigest() for name in archive.namelist()}
+          packages = {p.name: [sha(p), contents(p)] for p in Path("examples/mods").glob("*/*.cmod")}
+          mods = {p.name: sha(p) for p in Path("target/cm-test-mods/debug").iterdir() if p.suffix in (".dll", ".so")}
+          assert len(packages) == 3 and mods, (list(packages), list(mods))
+          profiles = sorted({json.loads(p.read_bytes())["profile"] for p in
+                             Path("target/debug/.fingerprint").glob("zlib-rs-*/lib-zlib_rs.json")})
+          for meter in Path("target/rust-tests").glob("*/resource-*.json"):
+              sample = json.loads(meter.read_bytes())
+              assert sample["logical_cpu"] == sample["cargo_build_jobs"] == sample["bootstrap_jobs"] > 0
+              print("CM QUICK SAMPLES", meter.stem, sample["resources"]["samples"], sample["resources"]["gaps"])
+          print("CM QUICK PROOF", json.dumps(dict(packages=packages, mods=mods, profiles=profiles), sort_keys=True))
+          PY
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: review
+          sparse-checkout: xtask/src/ci/quick_pe_review.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: 按 nextest 原始摘要核对程序与包内文件
+        run: python -I -B review/xtask/src/ci/quick_pe_review.py ${{ matrix.arm }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fields-${{ matrix.arm }}-${{ github.run_attempt }}
+          path: ${{ matrix.arm }}.json
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: rust-tests-windows-x64-${{ matrix.arm }}-${{ github.run_attempt }}
+          path: target/rust-tests/windows-x64
+          retention-days: 14
+          if-no-files-found: error
+
+  compare:
+    needs: inspect
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: fields-*-${{ github.run_attempt }}
+          path: proof
+          digest-mismatch: error
+          merge-multiple: true
+      - name: 定位两侧差异，原始摘要仍按整文件判定
+        run: python3 -I -B xtask/src/ci/quick_pe_review.py compare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-quick-diff-${{ github.run_attempt }}
+          path: compare.json
+          retention-days: 7
+          if-no-files-found: error
