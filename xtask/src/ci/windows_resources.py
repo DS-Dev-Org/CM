@@ -107,4 +107,6 @@ def account(row, start, end):
         return
     # 同一批进程的两种观测有重叠，按作业累计值计一次。
     row["cpu_seconds"] = ticks / 10_000_000
-    row["peak"]["cpu_cores"] = max(row["peak"]["cpu_cores"], row["cpu_seconds"] / elapsed)
+    # 短步骤的进程采样可能落在同一刻度，此时只有高精度作业区间可用。
+    cores = row["cpu_seconds"] / elapsed
+    row["peak"]["cpu_cores"] = max(cores, row["peak"].get("cpu_cores", cores))

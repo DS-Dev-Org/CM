@@ -26,6 +26,20 @@ def pair(i, seconds, **values):
 
 class Performance(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows 构建库采集")
+    def test_worker_clock_within_one_monotonic_tick(self):
+        import windows_resources
+        sampler = resources.Sampler()
+        for _ in range(2):
+            sampler.observe({1: ("xtask", 128, 0)}, 1, None)
+        self.assertNotIn("cpu_cores", sampler.peak)
+        for ticks, expected in ((0, 0), (20_000, 0.5)):
+            row = deepcopy(sampler.result())
+            windows_resources.account(row, (0, 1, 0, 1), (ticks, 1, 4_000_000, 1))
+            self.assertEqual(row["gaps"], [])
+            self.assertEqual(row["peak"]["cpu_cores"], expected)
+            self.assertEqual(row["job_clock"]["monotonic_seconds"], 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows 构建库采集")
     def test_worker_clock_handles_exited_children_and_an_empty_report(self):
         import windows_resources
         row = dict(cpu_seconds=0, peak=dict(cpu_cores=0), gaps=[])
