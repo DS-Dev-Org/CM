@@ -1,7 +1,7 @@
-name: M1-13 核验 Windows 快检整文件与短步骤采样
+name: M1-13 核验热快检程序复用和实跑成本
 on:
   push:
-    branches: [validation/m1-13-repro-audit-five]
+    branches: [validation/m1-13-quick-warm-audit-one]
 cache-mode: none
 permissions:
   contents: read
@@ -26,7 +26,7 @@ jobs:
           retention-days: 14
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: 127f5c0453fbd35ef831f8b43e40e0a41d40b3af
+          ref: 19aa3eda89db2f4de6a59e20a51bc6ab533bce87
           path: measured
           persist-credentials: false
       - name: 回归采样、配对和缺测处理

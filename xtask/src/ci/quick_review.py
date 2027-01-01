@@ -20,15 +20,15 @@ from review import require
 from timeline import job_times, timestamp
 
 BASE = "271b476b9fd194f3cf88adf6024bb7ce9abd0c80"
-SHA = "127f5c0453fbd35ef831f8b43e40e0a41d40b3af"
+SHA = "19aa3eda89db2f4de6a59e20a51bc6ab533bce87"
 ROOT = f"repos/{CM}/actions"
-RUN = 53112950250
-PAIRS = 5
+RUN = 53121637772
+PAIRS = 1
 PATH = f"{ROOT}/runs/{RUN}"
 run = api(PATH)
 require(run["repository"]["full_name"] == CM and run["id"] == RUN and run["run_attempt"] == 1
         and run["event"] == "push" and run["head_sha"] == SHA and run["status"] == "completed"
-        and run["head_branch"] == "validation/m1-13-quick-repro-five" and run["path"] == ".github/workflows/m1-13-quick-repro.yml", "运行来源")
+        and run["head_branch"] == "validation/m1-13-quick-warm-one-18393778103-fc3398a8b9aa3d37a9d2708f4314f34fb1bcd26ef4161af3f3d2ae25c81baa30" and run["path"] == ".github/workflows/m1-13-quick-warm.yml", "运行来源")
 jobs = api(f"{PATH}/attempts/1/jobs?per_page=100")["jobs"]
 items = api(f"{PATH}/artifacts?per_page=100")["artifacts"]
 require(len({j["id"] for j in jobs}) == len(jobs) == 2*PAIRS, "作业范围")
@@ -92,6 +92,11 @@ def receipt(job, platform, key):
     require(len(pre) == 1, "引导准备")
     service = service_times(job["steps"])
     service["prepare"].extend((timestamp(s["started_at"]), timestamp(s["completed_at"])) for s in pre)
+    work = {s["name"]: (timestamp(s["started_at"]), timestamp(s["completed_at"])) for s in job["steps"]
+            if s["name"] in ("恢复并核对同源程序","核对程序仍为恢复的文件") and s["conclusion"] == "success"}
+    require(len(work) == (2 if key.endswith("-candidate") else 0), "恢复与核验步骤")
+    service["prepare"].extend(work.values())
+    row["restore_check_s"] = {k:b-a for k,(a,b) in work.items()}
     row["full"] = rust_intervals(measurements, [], service)["rust"]
     row["artifact"] = {k: item[k] for k in ("id", "name", "digest", "size_in_bytes")}
     mods = measurements["test-mods"]["resources"]
@@ -130,6 +135,11 @@ def logs(job):
             elapsed[key] = round(end-start, 6)
             start = end
     require(set(elapsed) == set(proof["packages"]) | {"sdk", "runtime"}, "文档、打包缺测")
+    require(cache == "v0-rust-cm-windows-x64-workspace-Windows_NT-x64-6742b968-75301486" and tools == ["rustc 1.95.0 (59807616e 2026-04-14)","cargo 1.95.0 (f2d3ce0bd 2026-03-21)","win25-vs2026/20261213.340.1"], "生产缓存或工具不同")
+    events = [line.split("Z ",1)[-1] for line in lines if re.match(r"^\S+Z CM WARM ", line)]
+    expected = ["CM WARM RESTORE 53121172190 18393778103 fc3398a8b9aa3d37a9d2708f4314f34fb1bcd26ef4161af3f3d2ae25c81baa30 170330225 faa1207fb0e357df2b1abe1356d3a7a2c26155ddbc666a45a4194d1fc8fd27fb",
+                "CM WARM KEPT 21 21 c5d9b35194d61baa9dbaeb33f3d89e0e042808d9df301f36d46b8b115324c08b"]
+    require(events == (expected if job["name"].endswith(", candidate)") else []), "程序来源或还原数量")
     return cache, tools, proof, elapsed
 
 
@@ -139,7 +149,7 @@ def collect(number, arm):
     require(job["head_sha"] == SHA and job["labels"] == [label], "作业来源")
     cost = job_times(run, [job])
     s = dict(entry="quick", platform=platform, pipeline="quick", scenario="warm", mode="auto",
-             experiment="87e3b5c",
+             experiment="warm-verified-workspace",
              origin=f"{CM}/{RUN}/1/{job['id']}", status=job["conclusion"], source=SHA, baseline=BASE,
              queue=cost["queue"], runner=cost["job"], wall=cost["total"], pair=number, arm=arm,
              issues=cost["jobs"][0]["gaps"] + [g for step in cost["steps"] for g in step["gaps"]])
@@ -206,6 +216,8 @@ def collect(number, arm):
              artifacts=digest([files, proof["packages"]]),
              result=digest({r["scope"]:r["counts"] for r in reports}), executed=row["executed"],
              rust_us=row["full"]["duration_us"], rust=row["full"]["seconds"], evidence=row)
+    if s["artifacts"] != "512f99d0aaffa1516d21608493c5058e916d588ce97e87a1c993975f69e54ff5" or s["selection"] != "3120a8158760dce652cef0d709f6d1e67c110cf9c4759e1c50a4b4598c476293":
+        s["issues"].append("seed-identity")
     return s
 
 
