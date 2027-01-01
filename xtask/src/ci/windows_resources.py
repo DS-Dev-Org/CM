@@ -88,7 +88,7 @@ def job_clock(root):
             if not api.QueryInformationJobObject(job, 1, buf, len(buf), None):
                 raise c.WinError(c.get_last_error())
             user, kernel, _, _, _, total, _, _ = struct.unpack("<4q4I", buf.raw)
-            return user + kernel, total, time.monotonic()
+            return user + kernel, total, time.perf_counter_ns(), time.monotonic()
 
         yield clock
     finally:
@@ -96,9 +96,11 @@ def job_clock(root):
 
 
 def account(row, start, end):
-    ticks, children, elapsed = (b-a for a, b in zip(start, end))
+    ticks, children, elapsed_ns, coarse = (b-a for a, b in zip(start, end))
+    elapsed = elapsed_ns / 1_000_000_000
     row["sampled_cpu_seconds"] = row["cpu_seconds"]
-    row["job_clock"] = dict(start_ticks=start[0], end_ticks=end[0], children=children, seconds=elapsed)
+    row["job_clock"] = dict(start_ticks=start[0], end_ticks=end[0], children=children,
+                            seconds=elapsed, monotonic_seconds=coarse)
     # 报告阶段可能没有派生进程，两个有效端点间没有新增时钟刻度时保留实测零值。
     if ticks < 0 or children < 0 or elapsed <= 0 or row["cpu_seconds"] is None:
         row["gaps"].append("job-clock-incomplete")

@@ -29,7 +29,7 @@ class Performance(unittest.TestCase):
     def test_worker_clock_handles_exited_children_and_an_empty_report(self):
         import windows_resources
         row = dict(cpu_seconds=0, peak=dict(cpu_cores=0), gaps=[])
-        windows_resources.account(row, (5, 1, 1), (4, 1, 2))
+        windows_resources.account(row, (5, 1, 1, 1), (4, 1, 2, 2))
         self.assertEqual(row["gaps"], ["job-clock-incomplete"])
         # setup 与 compile 在同一 xtask 进程连续采集，report 允许没有子进程。
         for busy in (True, False):
@@ -41,7 +41,8 @@ class Performance(unittest.TestCase):
                 meter.stdin.close()
                 result = json.loads(meter.stdout.read())
                 self.assertEqual(meter.wait(), 0)
-            self.assertEqual(result["gaps"], [])
+            print("CM CLOCK", busy, result["samples"], result["job_clock"], flush=True)
+            self.assertEqual(result["gaps"], [], result["job_clock"])
             self.assertGreaterEqual(result["samples"], 2)
             self.assertGreater(result["peak"]["tree_rss_bytes"], 0)
             clock = result["job_clock"]
