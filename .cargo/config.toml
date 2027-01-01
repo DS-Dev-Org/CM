@@ -1,2 +1,5 @@
 [alias]
 xtask = "run --quiet --locked --package xtask --target-dir target-xtask --config profile.dev.package.sha2.opt-level=3 --"
+
+[env]
+CM_CI_AUTHOR_DEPS = "pilot"
