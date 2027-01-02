@@ -526,7 +526,15 @@ fn warmup_dispatch(
     plan: &mut Value,
 ) -> Result<bool> {
     let choice = &schedule["decisions"][platform.name];
+    let pipeline = match kind {
+        Kind::Standard => "sccache",
+        Kind::Mbx => "mbx",
+    };
     if choice["repo"] != mapping::repository_id(platform, kind)?
+        || choice["platform"] != platform.name
+        || plan["platform"] != platform.name
+        || plan["line"] != "main"
+        || plan["pipeline"] != pipeline
         || plan["trigger"] != "warmup"
         || plan["stages"] != json!(["setup", "compile"])
     {
@@ -535,6 +543,23 @@ fn warmup_dispatch(
     match choice["action"].as_str() {
         Some("skip") => Ok(false),
         Some("keep") => {
+            let protected = choice["protected"].as_array().ok_or("保活缺少库存")?;
+            let mut near = false;
+            for part in ["deps", "compiler"] {
+                let item = &choice["statuses"][part];
+                if item["state"] == "near" {
+                    if item["id"].as_u64().is_none_or(|id| id == 0)
+                        || !protected.contains(&item["id"])
+                        || (part == "compiler" && kind == Kind::Mbx)
+                    {
+                        return Err("临期对象与本库库存不符".into());
+                    }
+                    near = true;
+                }
+            }
+            if !near || !grant.is_null() || !plan["storage"].is_null() || choice["upper"] != 0 {
+                return Err("只读保活需要临期对象且不能持有写入预留".into());
+            }
             plan["cache"]["write"] = json!(false);
             Ok(true)
         }
@@ -815,9 +840,13 @@ mod tests {
                 let grant =
                     json!({"repo": repo, "caller": {"run_id": 1}, "plan": "a", "ceiling": 1});
                 let mut schedule = json!({"caller": grant["caller"], "decisions": {}});
-                schedule["decisions"][platform.name] =
-                    json!({"repo": repo, "plan": "a", "action": "skip"});
+                schedule["decisions"][platform.name] = json!({
+                    "platform":platform.name, "repo":repo, "plan":"a", "action":"skip",
+                    "protected":[17], "upper":0, "statuses":{"deps":{"id":17,"state":"near"}}
+                });
                 let mut plan = json!({
+                    "platform":platform.name, "line":"main",
+                    "pipeline": if kind == Kind::Standard { "sccache" } else { "mbx" },
                     "trigger": "warmup", "stages": ["setup", "compile"], "cache": {"write": true}
                 });
                 let select = |s: &Value, g: &Value, p: &mut Value| -> Result<bool> {
@@ -831,10 +860,22 @@ mod tests {
                 other["repo"] = json!(0);
                 assert!(select(&schedule, &other, &mut plan).is_err());
                 schedule["decisions"][platform.name]["action"] = json!("keep");
+                assert!(select(&schedule, &grant, &mut plan).is_err());
+                for (key, value) in [
+                    ("repo", json!(0)),
+                    ("upper", json!(1)),
+                    ("protected", json!([18])),
+                    ("statuses", json!({"deps":{"id":17,"state":"healthy"}})),
+                ] {
+                    let mut invalid = schedule.clone();
+                    invalid["decisions"][platform.name][key] = value;
+                    assert!(select(&invalid, &Value::Null, &mut plan).is_err());
+                }
                 assert!(select(&schedule, &Value::Null, &mut plan).unwrap());
                 assert_eq!(plan["cache"]["write"], false);
+                assert_eq!(plan["stages"], json!(["setup", "compile"]));
                 plan["stages"] = json!(["setup", "compile", "test"]);
-                assert!(select(&schedule, &grant, &mut plan).is_err());
+                assert!(select(&schedule, &Value::Null, &mut plan).is_err());
             }
         }
     }

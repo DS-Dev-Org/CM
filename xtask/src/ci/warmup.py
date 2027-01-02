@@ -87,6 +87,8 @@ def assess(policy, ledger, plan, now, samples, reserved=0):
             expiry = min(expiry, utc(latest["expires"]))
         statuses[part] = dict(id=latest["id"], accessed=last.isoformat(), estimate=expiry.isoformat(),
                               state="expired" if expiry <= now else "near" if expiry <= next_check else "healthy")
+        if statuses[part]["state"] == "near":
+            statuses[part]["object"] = digest(latest)
     risks = {k for k,v in statuses.items() if v["state"] == "near"}
     needs = {k for k,v in statuses.items() if v["state"] not in ("near", "healthy")}
     options = [row for row in costs if row["reason"] == "eligible" and set(row["parts"]) <= needs]

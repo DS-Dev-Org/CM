@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import storage
 import storage_inventory as inv
+import keep
 import warmup
 
 NOW = "2026-12-18T09:22:26Z"
@@ -687,6 +688,82 @@ class Warmup(unittest.TestCase):
         self.plan.update(stages=["setup", "compile", "test"])
         with self.assertRaisesRegex(ValueError, "预热"):
             self.assess()
+
+
+class KeepProof(unittest.TestCase):
+    def setUp(self):
+        plan = dict(platform="linux-x64", trigger="warmup", stages=["setup", "compile"],
+                    pipeline="sccache", line="main", mbx=None,
+                    cache=dict(write=False, deps=dict(key="exact"), sccache=dict(key_prefix="scc-main-")))
+        obj = dict(id=17, key="exact", kind="dependencies", ref="refs/heads/main",
+                   created="2026-12-12T10:00:00Z", accessed="2026-12-16T10:00:00Z", bytes=40, version="1"*64)
+        inventory = dict(ledger(snapshot()), objects=[obj], bytes=40)
+        self.choice = warmup.assess(POLICY, inventory, plan, inv.utc("2026-12-21T03:13:00Z"), {})
+        self.before = {17: obj}
+        self.after = {17: dict(obj, accessed="2026-12-21T03:14:06Z")}
+
+        def hit(run, job, day):
+            return dict(key="exact", status="exact", verified=True,
+                        windows=[dict(run=run, job=job, started=f"2026-12-{day}T03:14:00Z",
+                                      completed=f"2026-12-{day}T03:14:08Z")])
+
+        self.trial = dict(run=45, job=51, repo=LINUX, event="schedule", restore={"deps": hit(45, 51, 21)},
+                          cache_write=False, reservation=None, writes=[], target_commands=[], tests="skipped",
+                          expiry_before={71: "2026-12-26T03:00:00Z"}, expiry_after={71: "2026-12-26T03:00:00Z"},
+                          baseline=dict(runner_ms=50_000, download_ms=5000, unpack_ms=3000,
+                                        bootstrap_ms=400, verify_ms=800),
+                          runner_ms=10_000, download_ms=5000, unpack_ms=3000,
+                          bootstrap_ms=400, verify_ms=800)
+        self.normal = dict(run=46, job=52, repo=LINUX, trigger="push", restore={"deps": hit(46, 52, 22)},
+                           before=deepcopy(self.after), after={17: dict(obj, accessed="2026-12-22T03:14:02Z")})
+
+    def review(self):
+        return keep.review(self.choice, self.before, self.after, self.trial, self.normal)
+
+    def test_readonly_keep_needs_exact_followup_and_positive_savings(self):
+        self.assertEqual(self.review(), 40_000)
+        for field, invalid in (
+            ("event", "workflow_dispatch"), ("repo", 1), ("cache_write", True), ("reservation", 1),
+            ("writes", None), ("verify_ms", None),
+            ("target_commands", ["cargo build"]), ("tests", "passed"), ("writes", [18]),
+            ("expiry_after", {71: "2027-01-01T03:00:00Z"}), ("runner_ms", 50_000),
+        ):
+            with self.subTest(field=field), patch.dict(self.trial, {field: invalid}):
+                with self.assertRaises(ValueError):
+                    self.review()
+        for change in (dict(trigger="warmup"), dict(run=45), dict(restore={}), dict(before={})):
+            with patch.dict(self.normal, change), self.assertRaises(ValueError):
+                self.review()
+
+    def test_changed_object_or_ambiguous_visit_invalidates_keep(self):
+        for field, value in (("id", 18), ("key", "nearby"), ("version", "2"*64),
+                             ("bytes", 41), ("ref", "refs/heads/ci-test"),
+                             ("accessed", self.before[17]["accessed"])):
+            with self.subTest(field=field), patch.dict(self.after[17], {field: value}):
+                with self.assertRaises(ValueError):
+                    self.review()
+        for target in (self.trial, self.normal):
+            for change in (dict(status="prefix"), dict(key="nearby"), dict(windows=[]), dict(verified=False)):
+                with patch.dict(target["restore"]["deps"], change), self.assertRaises(ValueError):
+                    self.review()
+        with patch.dict(self.choice["statuses"]["deps"], object="0"*64), self.assertRaises(ValueError):
+            self.review()
+        with patch.dict(self.normal["restore"]["deps"]["windows"][0],
+                        started="2026-12-21T03:14:04Z"), self.assertRaises(ValueError):
+            self.review()
+        with patch.dict(self.normal["before"][17], accessed="2026-12-21T04:14:00Z"), self.assertRaises(ValueError):
+            self.review()
+
+    def test_concurrent_linux_dependency_restores_cannot_prove_keep(self):
+        proof = inv.load(Path(__file__).with_name("fixtures") / "keep-overlap.json")
+        self.assertEqual(proof["repository"], LINUX)
+        windows = proof["restore_windows"]
+        self.assertEqual(len({w["job"] for w in windows}), 10)
+        for window in windows:
+            with self.assertRaises(ValueError):
+                keep.exclusive_visit(proof["accessed"], window["run"], window["job"], windows)
+        with self.assertRaisesRegex(ValueError, "并发访问"):
+            keep.exclusive_visit(proof["accessed"], 53122236195, 164499915569, windows)
 
 
 class Recovery(unittest.TestCase):
