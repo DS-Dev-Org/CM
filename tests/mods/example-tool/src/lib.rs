@@ -24,7 +24,7 @@ struct State {
 fn view(bytes: &[u8]) -> Bytes {
     Bytes {
         data: bytes.as_ptr(),
-        len: bytes.len(),
+        len: std::mem::size_of_val(bytes),
     }
 }
 
