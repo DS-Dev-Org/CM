@@ -206,7 +206,7 @@ fn approved_script(path: &str, hash: &str) -> bool {
             "23dc0430af5d500136a4dd9c2a6b4e64c29278fdf1c6beb88700af7f94a81c83"
         ) | (
             "crates/cm-runtime/build.rs",
-            "6590d9753b57059e1572c1b6daebe027ad93726224006fefd1405d2c37f6460a"
+            "2823807bd51e452553d2ab390c4da9d0af6fa0babfb46ba88db62ae6facf6f7b"
         )
     )
 }

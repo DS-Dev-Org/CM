@@ -4,6 +4,8 @@
 // 来自 CM（Codex Modloader），原仓库 https://github.com/DSLZL/CM，作者 DSLZL。
 
 fn main() {
+    // 无原生输入时也显式声明依赖，避免 Cargo 默认扫描整个包。
+    println!("cargo:rerun-if-changed=build.rs");
     #[cfg(windows)]
     {
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
