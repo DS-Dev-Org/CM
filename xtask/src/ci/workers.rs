@@ -544,6 +544,13 @@ fn warmup_dispatch(
         Some("skip") => Ok(false),
         Some("keep") => {
             let protected = choice["protected"].as_array().ok_or("保活缺少库存")?;
+            let plan_hash = super::fingerprint::sha(&serde_json::to_vec(plan)?);
+            let selection = json!([choice["repo"], plan_hash, choice["statuses"], protected]);
+            if choice["plan"] != plan_hash
+                || choice["selection"] != super::fingerprint::sha(&serde_json::to_vec(&selection)?)
+            {
+                return Err("保活计划或临期对象已变化".into());
+            }
             let mut near = false;
             for part in ["deps", "compiler"] {
                 let item = &choice["statuses"][part];
@@ -834,24 +841,32 @@ mod tests {
 
     #[test]
     fn warmup_dispatch_requires_a_matching_reservation_only_for_compile() {
+        let root = std::env::current_dir().unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let cases = capture(command(root.parent().unwrap(), python).args([
+            "-I",
+            "-B",
+            "xtask/src/ci/test_storage.py",
+            "--keep-cases",
+        ]))
+        .unwrap();
+        let cases: Value = serde_json::from_slice(&cases.stdout).unwrap();
         for platform in PLATFORMS {
             for kind in [Kind::Standard, Kind::Mbx] {
                 let repo = mapping::repository_id(platform, kind).unwrap();
-                let grant =
-                    json!({"repo": repo, "caller": {"run_id": 1}, "plan": "a", "ceiling": 1});
+                let case = &cases[repo.to_string()];
+                let grant = json!({
+                    "repo": repo, "caller": {"run_id": 1},
+                    "plan": case["choice"]["plan"], "ceiling": 1
+                });
                 let mut schedule = json!({"caller": grant["caller"], "decisions": {}});
-                schedule["decisions"][platform.name] = json!({
-                    "platform":platform.name, "repo":repo, "plan":"a", "action":"skip",
-                    "protected":[17], "upper":0, "statuses":{"deps":{"id":17,"state":"near"}}
-                });
-                let mut plan = json!({
-                    "platform":platform.name, "line":"main",
-                    "pipeline": if kind == Kind::Standard { "sccache" } else { "mbx" },
-                    "trigger": "warmup", "stages": ["setup", "compile"], "cache": {"write": true}
-                });
+                let mut plan = case["plan"].clone();
+                schedule["decisions"][platform.name] = case["choice"].clone();
+                assert_eq!(case["choice"]["action"], "keep");
                 let select = |s: &Value, g: &Value, p: &mut Value| -> Result<bool> {
                     warmup_dispatch(s, platform, kind, g, p)
                 };
+                schedule["decisions"][platform.name]["action"] = json!("skip");
                 assert!(!select(&schedule, &grant, &mut plan).unwrap());
                 schedule["decisions"][platform.name]["action"] = json!("compile");
                 assert!(!select(&schedule, &Value::Null, &mut plan).unwrap());
@@ -861,9 +876,18 @@ mod tests {
                 assert!(select(&schedule, &other, &mut plan).is_err());
                 schedule["decisions"][platform.name]["action"] = json!("keep");
                 assert!(select(&schedule, &grant, &mut plan).is_err());
+                let mut wrong = schedule.clone();
+                let choice = &mut wrong["decisions"][platform.name];
+                assert_eq!(choice["protected"], json!([17, 18]));
+                choice["statuses"]["deps"]["id"] = json!(18);
+                assert!(select(&wrong, &Value::Null, &mut plan).is_err());
+                let mut stale = plan.clone();
+                stale["cache"]["deps"]["key"] = json!("previous");
+                assert!(select(&schedule, &Value::Null, &mut stale).is_err());
                 for (key, value) in [
                     ("repo", json!(0)),
                     ("upper", json!(1)),
+                    ("selection", Value::Null),
                     ("protected", json!([18])),
                     ("statuses", json!({"deps":{"id":17,"state":"healthy"}})),
                 ] {

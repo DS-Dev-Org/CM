@@ -690,17 +690,32 @@ class Warmup(unittest.TestCase):
             self.assess()
 
 
-class KeepProof(unittest.TestCase):
-    def setUp(self):
-        plan = dict(platform="linux-x64", trigger="warmup", stages=["setup", "compile"],
-                    pipeline="sccache", line="main", mbx=None,
-                    cache=dict(write=False, deps=dict(key="exact"), sccache=dict(key_prefix="scc-main-")))
+def keep_cases():
+    """供 Rust 主控回放 Python 实际选出的临期项，同一物理库保留两个代次。"""
+    for rid, repo in inv.registry(POLICY).items():
+        if repo["backend"] not in ("standard", "mbx"):
+            continue
+        standard = repo["backend"] == "standard"
+        plan = dict(platform=repo["platform"], trigger="warmup", stages=["setup", "compile"],
+                    pipeline="sccache" if standard else "mbx", line="main", sha="a"*40,
+                    mbx=None if standard else dict(version="2.5.1"),
+                    cache=dict(write=True, deps=dict(key="exact", paths="registry\ngit"),
+                               sccache=dict(key_prefix="scc-main-") if standard else None))
         obj = dict(id=17, key="exact", kind="dependencies", ref="refs/heads/main",
                    created="2026-12-12T10:00:00Z", accessed="2026-12-16T10:00:00Z", bytes=40, version="1"*64)
-        inventory = dict(ledger(snapshot()), objects=[obj], bytes=40)
-        self.choice = warmup.assess(POLICY, inventory, plan, inv.utc("2026-12-21T03:13:00Z"), {})
-        self.before = {17: obj}
-        self.after = {17: dict(obj, accessed="2026-12-21T03:14:06Z")}
+        old = dict(obj, id=18, key="previous", version="2"*64)
+        inventory = dict(ledger(snapshot(), rid=rid), objects=[obj, old], bytes=80, count=2, reported=2)
+        choice = warmup.assess(POLICY, inventory, plan, inv.utc("2026-12-21T03:13:00Z"), {})
+        yield rid, dict(plan=plan, choice=choice, objects=inventory["objects"])
+
+
+class KeepProof(unittest.TestCase):
+    def setUp(self):
+        case = dict(keep_cases())[LINUX]
+        self.choice = case["choice"]
+        self.before = {o["id"]: o for o in case["objects"]}
+        self.after = deepcopy(self.before)
+        self.after[17]["accessed"] = "2026-12-21T03:14:06Z"
 
         def hit(run, job, day):
             return dict(key="exact", status="exact", verified=True,
@@ -710,15 +725,28 @@ class KeepProof(unittest.TestCase):
         self.trial = dict(run=45, job=51, repo=LINUX, event="schedule", restore={"deps": hit(45, 51, 21)},
                           cache_write=False, reservation=None, writes=[], target_commands=[], tests="skipped",
                           expiry_before={71: "2026-12-26T03:00:00Z"}, expiry_after={71: "2026-12-26T03:00:00Z"},
-                          baseline=dict(runner_ms=50_000, download_ms=5000, unpack_ms=3000,
+                          inputs=self.choice["inputs"],
+                          baseline=dict(run=44, repo=LINUX, inputs=self.choice["inputs"],
+                                        runner_ms=50_000, download_ms=5000, unpack_ms=3000,
                                         bootstrap_ms=400, verify_ms=800),
                           runner_ms=10_000, download_ms=5000, unpack_ms=3000,
                           bootstrap_ms=400, verify_ms=800)
         self.normal = dict(run=46, job=52, repo=LINUX, trigger="push", restore={"deps": hit(46, 52, 22)},
-                           before=deepcopy(self.after), after={17: dict(obj, accessed="2026-12-22T03:14:02Z")})
+                           before=deepcopy(self.after), after=deepcopy(self.after))
+        self.normal["after"][17]["accessed"] = "2026-12-22T03:14:02Z"
 
     def review(self):
         return keep.review(self.choice, self.before, self.after, self.trial, self.normal)
+
+    def test_keep_excludes_other_generations_and_incomparable_costs(self):
+        self.assertEqual(self.choice["protected"], [17, 18])
+        with patch.dict(self.choice["statuses"]["deps"], id=18), self.assertRaises(ValueError):
+            self.review()
+        with patch.dict(self.choice, protected=[17]), self.assertRaises(ValueError):
+            self.review()
+        for change in (dict(repo=1), dict(inputs="b"*64), dict(run=45), dict(run=46)):
+            with patch.dict(self.trial["baseline"], change), self.assertRaises(ValueError):
+                self.review()
 
     def test_readonly_keep_needs_exact_followup_and_positive_savings(self):
         self.assertEqual(self.review(), 40_000)
@@ -898,4 +926,7 @@ class Events(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--keep-cases"]:
+        print(json.dumps(dict(keep_cases())))
+    else:
+        unittest.main()

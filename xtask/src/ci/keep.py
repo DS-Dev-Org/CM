@@ -1,5 +1,6 @@
 """仅核对只读保活的证据。不得由此派发、续期或产生测试结论。"""
 from storage_inventory import POLICY, check, digest, load, number, utc
+from warmup import selection
 
 FIELDS = ("id", "key", "version", "ref", "bytes", "created")
 
@@ -44,6 +45,12 @@ def review(choice, before, after, trial, normal):
           and trial["event"] == "schedule" and trial["repo"] == normal["repo"] == choice["repo"],
           "不是试点库的定时保活")
     check(trial["run"] != normal["run"] and normal["trigger"] == "push", "缺少后续正常构建")
+    check(choice.get("selection") == selection(choice) and set(choice["protected"]) == set(before),
+          "试点选择与原始库存不一致")
+    baseline = trial["baseline"]
+    check(baseline["repo"] == choice["repo"] and baseline["inputs"] == trial["inputs"] == choice["inputs"]
+          and number(baseline["run"], 1) not in (trial["run"], normal["run"]),
+          "基线必须来自同库同输入的独立运行")
     check(trial["cache_write"] is False and trial["writes"] == [] and trial["target_commands"] == []
           and choice["upper"] == 0 and trial["reservation"] is None
           and trial["tests"] == "skipped" and trial["expiry_before"] == trial["expiry_after"]
@@ -67,10 +74,10 @@ def review(choice, before, after, trial, normal):
         followup, _ = access(normal["before"][key], normal["after"][key],
                              dict(normal["restore"][part], run=normal["run"], job=normal["job"]))
         check(end < followup, "后续恢复与保活重叠")
-    for cost in (trial["baseline"], trial):
+    for cost in (baseline, trial):
         for field in ("download_ms", "unpack_ms", "verify_ms", "bootstrap_ms"):
             check(number(cost[field]) <= number(cost["runner_ms"], 1), "计量范围不符")
     # 运行器计时已含下载、解压、核验和引导。只扣一次。
-    net = trial["baseline"]["runner_ms"] - trial["runner_ms"]
+    net = baseline["runner_ms"] - trial["runner_ms"]
     check(net > 0, "无净收益")
     return net

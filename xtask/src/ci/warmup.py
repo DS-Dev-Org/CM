@@ -28,6 +28,11 @@ def inputs(plan):
                    plan["cache"]["sccache"], plan["mbx"]])
 
 
+def selection(choice):
+    # 与主控 warmup_dispatch 一致。库存中还可能有同库的其他代次。
+    return digest([choice["repo"], choice["plan"], choice["statuses"], choice["protected"]])
+
+
 def compare(ledger, reserved, samples, *, compiler, inputs_digest, now):
     # 各组合各自实测，禁止把不同对照组的节省时间相加。所有成本单位为毫秒。
     variants = [dict(parts=[], reason="no-write", net_ms=0, **capacity(ledger, reserved, 0))]
@@ -102,9 +107,12 @@ def assess(policy, ledger, plan, now, samples, reserved=0):
         action, reason = "keep", "expires-before-next-check"
     elif needs:
         reason = "read-only" if not authority(policy, repo["id"], plan) else "no-safe-benefit"
-    return dict(repo=repo["id"], platform=platform, plan=digest(plan), inputs=key, action=action,
-                reason=reason, parts=parts, upper=upper, statuses=statuses, costs=costs,
-                protected=[o["id"] for o in ledger["objects"]], next_check=next_check.isoformat())
+    choice = dict(repo=repo["id"], platform=platform, plan=digest(plan), inputs=key, action=action,
+                  reason=reason, parts=parts, upper=upper, statuses=statuses, costs=costs,
+                  protected=[o["id"] for o in ledger["objects"]], next_check=next_check.isoformat())
+    if action == "keep":
+        choice["selection"] = selection(choice)
+    return choice
 
 
 def inventory_replay():
