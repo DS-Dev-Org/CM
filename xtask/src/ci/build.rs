@@ -377,7 +377,10 @@ pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
         for stage in stages {
             let phase_start = std::time::Instant::now();
             begin_stage(root, &mut report, stage)?;
-            let measure = super::metrics::Measure::begin(root);
+            let measure = super::metrics::Measure::begin(
+                root,
+                stage == Stage::Compile && mode == Cache::Mbx && platform.name == "linux-arm64",
+            );
             if stage == Stage::Compile || (native && stage == Stage::Smoke) {
                 let pipeline = if mode == Cache::Mbx {
                     "mbx"
