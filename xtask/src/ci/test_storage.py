@@ -733,6 +733,33 @@ class Warmup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "预热"):
             self.assess()
 
+    def test_readonly_costs_do_not_count_parallel_transfers_twice(self):
+        from cache_readonly import recovery
+        # 两个输入交叉下载，第一份解压时第二份仍在传输。
+        events = [(event, f"2026-12-20T00:00:0{second}Z") for second, event in enumerate(
+            ("hit", "hit", "size", "unpack", "done", "size", "unpack", "done"))]
+        self.assertEqual(recovery(events, 2), dict(download_s=5, unpack_s=2, restore_s=7))
+        with self.assertRaisesRegex(ValueError, "恢复记录不全"):
+            recovery(events[:-1], 2)
+
+    def test_readonly_trial_is_not_a_saving_grant(self):
+        from cache_readonly import review
+        start = "2026-12-20T00:00:00Z"
+        cold = dict(run=1, attempt=1, window=[start, "2026-12-20T00:00:30Z"],
+                    objects=[], events=[], compile_s=25, bytes=0)
+        deps = dict(run=2, attempt=1, window=[start, "2026-12-20T00:00:18Z"], objects=[1],
+                    events=[(name, f"2026-12-20T00:00:0{i}Z")
+                            for i, name in enumerate(("hit", "size", "unpack", "done"))],
+                    compile_s=12, bytes=100, dependency="exact", compiler=False, isolated=False)
+        ledger = dict(repo=dict(name="test"), costs=self.assess()["costs"])
+        source = dict(at=NOW, bytes=ledger["costs"][0]["before"], reserved=0, trials=dict(cold=cold, deps=deps))
+        result = review(ledger, source, {1: 100})
+        self.assertEqual(result["choices"]["deps"]["break_even_s"], 12)
+        self.assertIsNone(result["choices"]["deps"]["net_ms"])
+        self.assertEqual(result["authorized_bytes"], 0)
+        source["trials"]["cold"] = dict(excluded="zero-steps")
+        self.assertIsNone(review(ledger, source, {1: 100})["choices"]["deps"]["break_even_s"])
+
 
 class Recovery(unittest.TestCase):
     def setUp(self):

@@ -1,0 +1,28 @@
+name: CM 只读缓存成本核对
+on:
+  push:
+    branches: [validation/m1-14-cache-readonly-271b476]
+permissions:
+  contents: read
+cache-mode: none
+
+jobs:
+  audit:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 回放存储边界和传输计量
+        run: |
+          python3 -I -B xtask/src/ci/test_storage.py -v
+          python3 -I -B xtask/src/ci/test_performance.py -v
+      - name: 核对十二库只读决策
+        run: python3 -I -B xtask/src/ci/cache_readonly.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cm-cache-readonly
+          path: target/cache-readonly.json
+          retention-days: 14
+          if-no-files-found: error
