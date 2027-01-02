@@ -30,6 +30,24 @@ fn single_package(a: &Fingerprint, b: &Fingerprint) -> bool {
         && same_inputs(a, b)
 }
 
+// 只试省 libtest 外壳。作者集成测试仍从同一份 main.rs 编出独立的非测试程序。
+pub(super) const EMPTY: &str = "test-cargo-cm-bin-cargo-cm";
+
+pub(super) fn can_omit(units: &[Fingerprint], full: &super::programs::Programs) -> bool {
+    full.len() == units.len()
+        && full.contains_key(EMPTY)
+        && full.contains_key("test-cargo-cm-test-author")
+        && full.contains_key("aux-cargo-cm")
+        && units.iter().all(|fp| {
+            fp.unknown.is_empty()
+                && fp.inputs
+                    .get("triple")
+                    .is_some_and(|v| v == "x86_64-unknown-linux-gnu")
+                && fp.inputs.get("features").is_some_and(|v| v == "default")
+                && full.get(&fp.unit.key()).is_some_and(|p| p.fingerprint == *fp)
+        })
+}
+
 pub(super) fn plan<'a>(
     missing: &[&'a Fingerprint],
     total: usize,

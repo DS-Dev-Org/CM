@@ -8,6 +8,7 @@ mod batches;
 mod matrix;
 mod meter;
 mod nextest;
+mod precompile;
 mod programs;
 mod recipe;
 mod timings;
@@ -211,6 +212,11 @@ fn linux_stages(
 }
 
 pub(super) fn run(root: &Path, platform: &Platform, args: &[String]) -> Result {
+    if let [flag, action] = args
+        && flag == "--audit-precompile"
+    {
+        return precompile::run(platform, action);
+    }
     let mut stage_names = None;
     let mut suites = None;
     let mut cache = None;
