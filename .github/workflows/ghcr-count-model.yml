@@ -1,0 +1,113 @@
+name: GHCR package count model
+on:
+  push:
+    branches: [validation/ghcr-count-model-20270103]
+    paths: [.github/workflows/ghcr-count-model.yml]
+permissions: {}
+cache-mode: none
+jobs:
+  counts:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 4
+    steps:
+      - name: Compare fixed names, per-run names and retention without registry access
+        shell: python
+        run: |
+          """Only count hypothetical packages, content versions and tags. No registry I/O."""
+          from collections import deque
+          from datetime import datetime
+          import json
+
+          events = """2026-12-11T12:08:26 failure
+          2026-12-11T20:56:34 failure
+          2026-12-12T04:50:23 failure
+          2026-12-12T09:49:27 failure
+          2026-12-13T13:47:30 failure
+          2026-12-13T15:49:59 failure
+          2026-12-13T23:11:51 failure
+          2026-12-14T01:04:14 failure
+          2026-12-15T17:00:40 failure
+          2026-12-15T17:25:30 failure
+          2026-12-15T19:53:53 failure
+          2026-12-15T20:38:51 failure
+          2026-12-16T13:41:44 failure
+          2026-12-17T07:29:18 failure
+          2026-12-17T15:22:58 failure
+          2026-12-17T20:49:31 failure
+          2026-12-18T07:07:52 success
+          2026-12-19T13:16:05 success
+          2026-12-19T15:03:42 success
+          2026-12-19T18:55:05 success
+          2026-12-19T21:14:49 success
+          2026-12-20T16:27:53 failure
+          2026-12-20T17:49:32 success
+          2026-12-20T20:05:18 failure
+          2026-12-20T21:54:04 failure
+          2026-12-21T04:34:49 success
+          2026-12-21T12:45:25 failure
+          2026-12-21T16:07:37 success
+          2026-12-25T19:28:16 success
+          2026-12-27T11:53:49 success"""
+          start = datetime.fromisoformat("2026-12-04")
+          end = 30 * 86400
+          push = []
+          green = []
+          for line in events.splitlines():
+              date, status = line.split()
+              at = (datetime.fromisoformat(date) - start).total_seconds()
+              assert 0 <= at < end
+              push.append(at)
+              if status == "success":
+                  green.append(at)
+          assert push == sorted(push) and len(push) == 30 and len(green) == 10
+          targets = ("linux-x64", "linux-arm64", "windows-x64", "windows-arm64", "macos-x64", "macos-arm64")
+          names = ["cm-mbx-cache-" + target for target in targets]
+          platforms = len(names)
+          assert len(set(names)) == platforms == 6
+          print("EXAMPLE-NAMES", json.dumps(names))
+
+          def grouped(times, sweep, cap=None):
+              # One new content digest per generation per target. Only two aliases.
+              # The two most recent generations remain referenced. Once displaced,
+              # mark for cleanup and recheck after 48 h, assuming no other references.
+              protected = deque()
+              expiry = deque()
+              peak = denied = written = 0
+              def cleanup(at):
+                  while sweep and expiry and expiry[0] <= at:
+                      expiry.popleft()
+              for t in times:
+                  cleanup(t)
+                  if cap and len(protected) + len(expiry) >= cap:
+                      denied += 1
+                      continue
+                  protected.append(t)
+                  written += 1
+                  if len(protected) > 2:
+                      protected.popleft()
+                      expiry.append(t + 48 * 3600)
+                  peak = max(peak, len(protected) + len(expiry))
+              cleanup(end)
+              return dict(per_target_peak=peak, versions_at_end=(len(protected)+len(expiry))*platforms,
+                          labels_at_end=len(protected)*platforms, denied_per_target=denied, saved_per_target=written)
+
+          for case, times in [("green",green), ("all",push), ("busy",list(range(0,end,8640)))]:
+              raw = grouped(times, False)
+              cleaned = grouped(times, True)
+              capped = grouped(times, False, 32)
+              assert raw["versions_at_end"] == platforms * len(times)
+              assert cleaned["versions_at_end"] == platforms * (2 + sum(t > end - 172800 for t in times[2:]))
+              assert capped["per_target_peak"] <= 32 and capped["saved_per_target"] + capped["denied_per_target"] == len(times)
+              print("MODEL", json.dumps(dict(case=case, events=len(times), fixed_packages=platforms,
+                    package_per_run=platforms*len(times), preview=raw, approved_sweep=cleaned,
+                    count_cap_only=capped, extra_full_test_set=platforms*2)))
+          # An object-level sensitivity example, not an inference about actual cache keys.
+          # Every event contributes 100 new blobs, 10 new action results and a new value
+          # for the same mutable manifest tag. Assume every manifest digest is unique.
+          print("OBJECT-EXAMPLE", json.dumps(dict(packages=platforms,
+                object_versions=len(push)*platforms*(100+10+1),
+                current_tags=platforms*(len(push)*(100+10)+1))))
+          # Historical payload sizing only. Uncompressed, same-sized input, no dedup.
+          tar = 2799308800
+          print("ONE-TARGET", json.dumps(dict(tar_bytes=tar, logical_bytes_30=tar*len(push),
+                layers_256MiB=(tar + 256*1024**2 - 1)//(256*1024**2))))
