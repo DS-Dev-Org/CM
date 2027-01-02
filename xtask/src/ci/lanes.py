@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from storage_inventory import CM, POLICY, check, load, registry
+from storage_inventory import CM, PLATFORMS, POLICY, check, digest, load, registry
 import warmup
 
 BASE = Path(__file__).with_name("fixtures") / "lane-baseline.json"
@@ -24,6 +24,61 @@ def selection(data, platform):
           and all(sum(state == key for _, _, state in result) == counts[key]
                   for key in ("selected", "ignored")), "原始测试范围不符")
     return result
+
+
+def execution_baseline():
+    data = load(BASE.with_name("execution-baseline.json"))
+    runs, cases = data["runs"], data["cases"]
+    check(len({(b, n) for b, n, _ in cases}) == len(cases)
+          and all(len(flags) == len(runs) and set(flags) <= set("pi-") and flags.strip("-")
+                  for _, _, flags in cases),
+          "历史 JUnit 用例重复或终态无效")
+    scopes = {("quick", "linux-x64", s) for s in ("workspace", "examples")}
+    scopes.update(("quick", "windows-x64", s) for s in ("abi", "sdk", "runtime", "examples"))
+    scopes.update((lane, p, "worker") for lane in ("standard", "mbx") for p in PLATFORMS)
+    expected = {(sample, *scope) for sample in ("original", "baseline") for scope in scopes}
+    check({(r["sample"], r["lane"], r["platform"], r["scope"]) for r in runs} == expected
+          and len({r["uuid"] for r in runs}) == len(runs) == len(expected), "历史执行范围缺失或重用")
+
+    results = {}
+    for index, run in enumerate(runs):
+        sample, lane, platform = run["sample"], run["lane"], run["platform"]
+        campaign = data["campaigns"][sample]
+        producer = campaign["lanes"]["standard"]["producer"]
+        repo = CM if lane == "quick" else f"{CM}-build-{platform}" + ("-mbx" if lane == "mbx" else "")
+        check(run["repository"] == repo and run["inherited"] == (lane == "standard")
+              and run["source"] == (producer["merge"] if run["inherited"] else campaign["source"])
+              and producer["head"] == campaign["source"]
+              and all(run[k] for k in ("job", "attempt", "artifact", "digest", "workflow", "junit", "uuid"))
+              and (lane != "quick" or run["run"] == campaign["quick"])
+              and run["list_exit"] == run["exit"] == 0 and run["starts"] == 1,
+              f"历史来源或启动记录不符 {run['run']}")
+        # 从 JUnit 终态反推选择，与 nextest list 留存的独立摘要对照。
+        passed = {(b, n) for b, n, flags in cases if flags[index] == "p"}
+        ignored = {(b, n) for b, n, flags in cases if flags[index] == "i"}
+        plan = sorted((b, n, "selected" if (b, n) in passed else "ignored") for b, n in passed | ignored)
+        check(digest(plan) == run["selection"] and len(passed) == run["passed"]
+              and len(ignored) == run["ignored"], f"发现清单与实际执行不符 {run['run']}")
+        group = results.setdefault(f"{sample}-{lane}", dict(starts=0, inherited=0, passed=0, ignored=0, sets=[]))
+        if run["inherited"]:
+            group["inherited"] += 1
+            continue
+        group["starts"] += 1
+        group["passed"] += len(passed)
+        group["ignored"] += len(ignored)
+        group["sets"].append(passed)
+
+    for group in results.values():
+        sets = group.pop("sets")
+        if sets:
+            common = set.intersection(*sets)
+            group["unique"] = len(set.union(*sets))
+            group["common"] = len(common)
+            group["common_ci"] = sum(b == "xtask::bin/xtask" and n.startswith("ci::") for b, n in common)
+    old = results["original-mbx"]
+    check([old[k] for k in ("passed", "ignored", "unique", "common", "common_ci")]
+          == [1394, 56, 243, 225, 59], "原始六端执行计数变化")
+    return dict(campaigns=data["campaigns"], runs=runs, totals=results)
 
 
 def inventory(xtask):
@@ -95,6 +150,11 @@ def inventory(xtask):
                     f"{entry['tests']['selected']} / {entry['tests']['ignored']}|"
                     f"{', '.join(entry['modes'])}|{entry['original']['package']}|")
     check(not registered, "遗漏已登记目标")
+    report["execution_baseline"] = execution_baseline()
+    rows.extend(["", "## 历史 Rust 测试对照", "", "每次 nextest 进程计一次启动。继承按范围计，不重复统计用例。",
+                 "", "| 样本与入口 | 启动 | 继承 | 通过 | 忽略 |", "|---|---:|---:|---:|---:|"])
+    for group, totals in report["execution_baseline"]["totals"].items():
+        rows.append(f"| {group} | {totals['starts']} | {totals['inherited']} | {totals['passed']} | {totals['ignored']} |")
     summary = "\n".join(rows)
     print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
