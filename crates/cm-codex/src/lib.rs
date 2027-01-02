@@ -25,7 +25,7 @@ pub fn binary_name() -> &'static str {
 pub fn configure_cli(command: clap::Command) -> clap::Command {
     static VERSION: OnceLock<String> = OnceLock::new();
     let version: &'static str =
-        VERSION.get_or_init(|| format!("{}-{}", env!("CM_UPSTREAM_VERSION"), cm_cli::VERSION));
+        VERSION.get_or_init(|| [env!("CM_UPSTREAM_VERSION"), cm_cli::VERSION].join("-"));
     commands::decorate(command)
         .name(binary_name())
         .bin_name(binary_name())
