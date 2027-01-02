@@ -71,7 +71,7 @@ fn rust_files(
     Ok(())
 }
 
-pub(crate) fn run(root: &Path) -> Result<(), Box<dyn Error>> {
+fn metadata(root: &Path) -> Result<Value, Box<dyn Error>> {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(root)
@@ -80,7 +80,26 @@ pub(crate) fn run(root: &Path) -> Result<(), Box<dyn Error>> {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
     }
 
-    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+pub(crate) fn run(root: &Path) -> Result<(), Box<dyn Error>> {
+    let empty = tempfile::tempdir()?;
+    for (name, bytes) in [
+        ("Cargo.toml", include_str!("empty-workspace.toml")),
+        ("rust-toolchain.toml", include_str!("empty-toolchain.toml")),
+    ] {
+        fs::write(empty.path().join(name), bytes)?;
+    }
+    let old = metadata(empty.path())?;
+    for field in ["packages", "workspace_members"] {
+        if old[field] != serde_json::json!([]) {
+            return Err(format!("空工作区的 {field} 异常").into());
+        }
+    }
+    println!("8f1eabab1e49d0cb57109d82a6ea0f5e01808934 cargo metadata --no-deps {old}");
+
+    let metadata = metadata(root)?;
     let packages = metadata["packages"].as_array().ok_or("缺少 Cargo 包清单")?;
     let mut issues = Vec::new();
     for package in packages {
